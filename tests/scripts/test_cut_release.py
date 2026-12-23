@@ -11,7 +11,9 @@ restored from history if a strict flow is ever needed again (>=0.9).
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -131,7 +133,58 @@ class CutVerifyTests(unittest.TestCase):
         self.assertIn("actions/upload-artifact@", uses)
 
 
+class CutVerifyOrderTests(unittest.TestCase):
+    def steps(self):
+        return [step for step in load_workflow()["jobs"]["verify"]["steps"]
+                if isinstance(step, dict)]
+
+    def index(self, marker):
+        found = [i for i, step in enumerate(self.steps())
+                 if marker in str(step.get("run", ""))]
+        self.assertEqual(len(found), 1, marker)
+        return found[0]
+
+    def test_cheap_refusals_run_before_the_gates(self):
+        first_gate = self.index("cargo fmt --all -- --check")
+        for marker in ("scripts/verify-release-subject.sh", "/check-runs"):
+            with self.subTest(marker=marker):
+                self.assertLess(self.index(marker), first_gate)
+
+    def run_ci_gate(self, stdout, returncode=0):
+        step = self.steps()[self.index("/check-runs")]
+        with tempfile.TemporaryDirectory(prefix="ci-gate-") as temp:
+            fake = Path(temp) / "gh"
+            fake.write_text(f"#!/bin/sh\nprintf '%s' '{stdout}'\nexit {returncode}\n")
+            fake.chmod(0o755)
+            return subprocess.run(
+                ["bash", "-e", "-c", step["run"]], capture_output=True,
+                text=True, check=False, timeout=30,
+                env={**os.environ, "PATH": f"{temp}:{os.environ['PATH']}",
+                     "SHA": "0" * 40, "GITHUB_REPOSITORY": "o/r"}).returncode
+
+    def test_only_green_ci_on_the_subject_may_be_tagged(self):
+        self.assertEqual(self.run_ci_gate("success"), 0)
+        for conclusion in ("failure", "cancelled", "skipped",
+                           "missing or still running", ""):
+            with self.subTest(conclusion=conclusion):
+                self.assertNotEqual(self.run_ci_gate(conclusion), 0)
+        self.assertNotEqual(self.run_ci_gate("success", returncode=1), 0)
+
+    def test_operator_input_never_becomes_shell_text(self):
+        for job_id, job in load_workflow()["jobs"].items():
+            with self.subTest(job=job_id):
+                self.assertNotIn("${{ inputs.", run_text(job))
+
+
 class CutJobTests(unittest.TestCase):
+    def test_receipt_commit_and_tag_are_pushed_together(self):
+        pushes = [line.strip()
+                  for line in run_text(load_workflow()["jobs"]["cut"]).splitlines()
+                  if line.strip().startswith("git push")]
+        self.assertEqual(
+            pushes,
+            ['git push --atomic origin main "${{ needs.verify.outputs.tag }}"'])
+
     def test_cut_needs_verify_without_environment_gate(self):
         workflow = load_workflow()
         job = workflow["jobs"]["cut"]

@@ -1,0 +1,53 @@
+# Makes red scheduled runs visible.
+#
+# Scheduled workflows block nothing, so a failure is easy to miss. This opens
+# one tracking issue per workflow, comments on it while the workflow stays
+# red, and closes it on the next green run.
+#
+# Every scheduled workflow must be listed below;
+# tests/scripts/test_scheduled_workflows.py enforces it.
+
+name: Scheduled failure report
+
+on:
+  workflow_run:
+    workflows: ["Nightly provider matrix", "Cross-platform", "Advisories"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: scheduled-failure-${{ github.event.workflow_run.name }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Track in an issue
+    # Pushes and pull requests already show their status where it matters.
+    if: github.event.workflow_run.event == 'schedule'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          set -euo pipefail
+          TITLE="Scheduled workflow failing: $WORKFLOW"
+          ISSUE="$(gh issue list --state open --author app/github-actions \
+            --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')"
+          if [ "$CONCLUSION" = success ]; then
+            if [ -n "$ISSUE" ]; then
+              gh issue close "$ISSUE" --comment "Green again: $RUN_URL"
+            fi
+          elif [ -n "$ISSUE" ]; then
+            gh issue comment "$ISSUE" --body "Still failing ($CONCLUSION): $RUN_URL"
+          else
+            gh issue create --title "$TITLE" --body "The scheduled run ended with \`$CONCLUSION\`: $RUN_URL"
+          fi

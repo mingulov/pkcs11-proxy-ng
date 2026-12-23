@@ -1,0 +1,68 @@
+# Daily dependency-advisory check over every lockfile.
+#
+# A new RustSec advisory or a yanked crate can break the policy gate with no
+# change in this repository. Pull requests still enforce the same checks
+# (ci.yml: Cargo Audit, Cargo Deny); this lane finds such breakage on the day
+# it happens instead of on the next unrelated pull request or release.
+
+name: Advisories
+
+on:
+  schedule:
+    # 02:15 UTC daily, ahead of the other scheduled lanes.
+    - cron: "15 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  advisories:
+    name: Advisories and dependency policy
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install pinned toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.98.1
+
+      # Same keys as the ci.yml audit and deny jobs, so the tools are shared.
+      - name: Cache cargo audit binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: ${{ runner.os }}-cargo-audit-0.22.2
+
+      - name: Cache cargo deny binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: ${{ runner.os }}-cargo-deny-0.20.2
+
+      - name: Install cargo-audit and cargo-deny
+        run: |
+          command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit --version 0.22.2 --locked
+          command -v cargo-deny >/dev/null 2>&1 || cargo install cargo-deny --version 0.20.2 --locked
+
+      # Each step runs even when an earlier one failed: one advisory must not
+      # hide the next.
+      - name: cargo audit
+        run: cargo audit
+
+      - name: cargo deny check
+        if: ${{ !cancelled() }}
+        run: cargo deny check
+
+      - name: Standalone workspaces (audit)
+        if: ${{ !cancelled() }}
+        run: scripts/audit-test-workspaces.sh audit
+
+      - name: Standalone workspaces (deny)
+        if: ${{ !cancelled() }}
+        run: scripts/audit-test-workspaces.sh deny

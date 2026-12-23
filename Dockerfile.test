@@ -129,6 +129,10 @@ RUN for crate in types proto backend audit client shim; do \
     done && \
     mkdir -p crates/cli/src && echo "fn main(){}" > crates/cli/src/main.rs
 
+# No debug info and no incremental state: nothing here debugs the binaries, and
+# both multiply the image size, which hosted runners do not have room for.
+ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+
 # Pre-compile dependencies (cached layer — only re-runs when Cargo.toml changes).
 # W1-L17-19: failures fail the image with output — masking them here (the
 # old `2>/dev/null || true`) misattributed broken manifests to the source

@@ -62,6 +62,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -340,8 +343,21 @@ jobs:
       - name: cargo build --workspace --locked
         run: cargo build --workspace --locked
 
+      # Without a provider the default SoftHSM2 tests record a skip and pass.
+      - name: Install SoftHSM2 (real provider for the tests below)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y softhsm2
+
       - name: cargo test --workspace --locked
         run: cargo test --workspace --locked
+
+      - name: SoftHSM2 integration tests (--ignored)
+        run: |
+          cargo test --locked -p pkcs11-proxy-ng \
+            --test integration_test --test concurrency_and_recovery_test \
+            --test softhsm_fixture_test --test template_compat_test \
+            -- --ignored --test-threads=1
 
       # T2run-fix1 (prod M1): the fork-after-init regression tests are
       # #[ignore]-gated (harness-fork convention), so the suite above
