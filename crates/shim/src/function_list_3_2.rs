@@ -5,10 +5,11 @@ use cryptoki_sys::*;
 use crate::dispatch::general;
 use crate::function_registry::build_function_list_3_x;
 
-static FUNC_LIST_3_2: LazyLock<CK_FUNCTION_LIST_3_2> = LazyLock::new(build_function_list_3_2);
+static FUNC_LIST_3_2: LazyLock<&'static CK_FUNCTION_LIST_3_2> =
+    LazyLock::new(|| crate::function_list::leak_function_list(build_function_list_3_2()));
 
 pub fn get_function_list_3_2() -> *mut CK_FUNCTION_LIST_3_2 {
-    &*FUNC_LIST_3_2 as *const CK_FUNCTION_LIST_3_2 as *mut CK_FUNCTION_LIST_3_2
+    *FUNC_LIST_3_2 as *const CK_FUNCTION_LIST_3_2 as *mut CK_FUNCTION_LIST_3_2
 }
 
 fn build_function_list_3_2() -> CK_FUNCTION_LIST_3_2 {

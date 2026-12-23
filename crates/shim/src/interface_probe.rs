@@ -1107,9 +1107,15 @@ fn build_interface_state(
     }
 }
 
-/// Fix up the catalog's `pFunctionList` pointers to point into a leaked
-/// `InterfaceState`, so pointers returned to PKCS#11 callers remain stable.
+/// Finish a leaked `InterfaceState` in place: zero the padding of its function
+/// lists, and point the catalog's `pFunctionList` entries at them, so pointers returned to PKCS#11 callers remain stable.
 fn fixup_catalog(st: &mut InterfaceState) {
+    use crate::function_list::zero_version_padding;
+    zero_version_padding(&mut st.fl_2_40);
+    zero_version_padding(&mut st.fl_3_0);
+    zero_version_padding(&mut st.fl_3_1);
+    zero_version_padding(&mut st.fl_3_2);
+
     // Entry 0: always v2.40.
     st.catalog[0].pFunctionList = &st.fl_2_40 as *const CK_FUNCTION_LIST as *mut std::ffi::c_void;
     // Remaining entries: use the flags to determine which interfaces are present,
@@ -2211,5 +2217,37 @@ mod copy_catalog_race_tests {
             let rv = unsafe { crate::C_GetInterfaceList(buf.as_mut_ptr(), &mut count) };
             rv == CKR_OK as CK_RV && count == 0
         }));
+    }
+}
+
+#[cfg(test)]
+mod function_list_padding_tests {
+    use super::*;
+
+    fn padding<T>(list: *const T) -> Vec<u8> {
+        (size_of::<CK_VERSION>()..align_of::<T>())
+            // SAFETY: the offset is inside `T`, after its leading `CK_VERSION`.
+            .map(|offset| unsafe { list.cast::<u8>().add(offset).read_volatile() })
+            .collect()
+    }
+
+    /// Applications may compare function lists byte for byte (pkcs11test
+    /// does), and a C module's lists are static data with zeroed padding.
+    /// The shim's must be too, not whatever was in memory before.
+    #[test]
+    fn function_lists_have_zeroed_padding() {
+        let mut state = Box::new(build_interface_state(&[], false));
+        fixup_catalog(&mut state);
+        for (list, bytes) in [
+            ("probed 2.40", padding(&state.fl_2_40)),
+            ("probed 3.0", padding(&state.fl_3_0)),
+            ("probed 3.1", padding(&state.fl_3_1)),
+            ("probed 3.2", padding(&state.fl_3_2)),
+            ("static 2.40", padding(crate::function_list::get_function_list())),
+            ("static 3.0", padding(crate::function_list_3_0::get_function_list_3_0())),
+            ("static 3.2", padding(crate::function_list_3_2::get_function_list_3_2())),
+        ] {
+            assert!(bytes.iter().all(|byte| *byte == 0), "{list}: {bytes:02x?}");
+        }
     }
 }
