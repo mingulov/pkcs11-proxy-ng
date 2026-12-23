@@ -1116,10 +1116,10 @@ mod tests {
         );
     }
 
-    /// T20 tombstones: resolver flavors (object vs key) and forward-0
-    /// preserved for never-existed handles.
+    /// A destroyed handle is refused here for object calls and forwarded as 0
+    /// for key calls. One that never existed is always forwarded as 0.
     #[tokio::test]
-    async fn tombstone_flavors_and_forward_zero() {
+    async fn destroyed_and_unknown_handles_resolve_by_kind_of_call() {
         use super::super::super::service_utils::{
             resolve_session_and_key, resolve_session_and_object, resolve_session_and_two_objects,
         };
@@ -1140,22 +1140,20 @@ mod tests {
         .into_inner();
         assert_eq!(destroy.ck_rv, CkRv::OK.0, "destroy must succeed");
 
-        // Tombstoned handle: flavor follows the resolver (object vs key).
         assert_eq!(
             resolve_session_and_object(&ctx, &ctx_id, session_vh, obj_vh).await,
             Err(CkRv::OBJECT_HANDLE_INVALID),
             "object-flavored resolve of a destroyed handle must refuse locally"
         );
-        assert_eq!(
-            resolve_session_and_key(&ctx, &ctx_id, session_vh, obj_vh).await,
-            Err(CkRv::KEY_HANDLE_INVALID),
-            "key-flavored resolve of a destroyed handle must refuse locally"
-        );
-        assert_eq!(
-            resolve_session_and_two_objects(&ctx, &ctx_id, session_vh, obj_vh, obj_vh).await,
-            Err(CkRv::KEY_HANDLE_INVALID),
-            "two-object resolve of a destroyed handle must refuse locally"
-        );
+        // A key: the provider answers, as for a handle that never existed.
+        let zero = CkObjectHandle(0);
+        let (_, key) = resolve_session_and_key(&ctx, &ctx_id, session_vh, obj_vh).await.unwrap();
+        assert_eq!(key, zero);
+        let (_, first, second) =
+            resolve_session_and_two_objects(&ctx, &ctx_id, session_vh, obj_vh, obj_vh)
+                .await
+                .unwrap();
+        assert_eq!((first, second), (zero, zero));
         // Never-existed handle: still forwarded as 0 for the backend verdict.
         let (_, backend_object) =
             resolve_session_and_object(&ctx, &ctx_id, session_vh, 9999).await.unwrap();

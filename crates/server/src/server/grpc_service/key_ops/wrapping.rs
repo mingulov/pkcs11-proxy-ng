@@ -21,7 +21,7 @@ use super::super::mechanism_input::{
 };
 use super::super::service_utils::{
     LateMintedObjects, ObjectMintCompletionOwner, check_sanitize, ensure_private_mint_allowed,
-    input_from_wire, parse_mechanism, register_session_object_handle, resolve_session_and_object,
+    input_from_wire, parse_mechanism, register_session_object_handle, resolve_session_and_key,
     spawn_backend, template_declares_private_object, template_declares_token_object,
 };
 use crate::server::context_manager::ClientContextId;
@@ -119,22 +119,18 @@ async fn unwrap_key_impl(
     let mut req = request.into_inner();
     let ctx_id = ClientContextId(std::mem::take(&mut req.client_context_id));
 
-    let (session, unwrapping_key) = match resolve_session_and_object(
-        ctx,
-        &ctx_id,
-        req.session_handle,
-        req.unwrapping_key_handle,
-    )
-    .await
-    {
-        Ok(handles) => handles,
-        Err(rv) => {
-            return Ok(Response::new(pkcs11_proxy_ng_proto::UnwrapKeyResponse {
-                ck_rv: rv.0,
-                key_handle: 0,
-            }));
-        }
-    };
+    let (session, unwrapping_key) =
+        match resolve_session_and_key(ctx, &ctx_id, req.session_handle, req.unwrapping_key_handle)
+            .await
+        {
+            Ok(handles) => handles,
+            Err(rv) => {
+                return Ok(Response::new(pkcs11_proxy_ng_proto::UnwrapKeyResponse {
+                    ck_rv: rv.0,
+                    key_handle: 0,
+                }));
+            }
+        };
 
     // S2 §6: single registry snapshot feeds exclusion and transport
     // validation for this request.
@@ -222,7 +218,7 @@ async fn unwrap_key_impl(
 
     // D6(1): refuse minting a private object while logically logged out.
     // (The private unwrapping key itself is refused by the USE check inside
-    // resolve_session_and_object above.)
+    // resolve_session_and_key above.)
     if let Err(rv) =
         ensure_private_mint_allowed(ctx_mgr, &ctx_id, req.session_handle, template_view).await
     {
