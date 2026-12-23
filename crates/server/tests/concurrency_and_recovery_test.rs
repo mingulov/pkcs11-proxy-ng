@@ -18,7 +18,8 @@ use std::time::Duration;
 use common_3x::{init_client, mock_daemon};
 use pkcs11_proxy_ng_backend::mock::MockBackend;
 use pkcs11_proxy_ng_types::{
-    CkAttribute, CkAttributeType, CkMechanism, CkMechanismType, CkRv, CkSessionHandle, CkSlotId,
+    CkAttribute, CkAttributeType, CkMechanism, CkMechanismType, CkRv, CkSessionFlags,
+    CkSessionHandle, CkSlotId,
 };
 use support::{
     DaemonHarness, ProviderFixture, create_data_object, find_objects_by_label, find_token_slot,
@@ -138,7 +139,7 @@ async fn lease_expiry_invalidates_context() -> Result<(), String> {
 
 #[tokio::test]
 #[ignore] // requires SoftHSM2 tools and library
-async fn restart_requires_reinitialize_after_reconnect() -> Result<(), String> {
+async fn reconnect_after_restart_starts_a_fresh_context() -> Result<(), String> {
     let fixture = ProviderFixture::soft_hsm().await?;
     let daemon = DaemonHarness::start(&fixture).await?;
     let addr = daemon.addr();
@@ -147,6 +148,10 @@ async fn restart_requires_reinitialize_after_reconnect() -> Result<(), String> {
     let mut client = initialized_client(&endpoint).await?;
     let slot = find_token_slot(&mut client).await?;
     assert!(client.get_slot_info(slot).await.is_ok());
+    let session = client
+        .open_session(slot, CkSessionFlags::SERIAL_SESSION)
+        .await
+        .map_err(|rv| rv.to_string())?;
 
     daemon.shutdown().await?;
 
@@ -161,10 +166,10 @@ async fn restart_requires_reinitialize_after_reconnect() -> Result<(), String> {
     )
     .await?;
 
-    let reconnect_rv = client.reconnect().await.unwrap_err();
-    assert_eq!(reconnect_rv, CkRv::CRYPTOKI_NOT_INITIALIZED);
-
-    client.initialize().await.map_err(|rv| rv.to_string())?;
+    // The restarted daemon does not know the old context, so reconnect
+    // initializes a new one. Sessions belong to the old one and are gone.
+    client.reconnect().await.map_err(|rv| rv.to_string())?;
+    assert_eq!(client.get_session_info(session).await.unwrap_err(), CkRv::SESSION_HANDLE_INVALID);
     let slot = find_token_slot(&mut client).await?;
     assert!(client.get_token_info(slot).await.is_ok());
 
