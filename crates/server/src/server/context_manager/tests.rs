@@ -2197,6 +2197,28 @@ async fn destroyed_objects_leave_bounded_bookkeeping() {
     .unwrap();
 }
 
+/// The record of a destroy lives only as long as its provider call, and a
+/// failed or abandoned one changes no mapping.
+#[tokio::test]
+async fn object_destroy_record_ends_with_the_provider_call() {
+    let mgr = Arc::new(ContextManager::new(std::time::Duration::from_secs(300), 0));
+    let ctx = mgr.create_context(None).await.unwrap();
+    let object = BackendHandle(7);
+    let handle = mgr.get_context(&ctx, |c| c.object_handles.insert(object)).await.unwrap();
+
+    let failed = mgr.begin_object_destroy(object);
+    let second = mgr.begin_object_destroy(object);
+    drop(failed);
+    assert_eq!(mgr.destroys.lock().unwrap()[&object].len(), 1);
+    let resolved = mgr.get_context(&ctx, |c| c.object_handles.resolve(handle)).await.unwrap();
+    assert_eq!(resolved, Some(object), "the object still exists");
+
+    second.succeeded();
+    assert!(mgr.destroys.lock().unwrap().is_empty());
+    let resolved = mgr.get_context(&ctx, |c| c.object_handles.resolve(handle)).await.unwrap();
+    assert_eq!(resolved, None);
+}
+
 /// End every lease now, without waiting for one. A context must have been idle
 /// for longer than its lease, so wait for the clock to move: on some machines
 /// two reads in a row return the same time.

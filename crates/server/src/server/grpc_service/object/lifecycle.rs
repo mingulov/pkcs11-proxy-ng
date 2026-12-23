@@ -319,26 +319,29 @@ pub(super) async fn destroy_object(
             }
         };
 
+    // On success, evict the virtual→backend mapping, the cached unique ID, the
+    // created-set entry, the recorded privacy bit, and all cached attribute
+    // entries so a recycled virtual handle cannot alias stale data, inherit
+    // created-status or privacy, or serve stale coalesced attributes for the
+    // now-destroyed object (B2, G3, G3-PR3 Task 2, R2 I1, D6(1)), and record a
+    // destroy tombstone so later uses answer the handle-invalid family locally
+    // (T20). The eviction broadcasts to EVERY context (review F-02): the
+    // destroyed backend object is gone globally, so a mapping left in another
+    // context would alias the next object the provider mints under the recycled
+    // number (cross-context ABA). It also revokes the daemon-wide authz
+    // generation (W1-L13-18): the freed backend handle may be recycled by
+    // another context's create, which must invalidate every context's cached
+    // token-object metadata.
+    let destroy = ctx.context_manager.begin_object_destroy(BackendHandle(object.0));
     let backend = ctx.backend.clone();
-    let result = spawn_backend(move || backend.destroy_object(session, object)).await?;
-
-    // On successful destroy, evict the virtual→backend mapping, the cached
-    // unique ID, the created-set entry, the recorded privacy bit, and all
-    // cached attribute entries so a recycled virtual handle cannot alias stale
-    // data, inherit created-status or privacy, or serve stale coalesced
-    // attributes for the now-destroyed object (B2, G3, G3-PR3 Task 2, R2 I1,
-    // D6(1)), and record a destroy tombstone so later uses answer the
-    // handle-invalid family locally (T20). The eviction broadcasts to EVERY
-    // context (review F-02): the destroyed backend object is gone globally,
-    // so a mapping left in another context would alias the next object the
-    // provider mints under the recycled number (cross-context ABA). Revoke
-    // the daemon-wide authz generation (W1-L13-18): the freed backend handle
-    // may be recycled by another context's create, which must invalidate
-    // every context's cached token-object metadata.
-    if result.is_ok() {
-        ctx.context_manager.evict_backend_object_everywhere(BackendHandle(object.0));
-        ctx.context_manager.revoke_authz_generation();
-    }
+    let result = spawn_backend(move || {
+        let result = backend.destroy_object(session, object);
+        if result.is_ok() {
+            destroy.succeeded();
+        }
+        result
+    })
+    .await?;
 
     Ok(Response::new(pkcs11_proxy_ng_proto::DestroyObjectResponse { ck_rv: ck_rv_only(result) }))
 }
@@ -353,7 +356,9 @@ mod tests {
     use pkcs11_proxy_ng_backend::{MockBackend, Pkcs11Backend};
     use pkcs11_proxy_ng_types::*;
 
-    use crate::server::context_manager::{CachedAttr, ContextManager, ObjectMetadata};
+    use crate::server::context_manager::{
+        CachedAttr, ClientContextId, ContextManager, ObjectMetadata,
+    };
     use crate::server::grpc_service::HandlerContext;
     use crate::server::handle_map::BackendHandle;
 
@@ -753,6 +758,145 @@ mod tests {
             .await
             .unwrap();
         (ctx_mgr, backend, ctx_id, session_vh.0, obj_vh.0)
+    }
+
+    /// A destroy whose provider call has freed the object and its handle, but
+    /// has not returned yet. The provider hands the same number out again.
+    struct ParkedDestroy {
+        ctx: HandlerContext,
+        owner: ClientContextId,
+        session: u64,
+        object: u64,
+        freed: BackendHandle,
+        rpc: tokio::task::JoinHandle<u64>,
+        release: std::sync::mpsc::Sender<()>,
+    }
+
+    async fn new_client(ctx: &HandlerContext, mock: &MockBackend) -> (ClientContextId, u64) {
+        let id = ctx.context_manager.create_context(None).await.unwrap();
+        let backend_session = mock.open_session(CkSlotId(0), CkSessionFlags::default()).unwrap();
+        let slot = crate::server::slot_map::BackendSlotId(CkSlotId(0));
+        let session = ctx
+            .context_manager
+            .get_context(&id, |c| c.register_session(BackendHandle(backend_session.0), slot).0)
+            .await
+            .unwrap();
+        (id, session)
+    }
+
+    async fn create(ctx: &HandlerContext, client: &ClientContextId, session: u64) -> u64 {
+        let resp = super::create_object(
+            ctx,
+            Request::new(pkcs11_proxy_ng_proto::CreateObjectRequest {
+                client_context_id: client.0.clone(),
+                session_handle: session,
+                template: Vec::new(),
+                template_null: false,
+            }),
+        )
+        .await
+        .unwrap()
+        .into_inner();
+        assert_eq!(resp.ck_rv, CkRv::OK.0);
+        resp.object_handle
+    }
+
+    async fn backend_of(
+        ctx: &HandlerContext,
+        client: &ClientContextId,
+        object: u64,
+    ) -> Option<BackendHandle> {
+        ctx.context_manager
+            .get_context(client, |c| {
+                c.object_handles.resolve(crate::server::handle_map::VirtualHandle(object))
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn park_destroy(mock: &Arc<MockBackend>) -> ParkedDestroy {
+        mock.set_handle_recycling(true);
+        let backend: Arc<dyn Pkcs11Backend> = mock.clone();
+        let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(300), 0));
+        let slot = crate::server::slot_map::BackendSlotId(CkSlotId(0));
+        ctx_mgr.register_slot(slot).await;
+        let ctx = HandlerContext::for_test(&ctx_mgr, &backend);
+        let (owner, session) = new_client(&ctx, mock).await;
+        let object = create(&ctx, &owner, session).await;
+        let freed = backend_of(&ctx, &owner, object).await.unwrap();
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        mock.set_destroy_gate(entered_tx, release_rx);
+        let rpc = tokio::spawn({
+            let (ctx, owner) = (ctx.clone(), owner.clone());
+            async move {
+                super::destroy_object(
+                    &ctx,
+                    Request::new(pkcs11_proxy_ng_proto::DestroyObjectRequest {
+                        client_context_id: owner.0,
+                        session_handle: session,
+                        object_handle: object,
+                    }),
+                )
+                .await
+                .unwrap()
+                .into_inner()
+                .ck_rv
+            }
+        });
+        tokio::task::spawn_blocking(move || {
+            entered_rx.recv_timeout(Duration::from_secs(10)).expect("destroy must reach provider")
+        })
+        .await
+        .unwrap();
+        ParkedDestroy { ctx, owner, session, object, freed, rpc, release }
+    }
+
+    #[tokio::test]
+    async fn destroy_leaves_a_new_object_under_the_reused_handle_alone() {
+        for same_client in [false, true] {
+            let mock = Arc::new(MockBackend::default_test());
+            let destroy = park_destroy(&mock).await;
+            let ctx = &destroy.ctx;
+            let (creator, session) = if same_client {
+                (destroy.owner.clone(), destroy.session)
+            } else {
+                new_client(ctx, &mock).await
+            };
+            let created = create(ctx, &creator, session).await;
+            assert_eq!(backend_of(ctx, &creator, created).await, Some(destroy.freed), "setup");
+
+            destroy.release.send(()).unwrap();
+            assert_eq!(destroy.rpc.await.unwrap(), CkRv::OK.0);
+
+            assert_eq!(
+                backend_of(ctx, &creator, created).await,
+                Some(destroy.freed),
+                "the new object must stay usable (same client: {same_client})"
+            );
+            if same_client {
+                assert_ne!(created, destroy.object, "a dead handle must not come back to life");
+            }
+            assert_eq!(backend_of(ctx, &destroy.owner, destroy.object).await, None);
+        }
+    }
+
+    /// The client gave up, but the object is gone all the same.
+    #[tokio::test]
+    async fn destroy_that_outlives_its_request_still_retires_the_handle() {
+        let mock = Arc::new(MockBackend::default_test());
+        let destroy = park_destroy(&mock).await;
+        destroy.rpc.abort();
+        assert!(destroy.rpc.await.unwrap_err().is_cancelled());
+        destroy.release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while backend_of(&destroy.ctx, &destroy.owner, destroy.object).await.is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the handle of a destroyed object must be retired");
     }
 
     /// T20 tombstones: copy-after-destroy answers OBJECT_HANDLE_INVALID
