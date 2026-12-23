@@ -389,20 +389,32 @@ contexts already open keep the grants captured at their `C_Initialize`.
 
 ### Certificate renewal
 
-The daemon reads its TLS certificate, key, and client CA once, at startup.
-SIGHUP does not reload them. To renew:
+On SIGHUP the daemon reads `ca_cert`, `server_cert`, and `server_key` again and
+uses them for new connections. Open connections keep their sessions and logins.
+The daemon does not read `proxy.toml` again, so keep the same paths. To renew:
 
-1. Install the new files, keeping the private key at mode `0600`. When the CA
-   changes, first deploy a bundle containing both the old and new CA to the
-   daemon and to every client.
-2. Restart the daemon before the old certificate expires. All contexts,
-   sessions, and logins are lost, so schedule this like any other restart.
-3. Have each consumer call `C_Finalize` and `C_Initialize`, or restart it.
+1. Install all new files under the configured paths, keeping the private key at
+   mode `0600`. When the CA changes, first deploy a bundle containing both the
+   old and new CA to the daemon and to every client.
+2. Send SIGHUP before the old certificate expires: `kill -HUP <daemon-pid>`, or
+   `kill -HUP 1` in each pod. This also reloads the mechanism registry.
+3. Look for `TLS certificates reloaded` in the log. On
+   `TLS certificate reload failed`, the daemon keeps using the complete old set.
+   The files get the same checks as at startup; fix the reported problem and
+   send SIGHUP again.
+4. A client needs no action if it already trusts the CA of the new server
+   certificate. After changing a client's own certificate or CA file, have it
+   call `C_Finalize` and `C_Initialize`, or restart it.
+
+Files mounted into a pod with `subPath` never update; see the caveat above.
+Windows has no SIGHUP: restart the daemon there. A restart loses all contexts,
+sessions, and logins.
 
 Mapped client identities can change with a new client certificate; check the
 `[auth.policy]` keys before rolling one out. The daemon does not check CRLs or
 OCSP. To revoke a client, remove its policy entry or rotate the client CA, then
-restart the daemon.
+restart the daemon. SIGHUP alone is not enough: it does not reload the policy,
+and connections that are already open stay open after the client CA changes.
 
 ## 6. Troubleshooting common CK_RV codes
 

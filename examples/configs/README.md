@@ -35,7 +35,7 @@ chmod 0644 /etc/pkcs11-proxy-ng/mechanism_params.toml
 
 Kubernetes ConfigMaps mounted through `subPath` do not update in a running
 pod. Mount the full directory to receive updates, then send `SIGHUP` to
-reload the mechanism registry. Authorization policy changes require a daemon
+reload the mechanism registry and the TLS files. Authorization policy changes require a daemon
 restart.
 
 ```yaml
