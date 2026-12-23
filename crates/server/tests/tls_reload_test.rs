@@ -6,7 +6,6 @@
 mod support;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use pkcs11_proxy_ng::config::TokenAccessSpec;
 use pkcs11_proxy_ng_backend::mock::MockBackend;
@@ -20,9 +19,6 @@ use support::mtls_fixture::{self, LeafCert, MtlsFixture, new_ca, new_leaf, write
 use tempfile::TempDir;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
-
-/// Upper bound for conditions that normally hold within milliseconds.
-const DEADLINE: Duration = Duration::from_secs(60);
 
 fn server_leaf(issuer: &Issuer<'static, KeyPair>) -> LeafCert {
     new_leaf(issuer, "localhost", vec!["localhost".into()], ExtendedKeyUsagePurpose::ServerAuth)
@@ -259,7 +255,11 @@ mod sighup {
     use super::*;
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
+    use std::time::Duration;
     use support::{ProviderFixture, SkipReason, find_token_slot, open_user_session};
+
+    /// Upper bound for conditions that normally hold within milliseconds.
+    const DEADLINE: Duration = Duration::from_secs(60);
 
     struct Daemon {
         child: Child,
