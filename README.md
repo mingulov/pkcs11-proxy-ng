@@ -9,14 +9,14 @@ connected to the token or HSM, preserving the backend's results within the
 app ──dlopen──▶ libpkcs11_proxy_ng_shim.so ──gRPC/TLS──▶ pkcs11-proxy-ng (daemon) ──FFI──▶ backend .so (HSM/token)
 ```
 
-> **Current source version: `v<!-- SYNC-VERSION -->0.3.1<!-- /SYNC-VERSION -->`.**
+> **Current source version: `v<!-- SYNC-VERSION -->0.3.2<!-- /SYNC-VERSION -->`.**
 >
-> Latest published release: [v0.3.1](https://github.com/mingulov/pkcs11-proxy-ng/releases/tag/v0.3.1)
-> (2026-10-27; [release notes](./doc/release/v0.3.1-release-notes.md)).
-> It carries over v0.3.0 a release-process change only — no environment
-> approvals and no provider-qualification evidence on the release path
-> (see the notes). The provider-matrix qualification planned for this
-> version did not land; support claims are unchanged from v0.3.0.
+> [GitHub Releases](https://github.com/mingulov/pkcs11-proxy-ng/releases) lists
+> the published versions. If you run a v0.3.0 or v0.3.1 daemon, upgrade it: with
+> the default configuration, applications lose their sessions and login after
+> about 20 idle seconds. The
+> [v0.3.2 notes](./doc/release/v0.3.2-release-notes.md) have the details and a
+> workaround. Support claims are unchanged from v0.3.0.
 See
 [GitHub Releases](https://github.com/mingulov/pkcs11-proxy-ng/releases) for
 published versions, the [support matrix](./doc/release/beta-support-matrix.md)
@@ -82,8 +82,7 @@ targets. What remains is candidate-bound qualification — session
 operation slots, subprocess/topology coverage, and the provider parity
 round — not the enforcement itself. The v0.2.0 tail stretch
 (implemented 2026-09-17) evidences Windows x64/MSVC daemon + shim in both interoperation
-directions on real Windows Server 2022
-(`artifacts/v020-tail-windows-2026-09-16/` legs A/B/C at the workspace root),
+directions on real Windows Server 2022 (maintainer-retained evidence, 2026-09-16),
 the 32-bit/mixed width claim (four Linux legs plus the NSS-i386 second
 provider, `scripts/run-cross-width-*-live-test.sh` in nightly), the per-PR
 Tier 0f `windows-client-llp64` `--all-targets` gate, and the deterministic
@@ -119,9 +118,9 @@ stabilization increments on top — the audit-remediation campaign plus
 passive CLI diagnostics, the generated support-matrix table, release
 attestation/recovery tooling, and experimental platform legs. `v0.3.1`
 changes only the release process on top of that (see the
-[v0.3.1 notes](./doc/release/v0.3.1-release-notes.md) for scope and limits);
-the planned matrix qualification did not land, so support claims are
-unchanged from v0.3.0.
+[v0.3.1 notes](./doc/release/v0.3.1-release-notes.md) for scope and limits),
+and `v0.3.2` fixes the defects found in a full audit. The planned matrix
+qualification did not land, so support claims are unchanged from v0.3.0.
 
 ## Documentation
 
@@ -156,9 +155,6 @@ Build and stage the Linux release artifacts without a PKCS#11 provider:
 scripts/release-dry-run.sh
 ```
 
-This validates packaging only; provider parity and publication readiness are
-separate release gates.
-
 The dry run checks packaging, not provider parity or publication readiness. The
 complete freeze, receipt, tag, and publication procedure is in the
 [`0.x` release checklist](./doc/release/0.x-beta-release-checklist.md).
@@ -180,8 +176,7 @@ Use `--prefix /tmp/pkcs11-proxy-ng-install` to keep the staged layout, or
 Eight crates publish at one synchronized version with exact `=X.Y.Z`
 internal requirements (mirrored from the workspace version — see
 `scripts/sync-versions.sh`). Four are user-facing entry points;
-the rest resolve automatically as dependencies. Version `0.3.1` is
-published; the current checkout tracks post-`v0.3.1` work.
+the rest resolve automatically as dependencies.
 
 ```bash
 cargo install pkcs11-proxy-ng --locked        # daemon
