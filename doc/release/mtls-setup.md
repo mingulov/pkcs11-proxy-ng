@@ -1,7 +1,8 @@
 # mTLS Setup
 
 For TCP connections, configure mutual TLS on the daemon and shim. This guide
-creates a CA, a server certificate, and one client certificate.
+creates a CA, a server certificate, and one client certificate. The daemon
+accepts TLS 1.3 only.
 
 > For same-host deployments, use a Unix socket with peer-credential auth; see
 > [Unix-domain socket](#unix-domain-socket-alternative).

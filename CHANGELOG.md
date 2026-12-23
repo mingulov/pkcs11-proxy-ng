@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new files cannot be used, the daemon logs an error and keeps the complete old
   set. Windows has no SIGHUP and still needs a restart.
 
+### Changed
+
+- The remote listener now accepts TLS 1.3 only. Every released client uses it
+  already. A load balancer or health probe that is limited to TLS 1.2 can no
+  longer connect.
+
 ### Security
 
 - Object-class grants (`auth.policy.tokens.classes`) now also apply to keys made

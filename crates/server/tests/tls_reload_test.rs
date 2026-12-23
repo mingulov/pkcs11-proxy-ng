@@ -18,7 +18,7 @@ use rcgen::{ExtendedKeyUsagePurpose, Issuer, KeyPair};
 use support::mtls_fixture::{self, LeafCert, MtlsFixture, new_ca, new_leaf, write_file};
 use tempfile::TempDir;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+use tokio_rustls::rustls::{ClientConfig, RootCertStore, SupportedProtocolVersion};
 
 fn server_leaf(issuer: &Issuer<'static, KeyPair>) -> LeafCert {
     new_leaf(issuer, "localhost", vec!["localhost".into()], ExtendedKeyUsagePurpose::ServerAuth)
@@ -40,9 +40,16 @@ fn client_files(
 }
 
 fn rustls_client(files: &ClientTlsFiles) -> Arc<ClientConfig> {
+    rustls_client_with(files, tokio_rustls::rustls::DEFAULT_VERSIONS)
+}
+
+fn rustls_client_with(
+    files: &ClientTlsFiles,
+    versions: &[&'static SupportedProtocolVersion],
+) -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from_pem_file(&files.ca_cert).unwrap()).unwrap();
-    let mut config = ClientConfig::builder()
+    let mut config = ClientConfig::builder_with_protocol_versions(versions)
         .with_root_certificates(roots)
         .with_client_auth_cert(
             vec![CertificateDer::from_pem_file(&files.client_cert).unwrap()],
@@ -238,6 +245,17 @@ async fn a_new_client_ca_applies_to_new_connections_and_resumed_sessions() {
     assert!(can_connect(&fixture.endpoint, &new_client).await);
     assert!(!can_connect(&fixture.endpoint, &old_client).await);
     assert_eq!(resumable_connection(addr, &resuming).await, None);
+}
+
+#[tokio::test]
+async fn only_tls_1_3_is_accepted() {
+    use tokio_rustls::rustls::version::{TLS12, TLS13};
+    let fixture = mock_daemon().await;
+    for (version, accepted) in [(&TLS13, true), (&TLS12, false)] {
+        let config = rustls_client_with(&fixture.client_a, &[version]);
+        let connected = handshake(address(&fixture), config).await.is_ok();
+        assert_eq!(connected, accepted, "{:?}", version.version);
+    }
 }
 
 #[tokio::test]
