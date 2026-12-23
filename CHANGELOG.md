@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Renew TLS certificates without a restart. On SIGHUP the daemon now also
+  re-reads the server certificate, private key and client CA files and uses them
+  for new connections. Open connections keep their sessions and logins. If the
+  new files cannot be used, the daemon logs an error and keeps the complete old
+  set. Windows has no SIGHUP and still needs a restart.
+
 ### Security
 
 - Object-class grants (`auth.policy.tokens.classes`) now also apply to keys made

@@ -33,7 +33,9 @@ openssl x509 -req -in client.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
 ## 2. Lock down private-key permissions
 
 The daemon **rejects** an mTLS private key that is group- or world-accessible; a
-server key must be mode `0600` (or stricter). This is enforced at startup.
+server key must be mode `0600` (or stricter). This is enforced at startup
+and when certificates are reloaded (see "Certificate renewal" in the
+[operator runbook](../runbooks/operating-pkcs11-proxy-ng.md)).
 
 ```bash
 chmod 0600 server.key client.key

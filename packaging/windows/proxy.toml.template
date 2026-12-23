@@ -10,7 +10,8 @@
 # Windows constraints (fail-fast at startup if violated):
 #   * [listener.remote] with auth = "mtls" ONLY. There is no
 #     [listener.local] on Windows (no unix sockets / peer creds).
-#   * No SIGHUP reload: config or registry changes need a restart.
+#   * No SIGHUP reload: config, registry, or
+#     certificate changes need a restart.
 #   * Backslashes in TOML basic strings must be escaped (\\).
 
 [backend]
