@@ -138,6 +138,25 @@ Run `cargo build --workspace` first for lanes that require built workspace
 binaries or the shim library. To run a consumer lane against an existing shim
 build, set `PKCS11_PROXY_SHIM_LIB=/path/to/libpkcs11_proxy_ng_shim.so`.
 
+Which lane runs them:
+
+- Every pull request (`ci.yml`): the SoftHSM2 fixture, integration, recovery,
+  template, CLI and loaded-shim tests, the native-oracle tests, and in the shim
+  crate `fork_after_init`, `softhsm_gcm` and the direct SoftHSM2 label test.
+- Nightly matrix (`scripts/test-matrix.sh`): the NSS, Kryoptic, `pkcs11-tool`,
+  `p11tool` and test-hook tests, and in the shim crate `stress_registry` and the
+  Kryoptic tests.
+- Nightly live tier (`scripts/run-test-tiers.sh live`): the shim's cross-width
+  and retained-oracle tests.
+- No lane: `consumer_python_test.rs` (PyKCS11 is not in the test image), and
+  `mechanism_out_gcm_iv_test.rs` with
+  `loaded_shim_writes_back_real_backend_gcm_iv_to_caller_stack` (patched
+  SoftHSM2). Run these by hand.
+
+A test that lacks its tool, provider or setting prints a `SKIP` line and may
+still pass. Lanes that install everything set `PKCS11_PROXY_FAIL_ON_SKIP=1`,
+which makes it fail instead.
+
 | File | Reason | Requirements | Command |
 |------|--------|--------------|---------|
 | `crates/server/tests/ccm_pointer_presence_test.rs` | Kryoptic AES-CCM empty-AAD round trips | Kryoptic module via PKCS11_PROXY_KRYOPTIC_MODULE; initialized token and PKCS11_PROXY_KRYOPTIC_* settings | `cargo test -p pkcs11-proxy-ng --test ccm_pointer_presence_test -- --ignored --test-threads=1` |
@@ -149,8 +168,8 @@ build, set `PKCS11_PROXY_SHIM_LIB=/path/to/libpkcs11_proxy_ng_shim.so`.
 | `crates/server/tests/integration_test.rs` | Smoke tests using SoftHSM2 and NSS softokn | SoftHSM2 module and softhsm2-util; NSS softokn libsoftokn3.so and certutil | `cargo test -p pkcs11-proxy-ng --test integration_test softhsm_smoke_workflow -- --ignored --test-threads=1`<br>`cargo test -p pkcs11-proxy-ng --test integration_test nss_sign_recover_and_verify_recover -- --ignored --test-threads=1` |
 | `crates/server/tests/kryoptic_mechanism_test.rs` | Kryoptic provider mechanism coverage | Kryoptic module via PKCS11_PROXY_KRYOPTIC_MODULE | `cargo test -p pkcs11-proxy-ng --test kryoptic_mechanism_test -- --ignored --test-threads=1` |
 | `crates/server/tests/mechanism_out_gcm_iv_test.rs` | AES-GCM generated-IV output using patched SoftHSM2 | Patched libsofthsm2.so built from [pkcs11-check](https://github.com/mingulov/pkcs11-check) `docker/softhsm2/patches/`; set SOFTHSM2_GCM_IV_SIM_LIB to its path; softhsm2-util | `SOFTHSM2_GCM_IV_SIM_LIB=/path/to/patched/libsofthsm2.so cargo test -p pkcs11-proxy-ng --test mechanism_out_gcm_iv_test -- --ignored --test-threads=1` |
-| `crates/server/tests/shim_c_abi_mechanism_out_test.rs` | Loaded-shim C ABI mechanism-output, C_GetMechanismInfo zero-flag, and C_WaitForSlotEvent lifecycle coverage | Built shim shared library from cargo build -p pkcs11-proxy-ng-shim or PKCS11_PROXY_SHIM_LIB | `cargo build -p pkcs11-proxy-ng-shim && cargo test -p pkcs11-proxy-ng --test shim_c_abi_mechanism_out_test -- --ignored --test-threads=1` |
-| `crates/server/tests/noncontract_begin_health_test.rs` | Native-oracle legacy Begin completion-health coverage | Normal and missing-message-begin oracle builds via PKCS11_PROXY_EXACT_ORACLE_LIB and PKCS11_PROXY_MISSING_BEGIN_ORACLE_LIB | `cargo test -p pkcs11-proxy-ng --test noncontract_begin_health_test -- --ignored --test-threads=1` |
+| `crates/server/tests/shim_c_abi_mechanism_out_test.rs` | Loaded-shim C ABI mechanism-output, C_GetMechanismInfo zero-flag, and C_WaitForSlotEvent lifecycle coverage | Built shim shared library from cargo build -p pkcs11-proxy-ng-shim or PKCS11_PROXY_SHIM_LIB; patched SoftHSM2 via SOFTHSM2_GCM_IV_SIM_LIB for the real-backend GCM IV test | `cargo build -p pkcs11-proxy-ng-shim && cargo test -p pkcs11-proxy-ng --test shim_c_abi_mechanism_out_test -- --ignored --test-threads=1` |
+| `crates/server/tests/noncontract_begin_health_test.rs` | Native-oracle legacy Begin completion-health coverage | Normal and missing-message-begin oracle builds via PKCS11_PROXY_EXACT_ORACLE_LIB and PKCS11_PROXY_MISSING_BEGIN_ORACLE_LIB | `cargo test -p pkcs11-proxy-ng --test noncontract_begin_health_test -- --ignored --exact noncontract_begin_native_health_and_legacy_compatibility` and `cargo test -p pkcs11-proxy-ng --test noncontract_begin_health_test -- --ignored --exact missing_begin_reports_no_native_health` |
 | `crates/server/tests/bounded_child_test.rs` | Sentinel-gated child helpers owned by bounded-harness parent controls | Linux; ignored helpers are launched only by their owning parent with scenario sentinels | `cargo test --locked -p pkcs11-proxy-ng --test bounded_child_test` |
 | `crates/server/tests/exact_output_error/loaded.rs` | Loaded shim exact-output native contracts | Rust, Cargo, flock, a C linker and protoc; built native oracles and shim are managed by the runner | `python3 scripts/run-native-contracts.py --output target/native-contracts/receipt.json` |
 | `crates/server/tests/exact_output_error/fix_round_one.rs` | Direct/proxy exact-output regression contracts | Rust, Cargo, flock, a C linker and protoc; built native oracles and shim are managed by the runner | `python3 scripts/run-native-contracts.py --output target/native-contracts/receipt.json` |
@@ -183,11 +202,15 @@ provider; this gate tests RPC/FFI completion, pointer class, and health semantic
 cargo build --locked --manifest-path tests/ffi_oracles/exact_outputs/Cargo.toml
 cargo build --locked --manifest-path tests/ffi_oracles/exact_outputs/Cargo.toml \
   --features missing-message-begin --target-dir target/missing-begin-oracle
-PKCS11_PROXY_EXACT_ORACLE_LIB="$PWD/tests/ffi_oracles/exact_outputs/target/debug/libpkcs11_exact_output_oracle.so" \
-PKCS11_PROXY_MISSING_BEGIN_ORACLE_LIB="$PWD/target/missing-begin-oracle/debug/libpkcs11_exact_output_oracle.so" \
+export PKCS11_PROXY_EXACT_ORACLE_LIB="$PWD/tests/ffi_oracles/exact_outputs/target/debug/libpkcs11_exact_output_oracle.so"
+export PKCS11_PROXY_MISSING_BEGIN_ORACLE_LIB="$PWD/target/missing-begin-oracle/debug/libpkcs11_exact_output_oracle.so"
+for test in noncontract_begin_native_health_and_legacy_compatibility missing_begin_reports_no_native_health; do
   cargo test --locked -p pkcs11-proxy-ng --test noncontract_begin_health_test \
-  -- --ignored --test-threads=1 --nocapture
+    -- --ignored --nocapture --exact "$test"
+done
 ```
+
+A process may load only one provider, so the two tests need separate processes.
 
 ### Shape-evidence entry-recording oracle gate
 

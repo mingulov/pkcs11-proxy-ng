@@ -33,14 +33,39 @@ fi
 
 # One provider's failure must not hide the others: run them all, then report.
 failed=0
-cargo test -p pkcs11-proxy-ng --test integration_test -- --ignored --test-threads=1 || failed=1
-cargo test -p pkcs11-proxy-ng --test provider_matrix_test nss_softokn_smoke_suite -- --ignored --test-threads=1 || failed=1
-cargo test -p pkcs11-proxy-ng --test nss_mechanism_coverage_test -- --ignored --test-threads=1 || failed=1
+# Usage: ignored <package> <cargo test target options...> [-- <test filters...>]
+ignored() {
+    local package="$1" options=()
+    shift
+    while [[ $# -gt 0 && "$1" != "--" ]]; do
+        options+=("$1")
+        shift
+    done
+    [[ $# -eq 0 ]] || shift
+    cargo test --locked -p "$package" "${options[@]}" -- --ignored --test-threads=1 "$@" || failed=1
+}
+
+ignored pkcs11-proxy-ng --test integration_test
+ignored pkcs11-proxy-ng --test provider_matrix_test -- nss_
+ignored pkcs11-proxy-ng --test nss_mechanism_coverage_test
+ignored pkcs11-proxy-ng --test nss_tls_mkd_mechanism_out_test
+ignored pkcs11-proxy-ng-shim --test stress_registry
 
 if [[ -n "${PKCS11_PROXY_KRYOPTIC_MODULE:-}" ]] && [[ -f "${PKCS11_PROXY_KRYOPTIC_MODULE}" ]]; then
-    cargo test -p pkcs11-proxy-ng --test provider_matrix_test kryoptic_smoke_suite -- --ignored --test-threads=1 || failed=1
+    ignored pkcs11-proxy-ng --test provider_matrix_test -- kryoptic_
+    ignored pkcs11-proxy-ng --test kryoptic_mechanism_test
+    ignored pkcs11-proxy-ng --test ccm_pointer_presence_test
+    ignored pkcs11-proxy-ng-shim --lib -- kryoptic_gav_null q03_kryoptic_label_outcomes
+elif [[ -n "${PKCS11_PROXY_FAIL_ON_SKIP:-}" ]]; then
+    echo "[provider-matrix] kryoptic module not found, but this lane requires it" >&2
+    failed=1
 else
     echo "[provider-matrix] kryoptic skipped (module not available)"
 fi
+
+# Last: these build a daemon with test hooks, which replaces the normal one in
+# the target directory. The consumer lanes rebuild it.
+ignored pkcs11-proxy-ng --features native-owner-test-hooks \
+    --test q01_close_oracle_test --test test_hooks_topology_test
 
 [[ "$failed" -eq 0 ]]

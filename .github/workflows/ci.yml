@@ -299,6 +299,20 @@ jobs:
       - name: Strict native contract gate
         run: python3 scripts/run-native-contracts.py --output "$RUNNER_TEMP/native-contracts/receipt.json"
 
+      # The gate above excludes the legacy oracle without message Begin calls.
+      - name: Legacy Begin health (--ignored)
+        run: |
+          cargo build --locked --manifest-path tests/ffi_oracles/exact_outputs/Cargo.toml
+          cargo build --locked --manifest-path tests/ffi_oracles/exact_outputs/Cargo.toml \
+            --features missing-message-begin --target-dir target/missing-begin-oracle
+          export PKCS11_PROXY_EXACT_ORACLE_LIB="$PWD/tests/ffi_oracles/exact_outputs/target/debug/libpkcs11_exact_output_oracle.so"
+          export PKCS11_PROXY_MISSING_BEGIN_ORACLE_LIB="$PWD/target/missing-begin-oracle/debug/libpkcs11_exact_output_oracle.so"
+          # A process may load only one provider, so each test runs alone.
+          for test in noncontract_begin_native_health_and_legacy_compatibility missing_begin_reports_no_native_health; do
+            cargo test --locked -p pkcs11-proxy-ng --test noncontract_begin_health_test \
+              -- --ignored --exact "$test"
+          done
+
       - name: Upload native contract receipt
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -352,12 +366,22 @@ jobs:
       - name: cargo test --workspace --locked
         run: cargo test --workspace --locked
 
+      # The CLI and loaded-shim tests run the built CLI and shim library.
+      # Skipped by name: the one test that needs a patched SoftHSM2.
       - name: SoftHSM2 integration tests (--ignored)
+        env:
+          PKCS11_PROXY_FAIL_ON_SKIP: "1"
         run: |
+          cargo build --locked -p pkcs11-proxy-ng-cli -p pkcs11-proxy-ng-shim
           cargo test --locked -p pkcs11-proxy-ng \
             --test integration_test --test concurrency_and_recovery_test \
             --test softhsm_fixture_test --test template_compat_test \
-            -- --ignored --test-threads=1
+            --test cli_hardening_test --test shim_c_abi_mechanism_out_test \
+            -- --ignored --test-threads=1 \
+            --skip loaded_shim_writes_back_real_backend_gcm_iv_to_caller_stack
+          cargo test --locked -p pkcs11-proxy-ng-shim --lib \
+            -- --ignored --test-threads=1 \
+            softhsm_gcm q03_direct_native_init_token_label_outcomes
 
       # T2run-fix1 (prod M1): the fork-after-init regression tests are
       # #[ignore]-gated (harness-fork convention), so the suite above

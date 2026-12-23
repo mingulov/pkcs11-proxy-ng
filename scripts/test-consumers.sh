@@ -210,6 +210,12 @@ require_cmd p11tool
 
 if [[ "${PKCS11_PROXY_SKIP_BUILD:-0}" != "1" ]]; then
     cargo build --workspace
+    # The same tools against isolated daemons, with their output checked.
+    cargo test --locked -p pkcs11-proxy-ng \
+        --test consumer_pkcs11_tool_test --test consumer_p11tool_test \
+        -- --ignored --test-threads=1
+else
+    echo "[consumer tests] cargo suites not run (PKCS11_PROXY_SKIP_BUILD=1)"
 fi
 
 DAEMON_BIN="${PKCS11_PROXY_DAEMON_BIN:-$TARGET_DIR/debug/pkcs11-proxy-ng}"
