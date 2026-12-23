@@ -17,8 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and derive.
 - The same check, for every operation, now covers a `CKA_CLASS` that a modified
   client sends in another encoding or more than once.
-- An identity with a class grant must name `CKA_CLASS` when it unwraps a key,
-  because the unwrapping key can set another class.
+- One `C_DeriveKey` call can create several keys (SP 800-108). The checks for
+  class grants and for private objects now cover all of them, not only the first.
+- An identity with a class grant must name `CKA_CLASS` when it unwraps, derives,
+  encapsulates or decapsulates a key, because the key used for that can set
+  another class.
 
 ## [0.3.2] - 2026-12-24
 

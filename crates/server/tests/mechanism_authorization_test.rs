@@ -287,6 +287,13 @@ async fn invoke(
                     session_handle,
                     mechanism,
                     base_key_handle: key_handle,
+                    // A class-confined client must say what it derives.
+                    template: vec![pkcs11_proxy_ng_proto::Attribute {
+                        attr_type: CkAttributeType::CLASS.0,
+                        value: Some(pkcs11_proxy_ng_proto::attribute::Value::UlongValue(
+                            CkObjectClass::SECRET_KEY.0,
+                        )),
+                    }],
                     ..Default::default()
                 })
                 .await

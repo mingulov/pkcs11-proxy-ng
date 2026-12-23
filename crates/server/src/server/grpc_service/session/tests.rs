@@ -5832,6 +5832,144 @@ async fn mint_gate_allows_imported_keys_of_listed_class() {
     }
 }
 
+/// A derive call that makes one more key from `template` besides the main one.
+async fn derive_with_additional_key(
+    ctx: &HandlerContext,
+    ctx_id: &ClientContextId,
+    session: u64,
+    base: u64,
+    feedback: bool,
+    template: PointerArray<CkAttribute>,
+) -> u64 {
+    let additional = PointerArray::present(vec![Sp800108DerivedKey {
+        key_handle: CkObjectHandle(0),
+        template_presence: template,
+        ph_key_is_null: false,
+    }]);
+    let data = PointerArray::present(Vec::new());
+    let (mechanism_type, params) = if feedback {
+        (
+            CkMechanismType::SP800_108_FEEDBACK_KDF,
+            CkMechanismParams::Sp800108FeedbackKdf(Sp800108FeedbackKdfParams {
+                prf_type: CkMechanismType::SHA256,
+                data_params_presence: data,
+                iv_presence: PointerBytes::present_copy(&[]),
+                additional_derived_keys_presence: additional,
+            }),
+        )
+    } else {
+        (
+            CkMechanismType::SP800_108_COUNTER_KDF,
+            CkMechanismParams::Sp800108Kdf(Sp800108KdfParams {
+                prf_type: CkMechanismType::SHA256,
+                data_params_presence: data,
+                additional_derived_keys_presence: additional,
+            }),
+        )
+    };
+    let mechanism = CkMechanism { mechanism_type, params: Some(params) };
+    crate::server::grpc_service::key_ops::derive_key(
+        ctx,
+        Request::new(pkcs11_proxy_ng_proto::DeriveKeyRequest {
+            client_context_id: ctx_id.0.clone(),
+            session_handle: session,
+            mechanism: Some(pkcs11_proxy_ng_proto::Mechanism::try_from(&mechanism).unwrap()),
+            base_key_handle: base,
+            template: vec![mint_class_attr(CkObjectClass::SECRET_KEY)],
+            template_null: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .ck_rv
+}
+
+#[tokio::test]
+async fn mint_gate_checks_every_key_a_derive_creates() {
+    let class = |class: CkObjectClass| CkAttribute {
+        attr_type: CkAttributeType::CLASS,
+        value: Some(CkAttributeValue::Ulong(class.0)),
+    };
+    let policy = mint_policy_with_classes(vec!["secret_key".into()]);
+    let (ctx, ctx_id, session, mock) = setup_mint_test(policy).await;
+    let base = mint_operand_key(&ctx, &ctx_id, session, &mock, CkObjectClass::SECRET_KEY).await;
+    for feedback in [false, true] {
+        for (template, denied) in [
+            (PointerArray::present(vec![class(CkObjectClass::PRIVATE_KEY)]), true),
+            (PointerArray::present(vec![]), true),
+            (PointerArray::Null { declared_count: 0 }, true),
+            (PointerArray::present(vec![class(CkObjectClass::SECRET_KEY)]), false),
+        ] {
+            let name = format!("feedback {feedback}, additional key {template:?}");
+            let rv =
+                derive_with_additional_key(&ctx, &ctx_id, session, base, feedback, template).await;
+            assert_eq!(rv == CkRv::ATTRIBUTE_VALUE_INVALID.0, denied, "{name}: {rv:#x}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn mint_gate_needs_a_declared_class_when_a_key_can_set_it() {
+    // The base, KEM or unwrapping key can carry a template with a class.
+    let policy = mint_policy_with_classes(vec!["secret_key".into()]);
+    let (ctx, ctx_id, session, mock) = setup_mint_test(policy).await;
+    let key = mint_operand_key(&ctx, &ctx_id, session, &mock, CkObjectClass::SECRET_KEY).await;
+
+    let mut results = import_key_with_every_operation(&ctx, &ctx_id, session, key, &[]).await;
+    let resp = crate::server::grpc_service::key_ops::derive_key(
+        &ctx,
+        Request::new(pkcs11_proxy_ng_proto::DeriveKeyRequest {
+            client_context_id: ctx_id.0.clone(),
+            session_handle: session,
+            mechanism: Some(hkdf_derive_mechanism(key)),
+            base_key_handle: key,
+            template: vec![],
+            template_null: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    results.push(("C_DeriveKey", resp.ck_rv, resp.key_handle));
+
+    let denied = CkRv::ATTRIBUTE_VALUE_INVALID.0;
+    let expected: Vec<_> = results.iter().map(|(op, _, _)| (*op, denied, 0)).collect();
+    assert_eq!(results, expected);
+}
+
+/// The anti-riding refusal for private objects covers the extra keys too.
+#[tokio::test]
+async fn derive_refuses_a_private_additional_key_on_another_clients_login() {
+    use crate::server::slot_map::BackendSlotId;
+
+    let policy = mint_policy_with_classes(vec!["secret_key".into()]);
+    let (ctx, ctx_id, session, mock) = setup_mint_test(policy).await;
+    let base = mint_operand_key(&ctx, &ctx_id, session, &mock, CkObjectClass::SECRET_KEY).await;
+    let other = ctx.context_manager.create_context(Some("other".into())).await.unwrap();
+    let slot = BackendSlotId(CkSlotId(0));
+    ctx.context_manager
+        .get_context(&other, |c| {
+            c.register_session(crate::server::handle_map::BackendHandle(4242), slot);
+            c.login_state.insert(slot, LoginState::User);
+        })
+        .await
+        .unwrap();
+    ctx.context_manager.note_login_acquired(&other, slot);
+    let template = PointerArray::present(vec![
+        CkAttribute {
+            attr_type: CkAttributeType::CLASS,
+            value: Some(CkAttributeValue::Ulong(CkObjectClass::SECRET_KEY.0)),
+        },
+        CkAttribute {
+            attr_type: CkAttributeType::PRIVATE,
+            value: Some(CkAttributeValue::Bool(true)),
+        },
+    ]);
+    let rv = derive_with_additional_key(&ctx, &ctx_id, session, base, false, template).await;
+    assert_eq!(rv, CkRv::USER_NOT_LOGGED_IN.0);
+}
+
 /// Q01 blocking concern: a close-all whose members are all suspended by
 /// in-flight singular closes must not report OK — their fate is owned
 /// elsewhere and unknown here, so the batch answers outcome-ambiguous
