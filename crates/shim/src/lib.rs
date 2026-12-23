@@ -76,34 +76,31 @@ pub unsafe extern "C" fn C_GetInterfaceList(
 
         // Best-effort probe — ignore errors (daemon may not be up yet).
         let _ = interface_probe::ensure_probed();
-        let n = interface_probe::interface_count();
 
         if p_interfaces_list.is_null() {
             // Caller is querying the count only.
             unsafe {
-                *pul_count = n;
+                *pul_count = interface_probe::interface_count();
             }
             return CKR_OK as CK_RV;
         }
 
-        if unsafe { *pul_count } < n {
-            // Spec: "In either case, the value *pulCount is set to hold the number
-            // of interfaces."
-            unsafe {
-                *pul_count = n;
-            }
-            return CKR_BUFFER_TOO_SMALL as CK_RV;
-        }
-
-        // SAFETY (W1-L1-02): `p_interfaces_list` is non-null here (the
-        // null case returned via the count-only path above) and the
-        // caller-declared `*pul_count >= n` entries were checked above;
-        // `copy_catalog` re-checks the length and fails safe on short.
+        // SAFETY (W1-L1-02): `p_interfaces_list` is non-null here and the
+        // caller declares `*pul_count` writable entries. `copy_catalog`
+        // checks that length against the catalog it copies from, under one
+        // lock, so a concurrent C_Finalize or probe cannot invalidate it.
         let written = unsafe { interface_probe::copy_catalog(p_interfaces_list, *pul_count) };
+        // The catalog is never empty, so 0 means the buffer was too short.
+        // Spec: "In either case, the value *pulCount is set to hold the
+        // number of interfaces."
+        let (count, rv) = match written {
+            0 => (interface_probe::interface_count(), CKR_BUFFER_TOO_SMALL),
+            n => (n, CKR_OK),
+        };
         unsafe {
-            *pul_count = written;
+            *pul_count = count;
         }
-        CKR_OK as CK_RV
+        rv as CK_RV
     })
 }
 

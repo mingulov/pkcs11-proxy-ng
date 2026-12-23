@@ -1387,10 +1387,11 @@ pub fn get_function_list() -> *mut CK_FUNCTION_LIST {
 /// `pre_probe_fallback_catalog_shape_is_pinned_transient`.
 pub fn interface_count() -> CK_ULONG {
     let guard = INTERFACE_STATE.read().unwrap_or_else(|e| e.into_inner());
-    match guard.as_ref() {
-        Some(st) => st.count,
-        None => 3, // pre-probe fallback: optimistic
-    }
+    catalog_len(guard.as_deref())
+}
+
+fn catalog_len(state: Option<&InterfaceState>) -> CK_ULONG {
+    state.map_or(3, |st| st.count) // pre-probe fallback: optimistic
 }
 
 /// Copy the interface catalog into a caller-provided buffer.
@@ -1413,16 +1414,17 @@ pub unsafe fn copy_catalog(buf: *mut CK_INTERFACE, buf_len: CK_ULONG) -> CK_ULON
     if buf.is_null() {
         return 0; // W1-C7-12: direct misuse fails safe, no caller guard needed
     }
-    let n = interface_count();
-    if buf_len < n {
-        return 0; // caller should have checked
-    }
-
+    // One guard covers the length check and the copy: a concurrent
+    // `clear_cache` or probe install must not swap in a longer catalog
+    // between them.
     let guard = INTERFACE_STATE.read().unwrap_or_else(|e| e.into_inner());
+    let n = catalog_len(guard.as_deref());
+    if buf_len < n {
+        return 0; // the caller re-reads the count and reports it
+    }
     match guard.as_ref() {
         Some(st) => {
-            let n = st.count as usize;
-            for i in 0..n {
+            for i in 0..n as usize {
                 unsafe {
                     *buf.add(i) = st.catalog[i];
                 }
@@ -2136,5 +2138,78 @@ mod backend_abi_tests {
             super::resolve_backend_mechanism_abi(Some(ParamAbi::Ilp32NativeLe), 4, Some(2)),
             None,
         );
+    }
+}
+
+#[cfg(test)]
+mod copy_catalog_race_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    const CANARY: CK_FLAGS = 0x5A5A;
+
+    /// Swap the probed catalog (1 entry) and the 3-entry static fallback
+    /// under `probe` until it reports a violation or 2 s pass.
+    fn violates_while_the_catalog_changes(mut probe: impl FnMut() -> bool) -> bool {
+        let _guard = crate::tests::shim_state_test_guard();
+        let state = Box::leak(Box::new(build_interface_state(&[], false)));
+        fixup_catalog(state);
+        let state: &'static InterfaceState = state;
+        assert_eq!(state.count, 1);
+
+        let stop = AtomicBool::new(false);
+        let mut violated = false;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    *INTERFACE_STATE.write().unwrap() = Some(state);
+                    *INTERFACE_STATE.write().unwrap() = None;
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !violated && Instant::now() < deadline {
+                violated = probe();
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        *INTERFACE_STATE.write().unwrap() = None;
+        violated
+    }
+
+    fn canary_buffer() -> [CK_INTERFACE; 4] {
+        [CK_INTERFACE {
+            pInterfaceName: std::ptr::null_mut(),
+            pFunctionList: std::ptr::null_mut(),
+            flags: CANARY,
+        }; 4]
+    }
+
+    /// The length check and the copy must see the same catalog. A
+    /// `C_Finalize` on another thread can swap in the longer fallback in
+    /// between, which would write past the caller's buffer. The real buffer
+    /// is larger than the length passed in, so an overrun hits a canary,
+    /// not memory the test does not own.
+    #[test]
+    fn copy_never_exceeds_the_callers_length() {
+        assert!(!violates_while_the_catalog_changes(|| {
+            let mut buf = canary_buffer();
+            // SAFETY: `buf` has 4 entries and only 1 is offered.
+            let written = unsafe { copy_catalog(buf.as_mut_ptr(), 1) };
+            written > 1 || buf[1..].iter().any(|entry| entry.flags != CANARY)
+        }));
+    }
+
+    /// `CKR_OK` must come with entries: a catalog that outgrows the buffer
+    /// mid-call is `CKR_BUFFER_TOO_SMALL`, never success with a zero count.
+    #[test]
+    fn get_interface_list_never_succeeds_with_no_entries() {
+        assert!(!violates_while_the_catalog_changes(|| {
+            let mut buf = canary_buffer();
+            let mut count: CK_ULONG = 1;
+            // SAFETY: `buf` has 4 entries and only 1 is offered.
+            let rv = unsafe { crate::C_GetInterfaceList(buf.as_mut_ptr(), &mut count) };
+            rv == CKR_OK as CK_RV && count == 0
+        }));
     }
 }
