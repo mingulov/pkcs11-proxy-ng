@@ -17,7 +17,7 @@ pub mod test_backend_3x;
 pub mod test_hooks;
 pub mod traits;
 pub use ffi::FfiBackend;
-pub use mock::{MockBackend, MockDataOpObservation};
+pub use mock::{DestroyPause, MockBackend, MockDataOpObservation};
 pub use test_backend_3x::TestBackend3x;
 pub use traits::Pkcs11Backend;
 

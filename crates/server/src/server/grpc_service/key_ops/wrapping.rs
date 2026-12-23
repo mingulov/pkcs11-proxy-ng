@@ -310,6 +310,7 @@ async fn unwrap_key_impl(
                 CkObjectHandle(object.0 as u64),
                 is_token,
                 Some(is_private),
+                completion_owner.armed_at(),
             )
             .await;
             // Adopted: disarm. Zero (context gone) stays armed so the
@@ -349,7 +350,7 @@ mod tests {
     use crate::server::auth::policy::TokenPolicy;
     use crate::server::context_manager::{ClientContextId, ContextManager, ObjectMetadata};
     use crate::server::grpc_service::HandlerContext;
-    use crate::server::handle_map::BackendHandle;
+    use crate::server::handle_map::{BackendHandle, Moment};
 
     const MTLS_IDENTITY: &str = "x509:issuer=CN=Root CA;subject=CN=client";
 
@@ -795,6 +796,7 @@ mod tests {
             unwrapping,
             false,
             Some(false),
+            Moment::now(),
         )
         .await;
         assert_eq!(mock.live_object_count(), 1, "only the unwrapping key exists");

@@ -62,6 +62,14 @@ struct OpenSessionRendezvous {
     release: std::sync::mpsc::Receiver<()>,
 }
 
+/// Where [`MockBackend::set_destroy_gate`] stops a destroy: while the object
+/// still exists, or when it is gone and its handle is free again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestroyPause {
+    BeforeEffect,
+    AfterEffect,
+}
+
 /// One-shot rendezvous gate for slow-mint simulation (P2-13): the next
 /// handle-minting call (create/copy object, generate/derive/unwrap,
 /// encapsulate/decapsulate) signals on `entered` with the op name,
@@ -317,9 +325,8 @@ pub struct MockBackend {
     /// result may arrive after caller cancellation. Set via
     /// [`MockBackend::set_mint_gate`].
     mint_gate: Mutex<Option<MintRendezvous>>,
-    /// One-shot pause after a destroy took effect. See
-    /// [`MockBackend::set_destroy_gate`].
-    destroy_gate: Mutex<Option<MintRendezvous>>,
+    /// One-shot pause in a destroy. See [`MockBackend::set_destroy_gate`].
+    destroy_gate: Mutex<Option<(DestroyPause, MintRendezvous)>>,
     /// Error that `login` specifically returns (before `login_impl`). Used to
     /// simulate PIN failures (e.g. CKR_PIN_INCORRECT) so tests can exercise
     /// the per-slot failed-login budget without a real PKCS#11 module.
@@ -1203,15 +1210,15 @@ impl MockBackend {
         }
     }
 
-    /// Install a one-shot gate for the next destroy: the object is gone and its
-    /// handle free, then the call signals `entered` and waits for `release`
-    /// before it returns.
+    /// Install a one-shot gate for the next destroy. At `pause` the call signals
+    /// `entered` and waits for `release`.
     pub fn set_destroy_gate(
         &self,
+        pause: DestroyPause,
         entered: std::sync::mpsc::Sender<&'static str>,
         release: std::sync::mpsc::Receiver<()>,
     ) {
-        *self.destroy_gate.lock().unwrap() = Some(MintRendezvous { entered, release });
+        *self.destroy_gate.lock().unwrap() = Some((pause, MintRendezvous { entered, release }));
     }
 
     /// Number of currently open backend sessions. Leak accounting for
@@ -2871,12 +2878,18 @@ impl Pkcs11Backend for MockBackend {
         if let Some(rv) = *self.destroy_error.lock().unwrap() {
             return Err(rv);
         }
-        let result = self.destroy_object_impl(session, object);
         let gate = self.destroy_gate.lock().unwrap().take();
-        if let Some(gate) = gate {
-            let _ = gate.entered.send("destroy_object");
-            let _ = gate.release.recv();
-        }
+        let wait_at = |here| {
+            if let Some((pause, gate)) = &gate
+                && *pause == here
+            {
+                let _ = gate.entered.send("destroy_object");
+                let _ = gate.release.recv();
+            }
+        };
+        wait_at(DestroyPause::BeforeEffect);
+        let result = self.destroy_object_impl(session, object);
+        wait_at(DestroyPause::AfterEffect);
         result
     }
     fn session_incarnation(&self, session: CkSessionHandle) -> Option<u64> {

@@ -16,7 +16,7 @@ use super::super::auth::identity::AuthenticatedIdentity;
 use super::super::context_manager::{
     ClientContextId, ContextManager, LoginState, ObjectMetadata, OperationGuard,
 };
-use super::super::handle_map::{BackendHandle, VirtualHandle};
+use super::super::handle_map::{BackendHandle, Moment, VirtualHandle};
 use super::HandlerContext;
 
 mod exact_completion;
@@ -188,7 +188,7 @@ fn report_backend_outcome(success: bool) {
     }
 }
 
-fn backend_timeout() -> Duration {
+pub(super) fn backend_timeout() -> Duration {
     *BACKEND_TIMEOUT.get().unwrap_or(&Duration::from_secs(30))
 }
 
@@ -756,6 +756,7 @@ pub(super) struct MintCompletionOwner<P: LateMintSettlement> {
     /// Session incarnation captured at arm time for object payloads
     /// (P2-13); `None` for session payloads and unbound owners.
     incarnation: Option<u64>,
+    armed_at: Moment,
 }
 
 /// Q16 box 2 instantiation (late `OpenSession` results).
@@ -777,6 +778,7 @@ impl<P: LateMintSettlement> MintCompletionOwner<P> {
             backend: backend.clone(),
             runtime: tokio::runtime::Handle::current(),
             incarnation: None,
+            armed_at: Moment::now(),
         };
         (tx, owner)
     }
@@ -796,8 +798,14 @@ impl<P: LateMintSettlement> MintCompletionOwner<P> {
             backend: backend.clone(),
             runtime: tokio::runtime::Handle::current(),
             incarnation: backend.session_incarnation(session),
+            armed_at: Moment::now(),
         };
         (tx, owner)
+    }
+
+    /// A moment before the backend call.
+    pub(super) fn armed_at(&self) -> Moment {
+        self.armed_at
     }
 
     /// Disarm: the primary `Ok(handle)` was consumed into the
@@ -2201,6 +2209,9 @@ pub(super) async fn ensure_private_use_allowed(
 /// `Some(declared)`; `None` leaves the bit unknown so logged-out USE probes
 /// the backend once per operation (used by test fixtures that bypass real
 /// minting).
+///
+/// `started` is a moment before the provider call that created the object (see
+/// [`ContextManager::note_object_minted`]).
 pub(super) async fn register_session_object_handle(
     ctx_mgr: &Arc<ContextManager>,
     ctx_id: &ClientContextId,
@@ -2208,8 +2219,9 @@ pub(super) async fn register_session_object_handle(
     backend_handle: CkObjectHandle,
     is_token_object: bool,
     is_private: Option<bool>,
+    started: Moment,
 ) -> u64 {
-    ctx_mgr.note_object_minted(BackendHandle(backend_handle.0));
+    ctx_mgr.note_object_minted(BackendHandle(backend_handle.0), started);
     ctx_mgr
         .get_context(ctx_id, |ctx| {
             let virtual_object = ctx.object_handles.insert(BackendHandle(backend_handle.0));
@@ -2248,9 +2260,10 @@ pub(super) async fn register_session_object_pair(
     second_backend_handle: CkObjectHandle,
     second_is_token: bool,
     second_is_private: bool,
+    started: Moment,
 ) -> Option<(u64, u64)> {
-    ctx_mgr.note_object_minted(BackendHandle(first_backend_handle.0));
-    ctx_mgr.note_object_minted(BackendHandle(second_backend_handle.0));
+    ctx_mgr.note_object_minted(BackendHandle(first_backend_handle.0), started);
+    ctx_mgr.note_object_minted(BackendHandle(second_backend_handle.0), started);
     ctx_mgr
         .get_context(ctx_id, |ctx| {
             let first = ctx.object_handles.insert(BackendHandle(first_backend_handle.0));
@@ -3657,6 +3670,7 @@ mod tests {
             backend_object,
             false, // session object
             None,  // privacy unknown (fixture bypasses real minting)
+            Moment::now(),
         )
         .await;
         assert_ne!(virtual_object_raw, 0, "minting registration must return a non-zero handle");
@@ -3749,9 +3763,16 @@ mod tests {
             })
             .await
             .unwrap();
-        let vo_a_raw =
-            register_session_object_handle(&ctx_mgr, &ctx_id_a, vs_a, backend_object, false, None)
-                .await;
+        let vo_a_raw = register_session_object_handle(
+            &ctx_mgr,
+            &ctx_id_a,
+            vs_a,
+            backend_object,
+            false,
+            None,
+            Moment::now(),
+        )
+        .await;
 
         // Context B: uid=9999 sees the SAME backend object (e.g. via an out-of-band
         // find) but did NOT mint it — registered via direct insert, not minting.
@@ -3828,9 +3849,16 @@ mod tests {
             .await
             .unwrap();
 
-        let vo_raw =
-            register_session_object_handle(&ctx_mgr, &ctx_id, vs, backend_object, false, None)
-                .await;
+        let vo_raw = register_session_object_handle(
+            &ctx_mgr,
+            &ctx_id,
+            vs,
+            backend_object,
+            false,
+            None,
+            Moment::now(),
+        )
+        .await;
 
         // Verify the object is in the created set before session close.
         let created_before = ctx_mgr.object_was_created_here(&ctx_id, vo_raw).await;
@@ -3912,6 +3940,7 @@ mod tests {
             backend_object,
             false,
             None,
+            Moment::now(),
         )
         .await;
 
@@ -3982,6 +4011,7 @@ mod tests {
             backend_object,
             false,
             None,
+            Moment::now(),
         )
         .await;
 
@@ -4049,6 +4079,7 @@ mod tests {
             backend_object,
             false,
             None,
+            Moment::now(),
         )
         .await;
 

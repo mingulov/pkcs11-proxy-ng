@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Destroying an object no longer invalidates a new object that another call is
   creating at the same moment, when the provider gives it the same handle.
+- When two calls destroy the same object at once, the second one now waits for
+  the first and then fails with `CKR_OBJECT_HANDLE_INVALID`. Before, it could
+  destroy a new object of another client that had got the same handle.
 - A destroy that finishes after its request timed out or was cancelled now
   retires the handle. Before, the dead handle stayed in use and could later refer
   to another object.

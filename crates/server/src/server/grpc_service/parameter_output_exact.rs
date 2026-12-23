@@ -985,6 +985,7 @@ mod ambiguity_tests {
     use crate::server::grpc_service::service_utils::{
         register_session_handle, register_session_object_handle,
     };
+    use crate::server::handle_map::Moment;
     use pkcs11_proxy_ng_backend::{MockBackend, Pkcs11Backend};
     use pkcs11_proxy_ng_proto::convert::message_params::GcmMessageParams;
     use pkcs11_proxy_ng_types::{CkMechanismType, CkSessionFlags, CkSlotId};
@@ -1019,6 +1020,7 @@ mod ambiguity_tests {
             wrapping_key,
             false,
             None,
+            Moment::now(),
         )
         .await;
         let virtual_key = register_session_object_handle(
@@ -1028,6 +1030,7 @@ mod ambiguity_tests {
             key,
             false,
             None,
+            Moment::now(),
         )
         .await;
         let before = mock.data_op_call_count();
