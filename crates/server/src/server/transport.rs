@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tokio_rustls::rustls::pki_types::pem::PemObject as _;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::server::WebPkiClientVerifier;
+use tokio_rustls::rustls::version::TLS13;
 use tokio_rustls::rustls::{RootCertStore, ServerConfig};
 
 use pkcs11_proxy_ng_types::SecretBytes;
@@ -58,7 +59,8 @@ pub fn server_tls_config(tcp: &TcpListenerConfig) -> Result<Option<ServerConfig>
                 .expose(PrivateKeyDer::from_pem_slice)
                 .map_err(|_| format!("{KEY_FIELD} contains no usable PEM private key"))?;
             // Also checks that the key belongs to the certificate.
-            let mut config = ServerConfig::builder()
+            // Every released client supports TLS 1.3.
+            let mut config = ServerConfig::builder_with_protocol_versions(&[&TLS13])
                 .with_client_cert_verifier(verifier)
                 .with_single_cert(parse_certs(&cert, CERT_FIELD)?, key)
                 .map_err(|e| format!("{CERT_FIELD} and {KEY_FIELD} cannot be used: {e}"))?;
