@@ -55,11 +55,18 @@ see `mtls-setup.md` for TCP):
 module = "/opt/homebrew/lib/softhsm/libsofthsm2.so"
 
 [listener.local]
-path = "/run/pkcs11-proxy/proxy.sock"
+# The directory must already exist; macOS has no /run.
+path = "/usr/local/var/pkcs11-proxy-ng/proxy.sock"
 auth = "peer_cred"
+
+# An authenticated listener needs a policy. This grants every local user
+# that can reach the socket full access; use [auth.policy] to restrict it.
+[auth]
+allow_all_authenticated = true
 ```
 
 ```bash
+sudo install -d -m 0750 -o "$(id -un)" /usr/local/var/pkcs11-proxy-ng
 pkcs11-proxy-ng /path/to/proxy.toml
 ```
 

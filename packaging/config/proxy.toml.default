@@ -38,7 +38,8 @@ request_timeout_secs = 60
 startup_timeout_secs = 30
 
 # Graceful shutdown grace period on SIGTERM/SIGINT.
-# Kubernetes:  terminationGracePeriodSeconds should be >= this value.
+# The supervisor's kill timeout (Kubernetes terminationGracePeriodSeconds,
+# systemd TimeoutStopSec) must exceed this value plus 10 seconds.
 shutdown_grace_secs = 30
 
 # Consecutive backend-call failures before tonic-health flips to
@@ -59,19 +60,21 @@ backend_health_consecutive_failures = 3
 
 # Lease, context caps, ceilings, and pool sizes (defaults shown; every
 # knob is documented in runbook §8d "Operator knob reference").
+# lease_seconds: after its last call, how long a disconnected client keeps its
+# sessions and login. Connected clients with open sessions are not affected.
 # lease_seconds = 3600
 # max_contexts = 1
 # max_message_bytes = 67108864
 # max_concurrent_backend_calls = 200
 # max_blocking_threads = 512
 # eviction_interval_secs = 5
+# TCP keepalive for client connections (the names are historical).
 # http2_keepalive_interval_secs = 15
 # http2_keepalive_timeout_secs = 5
 # rate_limit_get_backend_interfaces = 0
 # rate_limit_window_secs = 1
 # login_lock_timeout_secs = 10
 # max_stuck_backend_calls = 5
-# mechanism_discovery = "transparent"
 
 # [listener.local]
 # Unix-domain listener with peer-credential auth.

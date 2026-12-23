@@ -38,10 +38,10 @@ module = "/CHANGE_ME/path/to/backend.so"
 # limit refuses a second concurrent client; it does not establish
 # multi-client isolation and does not clear native login state.
 max_contexts = 1
-# Deliberately SHORT lease: 30s is far below the 3600s default, so an
-# idle context is evicted promptly instead of holding the single
-# admitted slot. Activity renews the lease; raise it if your apps
-# legitimately leave contexts idle for longer between calls.
+# Deliberately SHORT lease: 30s is far below the 3600s default, so a
+# crashed client's sessions and login leave the token promptly. A
+# connected client with open sessions is exempt; one without any must
+# call again within the lease, so raise it if your apps wait longer.
 lease_seconds = 30
 # Generous concurrency — real HSMs handle parallel calls well.
 # Tune max_concurrent_backend_calls based on HSM capacity rather than
@@ -55,6 +55,7 @@ startup_timeout_secs = 60
 # Match k8s terminationGracePeriodSeconds (set this <= terminationGracePeriodSeconds).
 shutdown_grace_secs = 30
 backend_health_consecutive_failures = 3
+# TCP keepalive for client connections (the names are historical).
 http2_keepalive_interval_secs = 15
 http2_keepalive_timeout_secs = 5
 # Cap the registry-probe rate per peer when the trust model widens
