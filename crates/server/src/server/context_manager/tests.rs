@@ -2197,26 +2197,86 @@ async fn destroyed_objects_leave_bounded_bookkeeping() {
     .unwrap();
 }
 
-/// The record of a destroy lives only as long as its provider call, and a
-/// failed or abandoned one changes no mapping.
+fn start_destroy(
+    mgr: &Arc<ContextManager>,
+    client: &ClientContextId,
+    handle: VirtualHandle,
+    object: BackendHandle,
+) -> ObjectDestroy {
+    match mgr.begin_object_destroy(client, handle, object) {
+        ObjectDestroyStart::Started(destroy) => destroy,
+        ObjectDestroyStart::Busy(_) => panic!("busy"),
+        ObjectDestroyStart::Stale => panic!("stale"),
+    }
+}
+
+async fn resolve_object(
+    mgr: &ContextManager,
+    client: &ClientContextId,
+    handle: VirtualHandle,
+) -> Option<BackendHandle> {
+    mgr.get_context(client, |c| c.object_handles.resolve(handle)).await.unwrap()
+}
+
+/// Destroys of one object take turns, and one that ends without success changes
+/// no mapping.
 #[tokio::test]
-async fn object_destroy_record_ends_with_the_provider_call() {
+async fn object_destroys_take_turns() {
     let mgr = Arc::new(ContextManager::new(std::time::Duration::from_secs(300), 0));
-    let ctx = mgr.create_context(None).await.unwrap();
+    let client = mgr.create_context(None).await.unwrap();
     let object = BackendHandle(7);
-    let handle = mgr.get_context(&ctx, |c| c.object_handles.insert(object)).await.unwrap();
+    let handle = mgr.get_context(&client, |c| c.object_handles.insert(object)).await.unwrap();
 
-    let failed = mgr.begin_object_destroy(object);
-    let second = mgr.begin_object_destroy(object);
+    let failed = start_destroy(&mgr, &client, handle, object);
+    let ObjectDestroyStart::Busy(mut running) = mgr.begin_object_destroy(&client, handle, object)
+    else {
+        panic!("a second destroy must wait");
+    };
     drop(failed);
-    assert_eq!(mgr.destroys.lock().unwrap()[&object].len(), 1);
-    let resolved = mgr.get_context(&ctx, |c| c.object_handles.resolve(handle)).await.unwrap();
-    assert_eq!(resolved, Some(object), "the object still exists");
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), running.changed()).await;
+    assert!(ended.expect("the waiting destroy must be woken").is_err());
+    assert_eq!(resolve_object(&mgr, &client, handle).await, Some(object));
 
-    second.succeeded();
+    start_destroy(&mgr, &client, handle, object).succeeded(|| false);
     assert!(mgr.destroys.lock().unwrap().is_empty());
-    let resolved = mgr.get_context(&ctx, |c| c.object_handles.resolve(handle)).await.unwrap();
-    assert_eq!(resolved, None);
+    assert_eq!(resolve_object(&mgr, &client, handle).await, None);
+    let again = mgr.begin_object_destroy(&client, handle, object);
+    assert!(matches!(again, ObjectDestroyStart::Stale));
+}
+
+/// Which mapping survives when a creation returns the handle of an object that
+/// another client is destroying.
+#[tokio::test]
+async fn object_destroy_keeps_only_a_mapping_that_is_surely_newer() {
+    for (created_after_target, handle_in_use, kept) in [
+        // The freed handle was reused.
+        (true, true, true),
+        // The new object itself was destroyed: found by the other client before
+        // its creation was registered here, ...
+        (false, true, false),
+        (false, false, false),
+        // ... or hit because the old one had vanished before.
+        (true, false, false),
+    ] {
+        let mgr = Arc::new(ContextManager::new(std::time::Duration::from_secs(300), 0));
+        let destroyer = mgr.create_context(None).await.unwrap();
+        let creator = mgr.create_context(None).await.unwrap();
+        let object = BackendHandle(7);
+        let earlier = Moment::now();
+        let target =
+            mgr.get_context(&destroyer, |c| c.object_handles.insert(object)).await.unwrap();
+        let started = if created_after_target { Moment::now() } else { earlier };
+
+        let destroy = start_destroy(&mgr, &destroyer, target, object);
+        mgr.note_object_minted(object, started);
+        let created = mgr.get_context(&creator, |c| c.object_handles.insert(object)).await.unwrap();
+        destroy.succeeded(|| handle_in_use);
+
+        let case = (created_after_target, handle_in_use);
+        let expected = kept.then_some(object);
+        assert_eq!(resolve_object(&mgr, &creator, created).await, expected, "{case:?}");
+        assert_eq!(resolve_object(&mgr, &destroyer, target).await, None, "{case:?}");
+    }
 }
 
 /// End every lease now, without waiting for one. A context must have been idle

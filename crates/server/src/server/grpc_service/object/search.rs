@@ -470,7 +470,7 @@ mod tests {
     use crate::server::context_manager::{ContextManager, LoginState};
     use crate::server::grpc_service::HandlerContext;
     use crate::server::grpc_service::service_utils::register_session_object_handle;
-    use crate::server::handle_map::BackendHandle;
+    use crate::server::handle_map::{BackendHandle, Moment};
     use crate::server::slot_map::BackendSlotId;
 
     // Object A: in the confined-principal's allowed list.
@@ -825,6 +825,7 @@ mod tests {
             cert,
             false,
             Some(false),
+            Moment::now(),
         )
         .await;
         // Logged out: no login_state entry (public session, never logged in).
@@ -883,8 +884,16 @@ mod tests {
             })
             .await
             .unwrap();
-        register_session_object_handle(&ctx_mgr, &ctx_id, virtual_session, obj, false, Some(true))
-            .await;
+        register_session_object_handle(
+            &ctx_mgr,
+            &ctx_id,
+            virtual_session,
+            obj,
+            false,
+            Some(true),
+            Moment::now(),
+        )
+        .await;
         let ctx = HandlerContext::for_test(&ctx_mgr, &backend);
 
         let resp = super::find_objects(
@@ -962,6 +971,7 @@ mod tests {
             h1,
             false,
             Some(true),
+            Moment::now(),
         )
         .await;
         ctx_mgr

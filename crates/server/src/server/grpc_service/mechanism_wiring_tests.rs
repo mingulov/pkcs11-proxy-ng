@@ -30,7 +30,7 @@ use super::service_utils::register_session_object_handle;
 use crate::consistency_checks::{find_keyword, skip_ws, strip_rust_code};
 use crate::mechanism_registry_source::MechanismRegistrySource;
 use crate::server::context_manager::{ClientContextId, ContextManager};
-use crate::server::handle_map::{BackendHandle, VirtualHandle};
+use crate::server::handle_map::{BackendHandle, Moment, VirtualHandle};
 use crate::server::slot_map::BackendSlotId;
 
 const AES_CBC: u64 = 0x0000_1082;
@@ -205,6 +205,7 @@ impl Harness {
             CkObjectHandle(mock_key.0),
             false,
             Some(false),
+            Moment::now(),
         )
         .await;
         let key2 = register_session_object_handle(
@@ -214,6 +215,7 @@ impl Harness {
             CkObjectHandle(mock_key2.0),
             false,
             Some(false),
+            Moment::now(),
         )
         .await;
         Self { ctx, ctx_id, session: session_vh.0, key, key2, _tempdir: None }

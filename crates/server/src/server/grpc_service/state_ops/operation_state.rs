@@ -245,6 +245,7 @@ async fn set_operation_state_with_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::handle_map::Moment;
     use pkcs11_proxy_ng_backend::{MockBackend, mock::MockMessageLifecycleAction};
     use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
     use pkcs11_proxy_ng_types::{CkMechanismType, CkSessionFlags, CkSlotId};
@@ -470,6 +471,7 @@ mod tests {
                 CkObjectHandle(0xE001),
                 false,
                 Some(false),
+                Moment::now(),
             )
             .await;
         let virtual_authentication_key =
@@ -480,6 +482,7 @@ mod tests {
                 CkObjectHandle(0xA001),
                 false,
                 Some(false),
+                Moment::now(),
             )
             .await;
         assert_ne!(virtual_encryption_key, 0);

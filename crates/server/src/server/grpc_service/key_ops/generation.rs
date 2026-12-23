@@ -26,7 +26,7 @@ use super::super::service_utils::{
 };
 use crate::server::context_manager::{ClientContextId, ContextManager};
 use crate::server::grpc_service::audit_events::emit_auth_event;
-use crate::server::handle_map::{BackendHandle, VirtualHandle};
+use crate::server::handle_map::{BackendHandle, Moment, VirtualHandle};
 
 const CK_SP800_108_KEY_HANDLE: u64 = 0x0000_0005;
 
@@ -297,6 +297,7 @@ async fn generate_key_pair_impl(
                 CkObjectHandle(private_key.0 as u64),
                 private_is_token,
                 private_is_private,
+                completion_owner.armed_at(),
             )
             .await;
             match virtual_handles {
@@ -541,6 +542,7 @@ async fn generate_key_impl(
                 CkObjectHandle(object.0 as u64),
                 is_token,
                 Some(is_private),
+                completion_owner.armed_at(),
             )
             .await;
             // Adopted: disarm. Zero (context gone) stays armed so the
@@ -852,6 +854,7 @@ async fn derive_key_impl(
                             object,
                             is_token,
                             Some(is_private),
+                            completion_owner.armed_at(),
                         )
                         .await
                     }
@@ -867,10 +870,23 @@ async fn derive_key_impl(
             if derive_result.rv.is_ok()
                 && let Some(ref mut params) = derive_result.mechanism_out
             {
-                virtualize_sp800_108_additional_handles(ctx_mgr, &ctx_id, virtual_session, params)
-                    .await;
-                virtualize_key_mat_out_handles(ctx_mgr, &ctx_id, virtual_session, is_token, params)
-                    .await;
+                virtualize_sp800_108_additional_handles(
+                    ctx_mgr,
+                    &ctx_id,
+                    virtual_session,
+                    params,
+                    completion_owner.armed_at(),
+                )
+                .await;
+                virtualize_key_mat_out_handles(
+                    ctx_mgr,
+                    &ctx_id,
+                    virtual_session,
+                    is_token,
+                    params,
+                    completion_owner.armed_at(),
+                )
+                .await;
             }
             // Adopted: disarm after the last registration. A primary
             // that failed to register (context gone) stays armed so
@@ -1150,6 +1166,7 @@ async fn virtualize_sp800_108_additional_handles(
     ctx_id: &ClientContextId,
     virtual_session: VirtualHandle,
     params: &mut CkMechanismParams,
+    started: Moment,
 ) {
     match params {
         CkMechanismParams::Sp800108Kdf(params) => {
@@ -1162,6 +1179,7 @@ async fn virtualize_sp800_108_additional_handles(
                     .as_present_mut()
                     .map(Vec::as_mut_slice)
                     .unwrap_or(&mut []),
+                started,
             )
             .await;
         }
@@ -1175,6 +1193,7 @@ async fn virtualize_sp800_108_additional_handles(
                     .as_present_mut()
                     .map(Vec::as_mut_slice)
                     .unwrap_or(&mut []),
+                started,
             )
             .await;
         }
@@ -1187,6 +1206,7 @@ async fn virtualize_derived_key_handles(
     ctx_id: &ClientContextId,
     virtual_session: VirtualHandle,
     derived_keys: &mut [Sp800108DerivedKey],
+    started: Moment,
 ) {
     for derived_key in derived_keys {
         if derived_key.key_handle != CkObjectHandle(0) {
@@ -1209,6 +1229,7 @@ async fn virtualize_derived_key_handles(
                             .unwrap_or(&[]),
                     ),
                     Some(true),
+                    started,
                 )
                 .await,
             );
@@ -1227,6 +1248,7 @@ async fn virtualize_key_mat_out_handles(
     virtual_session: VirtualHandle,
     is_token_object: bool,
     params: &mut CkMechanismParams,
+    started: Moment,
 ) {
     let handles: &mut [&mut CkObjectHandle] = match params {
         CkMechanismParams::Ssl3KeyMat(p) => &mut [
@@ -1253,6 +1275,7 @@ async fn virtualize_key_mat_out_handles(
                     **handle,
                     is_token_object,
                     Some(true),
+                    started,
                 )
                 .await,
             );
@@ -1583,7 +1606,15 @@ mod tests {
             server_iv_presence: PointerBytes::present_copy(&[]),
             returned_key_material_is_null: false,
         });
-        virtualize_key_mat_out_handles(&ctx_mgr, &ctx_id, virtual_session, false, &mut ssl3).await;
+        virtualize_key_mat_out_handles(
+            &ctx_mgr,
+            &ctx_id,
+            virtual_session,
+            false,
+            &mut ssl3,
+            Moment::now(),
+        )
+        .await;
         let CkMechanismParams::Ssl3KeyMat(ssl3) = &ssl3 else { unreachable!() };
         assert_eq!(ssl3.server_mac_secret_handle.0, 0, "zero OUT handles stay zero");
         for (rewritten, backend) in [
@@ -1617,7 +1648,15 @@ mod tests {
             iv_presence: PointerBytes::present_copy(&[]),
             returned_key_material_is_null: false,
         });
-        virtualize_key_mat_out_handles(&ctx_mgr, &ctx_id, virtual_session, false, &mut wtls).await;
+        virtualize_key_mat_out_handles(
+            &ctx_mgr,
+            &ctx_id,
+            virtual_session,
+            false,
+            &mut wtls,
+            Moment::now(),
+        )
+        .await;
         let CkMechanismParams::WtlsKeyMat(wtls) = &wtls else { unreachable!() };
         assert_eq!(wtls.key_handle.0, 0);
         assert_ne!(wtls.mac_secret_handle.0, 0xB1);
@@ -1636,7 +1675,15 @@ mod tests {
             data_params_presence: PointerArray::present(Vec::new()),
             additional_derived_keys_presence: PointerArray::present(Vec::new()),
         });
-        virtualize_key_mat_out_handles(&ctx_mgr, &ctx_id, virtual_session, false, &mut other).await;
+        virtualize_key_mat_out_handles(
+            &ctx_mgr,
+            &ctx_id,
+            virtual_session,
+            false,
+            &mut other,
+            Moment::now(),
+        )
+        .await;
         assert!(matches!(other, CkMechanismParams::Sp800108Kdf(_)));
     }
 
@@ -1681,7 +1728,15 @@ mod tests {
             server_iv_presence: PointerBytes::present_copy(&[]),
             returned_key_material_is_null: false,
         });
-        virtualize_key_mat_out_handles(&ctx_mgr, &ctx_id, virtual_session, false, &mut ssl3).await;
+        virtualize_key_mat_out_handles(
+            &ctx_mgr,
+            &ctx_id,
+            virtual_session,
+            false,
+            &mut ssl3,
+            Moment::now(),
+        )
+        .await;
         let CkMechanismParams::Ssl3KeyMat(ssl3) = &ssl3 else { unreachable!() };
         let v_key_mat = ssl3.client_key_handle;
 
@@ -1695,7 +1750,14 @@ mod tests {
                 ph_key_is_null: false,
             }]),
         });
-        virtualize_sp800_108_additional_handles(&ctx_mgr, &ctx_id, virtual_session, &mut kdf).await;
+        virtualize_sp800_108_additional_handles(
+            &ctx_mgr,
+            &ctx_id,
+            virtual_session,
+            &mut kdf,
+            Moment::now(),
+        )
+        .await;
         let CkMechanismParams::Sp800108Kdf(kdf) = &kdf else { unreachable!() };
         let v_kdf = kdf.additional_derived_keys_presence.as_present().unwrap()[0].key_handle;
 
@@ -1801,7 +1863,14 @@ mod tests {
                 },
             ]),
         });
-        virtualize_sp800_108_additional_handles(&ctx_mgr, &ctx_id, virtual_session, &mut kdf).await;
+        virtualize_sp800_108_additional_handles(
+            &ctx_mgr,
+            &ctx_id,
+            virtual_session,
+            &mut kdf,
+            Moment::now(),
+        )
+        .await;
         let CkMechanismParams::Sp800108Kdf(kdf) = &kdf else { unreachable!() };
         let v_session_key =
             kdf.additional_derived_keys_presence.as_present().unwrap()[0].key_handle;
@@ -1825,7 +1894,15 @@ mod tests {
             server_iv_presence: PointerBytes::present_copy(&[]),
             returned_key_material_is_null: false,
         });
-        virtualize_key_mat_out_handles(&ctx_mgr, &ctx_id, virtual_session, false, &mut ssl3).await;
+        virtualize_key_mat_out_handles(
+            &ctx_mgr,
+            &ctx_id,
+            virtual_session,
+            false,
+            &mut ssl3,
+            Moment::now(),
+        )
+        .await;
         let CkMechanismParams::Ssl3KeyMat(ssl3) = &ssl3 else { unreachable!() };
         let v_key_mat = ssl3.client_key_handle;
 
@@ -2118,6 +2195,7 @@ mod tests {
             base,
             false,
             Some(false),
+            Moment::now(),
         )
         .await;
         assert_eq!(mock.live_object_count(), 1, "only the base key exists");

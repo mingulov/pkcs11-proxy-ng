@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Opaque backend handle (never exposed to clients).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -8,6 +9,19 @@ pub struct BackendHandle(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VirtualHandle(pub u64);
 
+/// A point in the order of handle registrations and object creations, across all
+/// clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Moment(u64);
+
+impl Moment {
+    /// Later than every moment taken before.
+    pub fn now() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::SeqCst))
+    }
+}
+
 /// Bidirectional mapping between virtual handles (client-facing) and
 /// backend handles (real PKCS#11 module). Scoped per logical client instance.
 pub struct HandleMap {
@@ -15,6 +29,7 @@ pub struct HandleMap {
     virtual_to_backend: HashMap<VirtualHandle, BackendHandle>,
     backend_to_virtual: HashMap<BackendHandle, VirtualHandle>,
     suspended_virtual_to_backend: HashMap<VirtualHandle, BackendHandle>,
+    registered: HashMap<VirtualHandle, Moment>,
 }
 
 impl Default for HandleMap {
@@ -30,6 +45,7 @@ impl HandleMap {
             virtual_to_backend: HashMap::new(),
             backend_to_virtual: HashMap::new(),
             suspended_virtual_to_backend: HashMap::new(),
+            registered: HashMap::new(),
         }
     }
 
@@ -43,6 +59,7 @@ impl HandleMap {
         self.next_id += 1;
         self.virtual_to_backend.insert(virt, backend);
         self.backend_to_virtual.insert(backend, virt);
+        self.registered.insert(virt, Moment::now());
         virt
     }
 
@@ -50,11 +67,17 @@ impl HandleMap {
         self.virtual_to_backend.get(&virt).copied()
     }
 
+    /// When `virt` was handed out.
+    pub fn registered_at(&self, virt: VirtualHandle) -> Option<Moment> {
+        self.registered.get(&virt).copied()
+    }
+
     pub fn resolve_backend(&self, backend: BackendHandle) -> Option<VirtualHandle> {
         self.backend_to_virtual.get(&backend).copied()
     }
 
     pub fn remove(&mut self, virt: VirtualHandle) -> Option<BackendHandle> {
+        self.registered.remove(&virt);
         let backend = self
             .virtual_to_backend
             .remove(&virt)
@@ -120,6 +143,7 @@ impl HandleMap {
         self.virtual_to_backend.clear();
         self.backend_to_virtual.clear();
         self.suspended_virtual_to_backend.clear();
+        self.registered.clear();
     }
 
     pub fn virtual_handles(&self) -> impl Iterator<Item = VirtualHandle> + '_ {

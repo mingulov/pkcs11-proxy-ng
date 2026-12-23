@@ -225,6 +225,7 @@ pub(crate) async fn encapsulate_key(
                 CkObjectHandle(key.0 as u64),
                 is_token,
                 Some(is_private),
+                completion_owner.armed_at(),
             )
             .await;
             if key_handle != 0 {
@@ -438,6 +439,7 @@ pub(crate) async fn decapsulate_key(
                 CkObjectHandle(key.0 as u64),
                 is_token,
                 Some(is_private),
+                completion_owner.armed_at(),
             )
             .await;
             if key_handle != 0 {
@@ -728,6 +730,7 @@ pub(crate) async fn encapsulate_key_exact(
                     handle,
                     is_token,
                     Some(is_private),
+                    completion_owner.armed_at(),
                 )
                 .await
             } else {
@@ -771,6 +774,7 @@ pub(crate) async fn encapsulate_key_exact(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::handle_map::Moment;
     use std::time::Duration;
 
     use pkcs11_proxy_ng_backend::{MockBackend, Pkcs11Backend};
@@ -808,6 +812,7 @@ mod tests {
             public_key,
             false,
             None,
+            Moment::now(),
         )
         .await;
 
@@ -880,6 +885,7 @@ mod tests {
             key,
             false,
             Some(false),
+            Moment::now(),
         )
         .await;
         (mock, backend, manager, context_id, virtual_session, virtual_key)
