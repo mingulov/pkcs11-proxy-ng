@@ -285,7 +285,8 @@ pub(super) enum UndeclaredClass {
     ProviderDecides,
     /// The operation makes objects of this class.
     Implied(CkObjectClass),
-    /// Unwrap: the key's `CKA_UNWRAP_TEMPLATE` or the provider sets the class.
+    /// Unwrap, derive, encapsulate and decapsulate: the key they use can carry
+    /// a template (`CKA_UNWRAP_TEMPLATE` and relatives) that sets the class.
     Unknown,
 }
 

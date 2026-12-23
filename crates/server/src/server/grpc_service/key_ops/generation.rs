@@ -6,8 +6,8 @@ use tonic::{Request, Response, Status};
 use pkcs11_proxy_ng_audit::EventClass;
 use pkcs11_proxy_ng_types::shape_descriptors::Operation;
 use pkcs11_proxy_ng_types::{
-    CkMechanismParams, CkObjectClass, CkObjectHandle, CkRv, CkSessionHandle, PointerBytes,
-    Sp800108DerivedKey, ValidatedMechanismParams,
+    CkAttribute, CkMechanismParams, CkObjectClass, CkObjectHandle, CkRv, CkSessionHandle,
+    PointerBytes, Sp800108DerivedKey, ValidatedMechanismParams,
 };
 
 use super::super::authorization::{UndeclaredClass, class_mint_permitted, mechanism_permitted};
@@ -755,35 +755,42 @@ async fn derive_key_impl(
     // A NULL template carries no attributes; classification treats it as empty.
     let template_view = template.as_deref().unwrap_or(&[]);
 
+    // Each key this call creates has a template of its own.
+    let mut templates = vec![template_view];
+    templates.extend(additional_derived_key_templates(validated.mechanism().params.as_ref()));
+
     // D6(1): refuse minting a private object while logically logged out.
     // (The private base key itself is refused by the USE check inside
     // resolve_session_and_key above.)
-    if let Err(rv) =
-        ensure_private_mint_allowed(ctx_mgr, &ctx_id, req.session_handle, template_view).await
-    {
-        return Ok(Response::new(pkcs11_proxy_ng_proto::DeriveKeyResponse {
-            ck_rv: rv.0,
-            key_handle: 0,
-            mechanism_out: None,
-        }));
+    for template in &templates {
+        if let Err(rv) =
+            ensure_private_mint_allowed(ctx_mgr, &ctx_id, req.session_handle, template).await
+        {
+            return Ok(Response::new(pkcs11_proxy_ng_proto::DeriveKeyResponse {
+                ck_rv: rv.0,
+                key_handle: 0,
+                mechanism_out: None,
+            }));
+        }
     }
 
-    // W1-L7-05: mint-time class gate (implied SECRET_KEY when CKA_CLASS is
-    // omitted), before the backend runs.
-    if !class_mint_permitted(
-        ctx,
-        &ctx_id,
-        req.session_handle,
-        template_view,
-        UndeclaredClass::Implied(CkObjectClass::SECRET_KEY),
-    )
-    .await
-    {
-        return Ok(Response::new(pkcs11_proxy_ng_proto::DeriveKeyResponse {
-            ck_rv: CkRv::ATTRIBUTE_VALUE_INVALID.0,
-            key_handle: 0,
-            mechanism_out: None,
-        }));
+    // W1-L7-05: mint-time class gate, before the backend runs.
+    for template in &templates {
+        if !class_mint_permitted(
+            ctx,
+            &ctx_id,
+            req.session_handle,
+            template,
+            UndeclaredClass::Unknown,
+        )
+        .await
+        {
+            return Ok(Response::new(pkcs11_proxy_ng_proto::DeriveKeyResponse {
+                ck_rv: CkRv::ATTRIBUTE_VALUE_INVALID.0,
+                key_handle: 0,
+                mechanism_out: None,
+            }));
+        }
     }
 
     let mechanism_type = validated.mechanism().mechanism_type;
@@ -1119,6 +1126,23 @@ fn derive_minted_handles(
         _ => {}
     }
     handles
+}
+
+/// The templates of the keys an SP800-108 derivation creates besides the main
+/// one. A NULL template carries no attributes.
+fn additional_derived_key_templates(params: Option<&CkMechanismParams>) -> Vec<&[CkAttribute]> {
+    let keys = match params {
+        Some(CkMechanismParams::Sp800108Kdf(params)) => &params.additional_derived_keys_presence,
+        Some(CkMechanismParams::Sp800108FeedbackKdf(params)) => {
+            &params.additional_derived_keys_presence
+        }
+        _ => return Vec::new(),
+    };
+    keys.as_present()
+        .into_iter()
+        .flatten()
+        .map(|key| key.template_presence.as_present().map_or(&[][..], Vec::as_slice))
+        .collect()
 }
 
 async fn virtualize_sp800_108_additional_handles(

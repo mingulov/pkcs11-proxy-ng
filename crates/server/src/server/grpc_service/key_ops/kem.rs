@@ -15,7 +15,7 @@ use std::sync::Arc;
 use tonic::{Request, Response, Status};
 
 use pkcs11_proxy_ng_types::shape_descriptors::Operation;
-use pkcs11_proxy_ng_types::{CkObjectClass, CkObjectHandle, CkOutputBufferSpec, CkRv};
+use pkcs11_proxy_ng_types::{CkObjectHandle, CkOutputBufferSpec, CkRv};
 
 use super::super::authorization::{UndeclaredClass, class_mint_permitted, mechanism_permitted};
 use super::super::convert_template_opt;
@@ -160,14 +160,13 @@ pub(crate) async fn encapsulate_key(
         }));
     }
 
-    // W1-L7-05: mint-time class gate (implied SECRET_KEY when CKA_CLASS is
-    // omitted), before the backend runs.
+    // W1-L7-05: mint-time class gate, before the backend runs.
     if !class_mint_permitted(
         ctx,
         &ctx_id,
         req.session_handle,
         template_view,
-        UndeclaredClass::Implied(CkObjectClass::SECRET_KEY),
+        UndeclaredClass::Unknown,
     )
     .await
     {
@@ -363,14 +362,13 @@ pub(crate) async fn decapsulate_key(
         }));
     }
 
-    // W1-L7-05: mint-time class gate (implied SECRET_KEY when CKA_CLASS is
-    // omitted), before the backend runs.
+    // W1-L7-05: mint-time class gate, before the backend runs.
     if !class_mint_permitted(
         ctx,
         &ctx_id,
         req.session_handle,
         template_view,
-        UndeclaredClass::Implied(CkObjectClass::SECRET_KEY),
+        UndeclaredClass::Unknown,
     )
     .await
     {
@@ -634,14 +632,13 @@ pub(crate) async fn encapsulate_key_exact(
         }));
     }
 
-    // W1-L7-05: mint-time class gate (implied SECRET_KEY when CKA_CLASS is
-    // omitted), before the backend runs.
+    // W1-L7-05: mint-time class gate, before the backend runs.
     if !class_mint_permitted(
         ctx,
         &ctx_id,
         req.session_handle,
         template_view,
-        UndeclaredClass::Implied(CkObjectClass::SECRET_KEY),
+        UndeclaredClass::Unknown,
     )
     .await
     {
