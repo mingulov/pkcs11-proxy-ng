@@ -6,7 +6,7 @@ use dashmap::DashMap;
 use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
 use pkcs11_proxy_ng_types::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
@@ -94,6 +94,45 @@ impl Drop for MessageOperationTransition {
             return;
         }
         self.state.shape = if self.started { None } else { self.saved_shape };
+    }
+}
+
+/// One `C_DestroyObject` from before its provider call until the mappings of the
+/// object are evicted. A provider may reuse the handle at once, so an object
+/// created in another call can be registered under it before this one returns.
+///
+/// It belongs in the closure that calls the provider: that runs to its end even
+/// if the request times out or is cancelled. Dropping it without
+/// [`Self::succeeded`] leaves all mappings as they are.
+pub(crate) struct ObjectDestroy {
+    manager: Arc<ContextManager>,
+    object: BackendHandle,
+    /// Set under the `destroys` lock by a creation that got the same handle.
+    reused: Arc<AtomicBool>,
+}
+
+impl ObjectDestroy {
+    /// The provider destroyed the object.
+    pub(crate) fn succeeded(self) {
+        // Not between a creation's check for this destroy and its eviction.
+        let destroys = self.manager.lock_destroys();
+        if !self.reused.load(Ordering::Relaxed) {
+            self.manager.evict_backend_object_everywhere(self.object);
+        }
+        self.manager.revoke_authz_generation();
+        drop(destroys);
+    }
+}
+
+impl Drop for ObjectDestroy {
+    fn drop(&mut self) {
+        let mut destroys = self.manager.lock_destroys();
+        if let Some(in_flight) = destroys.get_mut(&self.object) {
+            in_flight.retain(|reused| !Arc::ptr_eq(reused, &self.reused));
+            if in_flight.is_empty() {
+                destroys.remove(&self.object);
+            }
+        }
     }
 }
 
@@ -692,6 +731,9 @@ pub struct ContextManager {
     /// `C_DestroyObject` and `C_InitToken` — so a cross-client backend handle
     /// recycling event can never validate a stale cached entry.
     authz_generation: AtomicU64,
+    /// Destroys whose provider call is in flight, by backend object. See
+    /// [`ObjectDestroy`].
+    destroys: std::sync::Mutex<HashMap<BackendHandle, Vec<Arc<AtomicBool>>>>,
     /// Outstanding per-principal session-quota reservations (W1-L6-04):
     /// opens that passed the quota check but have not registered yet.
     /// The quota check-and-reserve is atomic under this mutex, so
@@ -908,6 +950,7 @@ impl ContextManager {
             login_locks: Arc::new(DashMap::new()),
             slot_login_holders: Arc::new(DashMap::new()),
             authz_generation: AtomicU64::new(0),
+            destroys: std::sync::Mutex::new(HashMap::new()),
             session_quota_reservations: Arc::new(std::sync::Mutex::new(HashMap::new())),
             carrier_cleanup_ledger: Arc::new(std::sync::Mutex::new(Vec::new())),
             total_contexts_created: AtomicU64::new(0),
@@ -994,6 +1037,33 @@ impl ContextManager {
     /// unaffected (their lifetime is per-handle, not generational).
     pub fn revoke_authz_generation(&self) {
         self.authz_generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Announce a `C_DestroyObject` before its provider call.
+    pub(crate) fn begin_object_destroy(self: &Arc<Self>, object: BackendHandle) -> ObjectDestroy {
+        let reused = Arc::new(AtomicBool::new(false));
+        self.lock_destroys().entry(object).or_default().push(Arc::clone(&reused));
+        ObjectDestroy { manager: Arc::clone(self), object, reused }
+    }
+
+    /// The provider returned `object` as a new object. Call this before
+    /// registering it. If a destroy of that handle is still in flight, it has
+    /// already freed the handle, so the mappings that exist now are dead: evict
+    /// them here, and keep the destroy from evicting the new one later.
+    pub(crate) fn note_object_minted(&self, object: BackendHandle) {
+        let destroys = self.lock_destroys();
+        if let Some(in_flight) = destroys.get(&object) {
+            self.evict_backend_object_everywhere(object);
+            for reused in in_flight {
+                reused.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn lock_destroys(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<BackendHandle, Vec<Arc<AtomicBool>>>> {
+        self.destroys.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Evict every mapping of `backend_object` in EVERY context (review

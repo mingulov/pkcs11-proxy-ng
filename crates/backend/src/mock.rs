@@ -317,6 +317,9 @@ pub struct MockBackend {
     /// result may arrive after caller cancellation. Set via
     /// [`MockBackend::set_mint_gate`].
     mint_gate: Mutex<Option<MintRendezvous>>,
+    /// One-shot pause after a destroy took effect. See
+    /// [`MockBackend::set_destroy_gate`].
+    destroy_gate: Mutex<Option<MintRendezvous>>,
     /// Error that `login` specifically returns (before `login_impl`). Used to
     /// simulate PIN failures (e.g. CKR_PIN_INCORRECT) so tests can exercise
     /// the per-slot failed-login budget without a real PKCS#11 module.
@@ -585,6 +588,7 @@ impl MockBackend {
             interface_caps_calls: AtomicUsize::new(0),
             open_session_gate: Mutex::new(None),
             mint_gate: Mutex::new(None),
+            destroy_gate: Mutex::new(None),
             injected_login_rv: Mutex::new(None),
             encrypt_init_output: Mutex::new(None),
             encrypt_operation_output: Mutex::new(None),
@@ -1197,6 +1201,17 @@ impl MockBackend {
             let _ = gate.entered.send(op);
             let _ = gate.release.recv();
         }
+    }
+
+    /// Install a one-shot gate for the next destroy: the object is gone and its
+    /// handle free, then the call signals `entered` and waits for `release`
+    /// before it returns.
+    pub fn set_destroy_gate(
+        &self,
+        entered: std::sync::mpsc::Sender<&'static str>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) {
+        *self.destroy_gate.lock().unwrap() = Some(MintRendezvous { entered, release });
     }
 
     /// Number of currently open backend sessions. Leak accounting for
@@ -2856,7 +2871,13 @@ impl Pkcs11Backend for MockBackend {
         if let Some(rv) = *self.destroy_error.lock().unwrap() {
             return Err(rv);
         }
-        self.destroy_object_impl(session, object)
+        let result = self.destroy_object_impl(session, object);
+        let gate = self.destroy_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.entered.send("destroy_object");
+            let _ = gate.release.recv();
+        }
+        result
     }
     fn session_incarnation(&self, session: CkSessionHandle) -> Option<u64> {
         self.state.lock().unwrap().session_incarnations.get(&session.0).copied()

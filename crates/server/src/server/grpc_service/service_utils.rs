@@ -2209,6 +2209,7 @@ pub(super) async fn register_session_object_handle(
     is_token_object: bool,
     is_private: Option<bool>,
 ) -> u64 {
+    ctx_mgr.note_object_minted(BackendHandle(backend_handle.0));
     ctx_mgr
         .get_context(ctx_id, |ctx| {
             let virtual_object = ctx.object_handles.insert(BackendHandle(backend_handle.0));
@@ -2248,6 +2249,8 @@ pub(super) async fn register_session_object_pair(
     second_is_token: bool,
     second_is_private: bool,
 ) -> Option<(u64, u64)> {
+    ctx_mgr.note_object_minted(BackendHandle(first_backend_handle.0));
+    ctx_mgr.note_object_minted(BackendHandle(second_backend_handle.0));
     ctx_mgr
         .get_context(ctx_id, |ctx| {
             let first = ctx.object_handles.insert(BackendHandle(first_backend_handle.0));

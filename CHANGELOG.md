@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   encapsulates or decapsulates a key, because the key used for that can set
   another class.
 
+### Fixed
+
+- Destroying an object no longer invalidates a new object that another call is
+  creating at the same moment, when the provider gives it the same handle.
+- A destroy that finishes after its request timed out or was cancelled now
+  retires the handle. Before, the dead handle stayed in use and could later refer
+  to another object.
+
 ## [0.3.2] - 2026-12-24
 
 v0.3.2 fixes a regression that has been in the daemon since v0.3.0: an
