@@ -38,9 +38,15 @@ on:
     # 04:30 UTC daily -- staggered off the nightly provider matrix (03:00).
     - cron: "30 4 * * *"
   workflow_dispatch:
+  # Documentation cannot change these results; ci.yml checks it.
   push:
     branches: ["main"]
+    paths-ignore: ["doc/**", "*.md"]
   pull_request:
+    paths-ignore: ["doc/**", "*.md"]
+
+permissions:
+  contents: read
 
 # Only obsolete PR revisions cancel; schedules, manual runs and main pushes
 # retain their completion policy and do not share CI/publication namespaces.

@@ -1888,8 +1888,8 @@ fn download_artifact_versions_are_uniform() {
 #[test]
 fn deny_blocks_main_leg_with_standalone_coverage() {
     // W1-L17-15: Task 22 put deny on the build-and-test needs edge; this
-    // gate confirms that coverage holds and closes the nightly residual
-    // (Tier-0 sanity ran `cargo deny check` but skipped the standalone
+    // gate confirms that coverage holds and closes the scheduled residual
+    // (the scheduled run did `cargo deny check` but skipped the standalone
     // test-workspace locks that ci.yml covers).
     let root = workspace_root();
     let ci_workflow = fs::read_to_string(root.join(".github/workflows/ci.yml"))
@@ -1898,11 +1898,11 @@ fn deny_blocks_main_leg_with_standalone_coverage() {
         ci_workflow.contains("needs: [fmt, audit, deny]"),
         "build-and-test should wait on the deny job, not report green-then-red"
     );
-    let nightly = fs::read_to_string(root.join(".github/workflows/nightly.yml"))
-        .expect(".github/workflows/nightly.yml should be readable");
+    let advisories = fs::read_to_string(root.join(".github/workflows/advisories.yml"))
+        .expect(".github/workflows/advisories.yml should be readable");
     assert!(
-        nightly.contains("scripts/audit-test-workspaces.sh deny"),
-        "nightly Tier-0 sanity should cover the standalone test-workspace locks like ci.yml"
+        advisories.contains("scripts/audit-test-workspaces.sh deny"),
+        "the daily advisories run should cover the standalone test-workspace locks like ci.yml"
     );
 }
 

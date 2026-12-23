@@ -107,27 +107,40 @@ if [[ "$fast_only" -eq 1 ]]; then
     exit 0
 fi
 
-run_step "concurrency tests" \
+# The provider lanes are independent, so one failure must not hide the rest:
+# run them all, then report.
+failed_lanes=()
+run_lane() {
+    run_step "$@" || failed_lanes+=("$1")
+}
+
+run_lane "concurrency tests" \
     cargo test --locked -p pkcs11-proxy-ng --test concurrency_and_recovery_test -- --ignored --test-threads=1
 
 if [[ "$run_optional_providers" -eq 1 ]]; then
-    run_step "provider backends" "$ROOT_DIR/scripts/test-provider-backends.sh"
+    run_lane "provider backends" "$ROOT_DIR/scripts/test-provider-backends.sh"
     # W1-L17-11: the NSS fixture lane runs by default. Its old hang was
     # certutil -S spinning on an infinite -z /dev/urandom noise file (NSS
     # reads to EOF); the fixture script now seeds from a finite noise
     # file. The lane stays bounded by timeout 180 and exits 0 when NSS is
     # absent. Opt out with the real --skip-nss-fixtures flag (no env-var gate).
     if [[ "$run_nss_fixtures" -eq 1 ]]; then
-        run_step "NSS fixture modes" timeout 180 "$ROOT_DIR/scripts/test-nss-fixtures.sh"
+        run_lane "NSS fixture modes" timeout 180 "$ROOT_DIR/scripts/test-nss-fixtures.sh"
     else
         echo "  [skip] NSS fixture modes (--skip-nss-fixtures)"
     fi
 else
-    run_step "integration tests" \
+    run_lane "integration tests" \
         cargo test --locked -p pkcs11-proxy-ng --test integration_test -- --ignored --test-threads=1
 fi
 
 if [[ "$run_consumers" -eq 1 ]]; then
-    run_step "consumer tests" "$ROOT_DIR/scripts/test-consumers.sh"
-    run_step "shim parameterized" "$ROOT_DIR/scripts/test-shim-parameterized.sh"
+    run_lane "consumer tests" "$ROOT_DIR/scripts/test-consumers.sh"
+    run_lane "shim parameterized" "$ROOT_DIR/scripts/test-shim-parameterized.sh"
+fi
+
+if [[ "${#failed_lanes[@]}" -gt 0 ]]; then
+    echo "Failed lanes:" >&2
+    printf '  - %s\n' "${failed_lanes[@]}" >&2
+    exit 1
 fi

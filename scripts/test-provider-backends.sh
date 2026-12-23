@@ -31,12 +31,16 @@ if [[ -n "${PKCS11_PROXY_KRYOPTIC_MODULE:-}" ]] && [[ -f "${PKCS11_PROXY_KRYOPTI
     mkdir -p "$(dirname "$PKCS11_PROXY_KRYOPTIC_INIT_ARGS")"
 fi
 
-cargo test -p pkcs11-proxy-ng --test integration_test -- --ignored --test-threads=1
-cargo test -p pkcs11-proxy-ng --test provider_matrix_test nss_softokn_smoke_suite -- --ignored --test-threads=1
-cargo test -p pkcs11-proxy-ng --test nss_mechanism_coverage_test -- --ignored --test-threads=1
+# One provider's failure must not hide the others: run them all, then report.
+failed=0
+cargo test -p pkcs11-proxy-ng --test integration_test -- --ignored --test-threads=1 || failed=1
+cargo test -p pkcs11-proxy-ng --test provider_matrix_test nss_softokn_smoke_suite -- --ignored --test-threads=1 || failed=1
+cargo test -p pkcs11-proxy-ng --test nss_mechanism_coverage_test -- --ignored --test-threads=1 || failed=1
 
 if [[ -n "${PKCS11_PROXY_KRYOPTIC_MODULE:-}" ]] && [[ -f "${PKCS11_PROXY_KRYOPTIC_MODULE}" ]]; then
-    cargo test -p pkcs11-proxy-ng --test provider_matrix_test kryoptic_smoke_suite -- --ignored --test-threads=1
+    cargo test -p pkcs11-proxy-ng --test provider_matrix_test kryoptic_smoke_suite -- --ignored --test-threads=1 || failed=1
 else
     echo "[provider-matrix] kryoptic skipped (module not available)"
 fi
+
+[[ "$failed" -eq 0 ]]

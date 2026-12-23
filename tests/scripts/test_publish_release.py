@@ -960,6 +960,34 @@ class ReleaseRecoveryTests(unittest.TestCase):
         self.assertLess(steps.index(predicate), steps.index(attest))
         self.assertLess(steps.index(attest), upload_at)
 
+    def test_unreadable_release_is_not_treated_as_empty(self):
+        # An empty asset list means "nothing published yet", so an API or
+        # auth error must not look like one: it would skip the comparison
+        # that keeps published bytes from being replaced.
+        steps = load_workflow(RELEASE_YML)["jobs"]["publish"]["steps"]
+        (block,) = [step["run"] for step in steps
+                    if step.get("name") == "Compare prepared assets with the release"]
+        listing = block[:block.index("python3 -")]
+
+        def replay(message, code):
+            with tempfile.TemporaryDirectory(prefix="release-view-") as temp:
+                gh = Path(temp) / "gh"
+                gh.write_text(f"#!/bin/sh\necho '{message}' >&2\nexit {code}\n",
+                              encoding="utf-8")
+                gh.chmod(0o755)
+                return subprocess.run(
+                    ["bash", "-c", listing], cwd=temp, text=True,
+                    capture_output=True, timeout=60,
+                    env={**os.environ, "RELEASE_TAG": "v9.9.9",
+                         "PATH": f"{temp}{os.pathsep}{os.environ['PATH']}"})
+
+        self.assertEqual(replay("release not found", 1).returncode, 0)
+        for message in ("HTTP 502: Bad Gateway", "HTTP 401: Bad credentials"):
+            with self.subTest(message=message):
+                result = replay(message, 1)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
     def test_attestation_verify_command_documented(self):
         text = GUIDE.read_text(encoding="utf-8")
         self.assertIn(ATTEST_PREDICATE, text)

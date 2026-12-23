@@ -16,11 +16,10 @@
 # main later requires an App token with bypass for that job instead
 # (see the publication guide).
 #
-# Recovery: every partial state has a manual path. Tag pushed but
-# publish never dispatched -> wait for green tag CI, then dispatch
-# publish.yml by hand. Commit pushed but tag missing -> push the
-# annotated tag by hand, then dispatch. Tag exists -> this workflow
-# refuses (tags are never moved).
+# Recovery: the receipt commit and its tag are pushed atomically, so
+# the only partial state is a pushed tag whose publish was never
+# dispatched -> wait for green tag CI, then dispatch publish.yml by
+# hand. Tag exists -> this workflow refuses (tags are never moved).
 
 name: cut-release
 
@@ -49,6 +48,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Operator input reaches the scripts as data, never as shell text.
+  VERSION: ${{ inputs.version }}
+  MODE: ${{ inputs.mode }}
+  PACKAGE: ${{ inputs.package }}
 
 concurrency:
   group: cut-release
@@ -62,6 +65,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     outputs:
       verified_sha: ${{ steps.record.outputs.verified_sha }}
       tag: ${{ steps.record.outputs.tag }}
@@ -85,7 +89,6 @@ jobs:
         id: record
         run: |
           set -euo pipefail
-          VERSION="${{ inputs.version }}"
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::version '$VERSION' is not MAJOR.MINOR.PATCH; refusing."
             exit 1
@@ -97,6 +100,37 @@ jobs:
           fi
           echo "verified_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      # The cheap refusals come first: a wrong version or changelog must not
+      # cost an hour of gates.
+      - name: Check subject and version
+        env:
+          TAG: ${{ steps.record.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # verify-release-subject asserts the tag shape, the Cargo
+          # version mirror, the CHANGELOG.md dated heading, and the four
+          # packaging mirrors; it needs no pushed tag to check those.
+          # A receipt already on main is fine: the tag commit refreshes
+          # it in place (rule (b) allows add or modify).
+          scripts/verify-release-subject.sh "$TAG"
+
+      # The gates below run on Linux only. Tags are never moved, so a tag cut
+      # over a commit that fails on another platform is a lost version.
+      - name: Require green CI on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.record.outputs.verified_sha }}
+        run: |
+          set -euo pipefail
+          CONCLUSION="$(gh api --method GET \
+            "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs" \
+            -f check_name="CI success (fail-closed aggregate)" -f filter=latest \
+            --jq '.check_runs[0].conclusion // "missing or still running"')"
+          if [[ "$CONCLUSION" != success ]]; then
+            echo "::error::CI on main commit $SHA is not green ($CONCLUSION); refusing."
+            exit 1
+          fi
 
       - name: Isolate Cargo directories
         run: |
@@ -173,24 +207,14 @@ jobs:
       - name: Gate release_dry_run
         run: scripts/release-dry-run.sh
 
-      - name: Check subject and version
-        run: |
-          set -euo pipefail
-          # verify-release-subject asserts the tag shape, the Cargo
-          # version mirror, the CHANGELOG.md dated heading, and the four
-          # packaging mirrors; it needs no pushed tag to check those.
-          # A receipt already on main is fine: the tag commit refreshes
-          # it in place (rule (b) allows add or modify).
-          scripts/verify-release-subject.sh "${{ steps.record.outputs.tag }}"
-
       - name: Write quality receipt
         run: |
           set -euo pipefail
           python3 scripts/release_checks.py write-receipt \
-            --version "${{ inputs.version }}" \
+            --version "$VERSION" \
             --subject-sha "${{ steps.record.outputs.verified_sha }}" \
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            --output "doc/release/v${{ inputs.version }}-quality-receipt.md"
+            --output "doc/release/v$VERSION-quality-receipt.md"
 
       - name: Upload receipt artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -243,7 +267,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          RECEIPT="doc/release/v${{ inputs.version }}-quality-receipt.md"
+          RECEIPT="doc/release/v$VERSION-quality-receipt.md"
           found=(cut-receipt/*.md)
           if [[ "${#found[@]}" -ne 1 ]]; then
             echo "::error::expected exactly one receipt file."
@@ -258,7 +282,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add "$RECEIPT"
-          git commit -m "Record v${{ inputs.version }} quality receipt"
+          git commit -m "Record v$VERSION quality receipt"
 
       - name: Verify receipt before tag
         run: |
@@ -276,9 +300,9 @@ jobs:
           set -euo pipefail
           # Plain pushes only: the re-verify above refuses drift, and a
           # concurrent push races instead of overwriting. Tags are never
-          # moved, and main stays append-only from this job.
-          git push origin main
-          git push origin "${{ needs.verify.outputs.tag }}"
+          # moved, and main stays append-only from this job. Atomic, so a
+          # rejected tag never leaves the receipt commit on main alone.
+          git push --atomic origin main "${{ needs.verify.outputs.tag }}"
 
       - name: Start CI on the new tag
         env:
@@ -329,6 +353,6 @@ jobs:
           gh workflow run publish.yml \
             --ref "${{ needs.cut.outputs.tag }}" \
             -R "${{ github.repository }}" \
-            -f mode="${{ inputs.mode }}" \
-            -f package="${{ inputs.package }}" \
+            -f mode="$MODE" \
+            -f package="$PACKAGE" \
             -f tag="${{ needs.cut.outputs.tag }}"

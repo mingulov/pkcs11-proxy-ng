@@ -58,6 +58,11 @@ on:
 permissions:
   contents: read
 
+# Two runs for one tag must not both compare and upload.
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -796,13 +801,19 @@ jobs:
           set -euo pipefail
           mkdir -p existing stage
           if gh release view "$RELEASE_TAG" --json assets \
-              --jq '.assets[].name' > existing/names.txt 2>/dev/null; then
+              --jq '.assets[].name' > existing/names.txt 2> existing/error.txt; then
             while IFS= read -r ASSET; do
               [ -n "$ASSET" ] || continue
               gh release download "$RELEASE_TAG" -p "$ASSET" -D existing/files
             done < existing/names.txt
-          else
+          elif grep -qx 'release not found' existing/error.txt; then
             : > existing/names.txt
+          else
+            # Any other error leaves the released assets unknown, and the
+            # comparison below would pass against an empty list.
+            cat existing/error.txt >&2
+            echo "::error::cannot read release $RELEASE_TAG; refusing to compare."
+            exit 1
           fi
           python3 - <<'EOF' > existing/assets.json
           import hashlib, json
