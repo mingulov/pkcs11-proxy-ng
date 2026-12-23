@@ -3174,21 +3174,21 @@ mod lifecycle_transition_tests {
     async fn setup_with_lease_and_max_lifetime(
         direction: Direction,
         lease_duration: Duration,
-        max_context_lifetime: Duration,
+        max_context_idle: Duration,
     ) -> (HandlerContext, Arc<MockBackend>, ClientContextId, u64) {
-        setup_with_lifetime(direction, lease_duration, Some(max_context_lifetime)).await
+        setup_with_lifetime(direction, lease_duration, Some(max_context_idle)).await
     }
 
     async fn setup_with_lifetime(
         direction: Direction,
         lease_duration: Duration,
-        max_context_lifetime: Option<Duration>,
+        max_context_idle: Option<Duration>,
     ) -> (HandlerContext, Arc<MockBackend>, ClientContextId, u64) {
         let mock = Arc::new(MockBackend::default_test());
         mock.initialize().unwrap();
         let backend: Arc<dyn Pkcs11Backend> = mock.clone();
-        let manager = Arc::new(match max_context_lifetime {
-            Some(cap) => ContextManager::new_with_max_context_lifetime(lease_duration, 0, cap),
+        let manager = Arc::new(match max_context_idle {
+            Some(cap) => ContextManager::new_with_max_context_idle(lease_duration, 0, cap),
             None => ContextManager::new(lease_duration, 0),
         });
         manager.register_slot(crate::server::slot_map::BackendSlotId(CkSlotId(0))).await;
@@ -3700,7 +3700,7 @@ mod lifecycle_transition_tests {
         use crate::server::grpc_service::service_utils::scope_context_operation;
 
         let direction = Direction::Encrypt;
-        // Zero absolute lifetime cap: once the guard drops, the
+        // Zero idle cap: once the guard drops, the
         // session-holding context is reapable past the cap (D4), so the
         // final reap below still proves the guard was released.
         let (ctx, mock, context_id, session) =

@@ -518,7 +518,7 @@ pub struct ProxyConfig {
     #[serde(default = "default_max_message_bytes")]
     pub max_message_bytes: usize,
     /// Backend call timeout in seconds. Operations exceeding this are
-    /// abandoned (thread orphaned) and `CKR_DEVICE_ERROR` returned.
+    /// abandoned (thread orphaned) and `CKR_FUNCTION_FAILED` returned.
     /// Also used as the gRPC-level request timeout.
     #[serde(default = "default_request_timeout_secs")]
     pub request_timeout_secs: u64,
@@ -541,10 +541,11 @@ pub struct ProxyConfig {
     /// 0 = unlimited, any other explicit value is honoured as set.
     #[serde(default = "default_max_contexts")]
     pub max_contexts: usize,
-    /// HTTP/2 keepalive ping interval (seconds). 0 = disabled.
+    /// Idle time (seconds) before the daemon probes a TCP client. 0 = off.
+    /// The probes are TCP keepalives; the name predates that.
     #[serde(default = "default_http2_keepalive_interval_secs")]
     pub http2_keepalive_interval_secs: u64,
-    /// HTTP/2 keepalive ping timeout (seconds).
+    /// Seconds between unanswered probes; the third one ends the connection.
     #[serde(default = "default_http2_keepalive_timeout_secs")]
     pub http2_keepalive_timeout_secs: u64,
     /// Maximum time (seconds) the daemon waits for `populate_slots` to

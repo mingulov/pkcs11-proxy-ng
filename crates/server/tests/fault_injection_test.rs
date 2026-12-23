@@ -287,8 +287,8 @@ async fn reinitialize_after_lease_expiry() {
     let session = client.open_session(slots[0], CKF_SERIAL).await.unwrap();
 
     // D4 (bfa055b): a context holding open backend sessions is exempt
-    // from idle lease eviction until the 24h absolute lifetime cap
-    // (`MAX_CONTEXT_LIFETIME`) — it is live work idle between calls, so
+    // from idle lease eviction until the 24h idle cap
+    // (`MAX_CONTEXT_IDLE`) — it is live work idle between calls, so
     // an open session would correctly survive this sleep. That
     // exemption (and its cap) is covered by the context_manager unit
     // tests `evict_expired_skips_session_holding_context_idle_past_lease`

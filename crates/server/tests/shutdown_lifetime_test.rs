@@ -279,10 +279,10 @@ fn run_wedge_eviction() -> ! {
     // scheduling jitter (~0ms), so only a parked finalize makes the
     // timeout (→ exit 2) deterministic.
     backend.inject_finalize_park(true);
-    // Session-holding contexts are D4-exempt until the absolute cap;
+    // Session-holding contexts are D4-exempt until the idle cap;
     // a ZERO cap puts the seeded context past cap so the wedged-tick
     // teardown path under test still runs.
-    let ctx_mgr = Arc::new(ContextManager::new_with_max_context_lifetime(
+    let ctx_mgr = Arc::new(ContextManager::new_with_max_context_idle(
         Duration::from_secs(300),
         0,
         Duration::ZERO,
@@ -390,10 +390,10 @@ fn run_stuck_trip() -> ! {
     let backend = Arc::new(MockBackend::default_test());
     backend.initialize().expect("init");
     backend.set_close_session_delay(Duration::from_secs(8));
-    // Session-holding contexts are D4-exempt until the absolute cap;
+    // Session-holding contexts are D4-exempt until the idle cap;
     // a ZERO cap puts the seeded context past cap so the wedged-tick
     // teardown path under test still runs.
-    let ctx_mgr = Arc::new(ContextManager::new_with_max_context_lifetime(
+    let ctx_mgr = Arc::new(ContextManager::new_with_max_context_idle(
         Duration::from_secs(300),
         0,
         Duration::ZERO,
@@ -746,10 +746,10 @@ fn run_wedge_eviction_ffi() -> ! {
     let backend = Arc::new(backend);
     backend.initialize().expect("fixture init");
 
-    // Session-holding contexts are D4-exempt until the absolute cap;
+    // Session-holding contexts are D4-exempt until the idle cap;
     // a ZERO cap puts the seeded context past cap so the wedged-tick
     // teardown path under test still runs.
-    let ctx_mgr = Arc::new(ContextManager::new_with_max_context_lifetime(
+    let ctx_mgr = Arc::new(ContextManager::new_with_max_context_idle(
         Duration::from_secs(300),
         0,
         Duration::ZERO,

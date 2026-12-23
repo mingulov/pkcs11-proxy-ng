@@ -392,20 +392,37 @@ fn apply_transport_limits(builder: Server, config: &config::DaemonConfig) -> Ser
         .load_shed(config.proxy.grpc_load_shed)
 }
 
-/// Apply the configured HTTP/2 keepalive settings to a tonic server builder.
-/// Shared by every listener so TCP and Unix get identical keepalive behaviour.
-fn apply_http2_keepalive(builder: Server, config: &config::DaemonConfig) -> Server {
-    if config.proxy.http2_keepalive_interval_secs > 0 {
-        builder
-            .http2_keepalive_interval(Some(std::time::Duration::from_secs(
-                config.proxy.http2_keepalive_interval_secs,
-            )))
-            .http2_keepalive_timeout(Some(std::time::Duration::from_secs(
-                config.proxy.http2_keepalive_timeout_secs,
-            )))
-    } else {
-        builder
+/// The server builder every listener starts from.
+///
+/// It must not enable HTTP/2 keepalive pings: the shim runs its event loop
+/// only during a call, so an idle application never answers one, and the
+/// daemon would drop its connection. See [`tcp_incoming`].
+fn server_builder(config: &config::DaemonConfig) -> Server {
+    apply_transport_limits(Server::builder(), config)
+}
+
+/// Failed probes before the kernel gives up on a TCP peer.
+const TCP_KEEPALIVE_RETRIES: u32 = 3;
+
+/// Accept stream for the TCP listener, with kernel keepalive so a vanished
+/// peer is noticed. The peer's kernel answers these probes even while its
+/// application is idle. The `http2_` setting names predate this. A Unix socket
+/// needs no probes: the kernel closes it when the peer exits.
+fn tcp_incoming(
+    listener: tokio::net::TcpListener,
+    config: &config::DaemonConfig,
+) -> tonic::transport::server::TcpIncoming {
+    use std::time::Duration;
+    let incoming = tonic::transport::server::TcpIncoming::from(listener);
+    if config.proxy.http2_keepalive_interval_secs == 0 {
+        return incoming;
     }
+    incoming
+        .with_keepalive(Some(Duration::from_secs(config.proxy.http2_keepalive_interval_secs)))
+        .with_keepalive_interval(Some(Duration::from_secs(
+            config.proxy.http2_keepalive_timeout_secs.max(1),
+        )))
+        .with_keepalive_retries(Some(TCP_KEEPALIVE_RETRIES))
 }
 
 /// G3-PR1: refuse to start when per-object authorization is configured but the
@@ -781,13 +798,13 @@ async fn async_main(config: config::DaemonConfig) -> Result<(), server::shutdown
         let addr: std::net::SocketAddr = tcp_cfg.bind.parse().map_err(startup_err)?;
         let listener = tokio::net::TcpListener::bind(addr).await?;
         let local_addr = listener.local_addr().unwrap_or(addr);
-        let mut builder = Server::builder();
+        let mut builder = server_builder(&config);
         if let Some(tls_config) =
             server::transport::server_tls_config(tcp_cfg).map_err(std::io::Error::other)?
         {
             builder = builder.tls_config(tls_config).map_err(startup_err)?;
         }
-        let router = apply_transport_limits(apply_http2_keepalive(builder, &config), &config)
+        let router = builder
             .layer(server::trace_id::TraceIdLayer)
             // ADR-0013 pre-decode validation inside the trace layer so
             // rejections inherit the request_id span. First `.layer()` is
@@ -808,7 +825,7 @@ async fn async_main(config: config::DaemonConfig) -> Result<(), server::shutdown
         let connection_registry = context_manager.connection_registry();
         let incoming = {
             use tokio_stream::StreamExt as _;
-            tokio_stream::wrappers::TcpListenerStream::new(listener).map(move |item| {
+            tcp_incoming(listener, &config).map(move |item| {
                 item.map(|stream| {
                     let peer_key = stream
                         .peer_addr()
@@ -834,16 +851,15 @@ async fn async_main(config: config::DaemonConfig) -> Result<(), server::shutdown
     #[cfg(unix)]
     if let Some(ref uds_cfg) = config.listener.local {
         let listener = server::transport::bind_unix_listener(&uds_cfg.path)?;
-        let router =
-            apply_transport_limits(apply_http2_keepalive(Server::builder(), &config), &config)
-                .layer(server::trace_id::TraceIdLayer)
-                // ADR-0013 pre-decode validation (see the TCP listener above for
-                // the layer-order rationale).
-                .layer(server::protected_decode::ProtectedDecodeLayer::new(
-                    config.proxy.max_message_bytes,
-                ))
-                .add_service(health_service.clone())
-                .add_service(svc.clone());
+        let router = server_builder(&config)
+            .layer(server::trace_id::TraceIdLayer)
+            // ADR-0013 pre-decode validation (see the TCP listener above for
+            // the layer-order rationale).
+            .layer(server::protected_decode::ProtectedDecodeLayer::new(
+                config.proxy.max_message_bytes,
+            ))
+            .add_service(health_service.clone())
+            .add_service(svc.clone());
         // Tracked connections as on TCP, except UDS groups are
         // per-process (peer key: peer pid). A connection whose
         // peer pid is unavailable is peerless — nothing is
@@ -937,6 +953,80 @@ async fn async_main(config: config::DaemonConfig) -> Result<(), server::shutdown
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn keepalive_config() -> config::DaemonConfig {
+        parse_config(
+            r#"
+[backend]
+module = "/dev/null"
+
+[proxy]
+http2_keepalive_interval_secs = 1
+http2_keepalive_timeout_secs = 1
+"#,
+        )
+    }
+
+    /// A shim only runs its event loop during a call, so between calls its
+    /// kernel is the only thing that answers the daemon. The daemon must not
+    /// mistake that silence for a dead peer: doing so drops the application's
+    /// sessions and login after about 20 idle seconds on the defaults.
+    #[tokio::test]
+    async fn idle_client_that_never_answers_keeps_its_connection() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let config = keepalive_config();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_reporter, health) = tonic_health::server::health_reporter();
+        let server = tokio::spawn(
+            server_builder(&config)
+                .add_service(health)
+                .serve_with_incoming(tcp_incoming(listener, &config)),
+        );
+
+        // A complete HTTP/2 client handshake (preface, empty SETTINGS, SETTINGS
+        // ACK), then silence: later frames from the server go unanswered.
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(
+                b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0\0\0\0\x04\x01\0\0\0\0",
+            )
+            .await
+            .unwrap();
+
+        // Keepalive interval + timeout is 2 s here; idle well past it.
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            let mut buffer = [0u8; 256];
+            while !matches!(client.read(&mut buffer).await, Ok(0) | Err(_)) {}
+        })
+        .await;
+        server.abort();
+        assert!(closed.is_err(), "the daemon closed an idle but healthy connection");
+    }
+
+    /// Dead peers are still detected, by the kernel: the accepted socket
+    /// carries the configured TCP keepalive.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn accepted_tcp_connections_use_kernel_keepalive() {
+        use nix::sys::socket::{getsockopt, sockopt};
+        use tokio_stream::StreamExt as _;
+        let mut config = keepalive_config();
+        config.proxy.http2_keepalive_interval_secs = 15;
+        config.proxy.http2_keepalive_timeout_secs = 5;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let accepted = tcp_incoming(listener, &config).next().await.unwrap().unwrap();
+        assert!(getsockopt(&accepted, sockopt::KeepAlive).unwrap());
+        assert_eq!(getsockopt(&accepted, sockopt::TcpKeepIdle).unwrap(), 15);
+        assert_eq!(getsockopt(&accepted, sockopt::TcpKeepInterval).unwrap(), 5);
+
+        config.proxy.http2_keepalive_interval_secs = 0;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let accepted = tcp_incoming(listener, &config).next().await.unwrap().unwrap();
+        assert!(!getsockopt(&accepted, sockopt::KeepAlive).unwrap(), "0 disables the probes");
+    }
 
     fn parse_config(toml: &str) -> config::DaemonConfig {
         toml::from_str(toml).expect("test config should parse")

@@ -5,7 +5,7 @@ use super::slot_map::{BackendSlotId, SlotMap, VirtualSlotId};
 use dashmap::DashMap;
 use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
 use pkcs11_proxy_ng_types::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -37,6 +37,11 @@ pub(crate) enum MessageOperation {
     Sign,
     Verify,
 }
+
+/// How many destroyed handles one context remembers. An application that
+/// creates and destroys objects for months must not grow the daemon; past
+/// this, the oldest handles are treated like ones that never existed.
+const MAX_DESTROYED_TOMBSTONES: usize = 65_536;
 
 #[derive(Debug, Default)]
 pub(crate) struct MessageOperationState {
@@ -220,7 +225,6 @@ pub struct GatedObjectMetadata {
 /// A logical client instance — the server-side PKCS#11 "application" (ADR-0002).
 pub struct LogicalClientInstance {
     pub id: ClientContextId,
-    pub created_at: Instant,
     pub last_active: Instant,
     pub session_handles: HandleMap, // virtual session → backend session
     pub session_slots: HashMap<VirtualHandle, BackendSlotId>, // session → slot ownership (ADR-0002 §7)
@@ -251,7 +255,7 @@ pub struct LogicalClientInstance {
     /// backend object number can never alias a stale handle (B2). Token objects
     /// are intentionally absent — their handles persist across the application's
     /// sessions.
-    pub session_objects: HashMap<VirtualHandle, Vec<VirtualHandle>>,
+    pub session_objects: HashMap<VirtualHandle, HashSet<VirtualHandle>>,
     /// Per-token login. Production mutations must sync the holder index
     /// via `note_login_acquired` / `note_login_released` (W1-L13-17).
     pub login_state: HashMap<BackendSlotId, LoginState>,
@@ -331,10 +335,10 @@ pub struct LogicalClientInstance {
     /// copy-of-destroyed). Session-close evictions (B2) intentionally do
     /// NOT tombstone (pinned forward-0 semantic). The virtual allocator
     /// is monotonic (no reuse), so entries never collide with future
-    /// handles; the set dies with the context on teardown. Bounded by
-    /// explicit destroys per context (live mappings stay bounded by live
-    /// objects as before).
-    pub destroyed_objects: HashSet<VirtualHandle>,
+    /// handles, and the smallest entry is the oldest; only the newest
+    /// `MAX_DESTROYED_TOMBSTONES` are kept. The set dies with the context
+    /// on teardown.
+    pub destroyed_objects: BTreeSet<VirtualHandle>,
     /// Session-scoped attribute result cache (R2 coalescer).
     ///
     /// Keys are `(virtual object handle, attribute type)`. Entries are evicted
@@ -373,7 +377,6 @@ impl LogicalClientInstance {
         let now = Instant::now();
         Self {
             id: ClientContextId::generate(),
-            created_at: now,
             last_active: now,
             session_handles: HandleMap::new(),
             session_slots: HashMap::new(),
@@ -383,7 +386,7 @@ impl LogicalClientInstance {
             session_objects: HashMap::new(),
             created_objects: HashSet::new(),
             object_private: HashMap::new(),
-            destroyed_objects: HashSet::new(),
+            destroyed_objects: BTreeSet::new(),
             attr_cache: HashMap::new(),
             login_state: HashMap::new(),
             contended_slot_login: HashSet::new(),
@@ -528,7 +531,7 @@ impl LogicalClientInstance {
     /// Record `object` as a session object (CKA_TOKEN=false) created in
     /// `session`, so its virtual handle is evicted when that session closes (B2).
     pub fn record_session_object(&mut self, session: VirtualHandle, object: VirtualHandle) {
-        self.session_objects.entry(session).or_default().push(object);
+        self.session_objects.entry(session).or_default().insert(object);
     }
 
     /// Remove one session. If it was the final session this logical client
@@ -640,11 +643,11 @@ pub struct ContextManager {
     slot_map: Arc<RwLock<SlotMap>>,
     lease_duration: std::time::Duration,
     max_contexts: usize,
-    /// Absolute maximum lifetime since creation (D4): bounds the
+    /// Longest idle time while holding sessions (D4): bounds the
     /// session-holding exemption in `is_reapable`. Production value is
-    /// `MAX_CONTEXT_LIFETIME`; tests shrink it via
-    /// `new_with_max_context_lifetime`.
-    max_context_lifetime: std::time::Duration,
+    /// `MAX_CONTEXT_IDLE`; tests shrink it via
+    /// `new_with_max_context_idle`.
+    max_context_idle: std::time::Duration,
     /// Cache of `(label, serial)` per backend slot, captured when the daemon
     /// last read `C_GetTokenInfo` for an authorization check (M9). Authorization
     /// is otherwise a blocking backend call on every discovery/open. Entries are
@@ -899,7 +902,7 @@ impl ContextManager {
             slot_map: Arc::new(RwLock::new(SlotMap::new())),
             lease_duration,
             max_contexts,
-            max_context_lifetime: MAX_CONTEXT_LIFETIME,
+            max_context_idle: MAX_CONTEXT_IDLE,
             token_info_cache: Arc::new(DashMap::new()),
             token_info_publication: Arc::new(std::sync::Mutex::new(())),
             login_locks: Arc::new(DashMap::new()),
@@ -958,17 +961,17 @@ impl ContextManager {
         }
     }
 
-    /// Test constructor with an explicit absolute lifetime cap (D4), so
-    /// cap-expiry tests need not backdate creation time by 24h (an
+    /// Test constructor with an explicit idle cap (D4), so
+    /// cap-expiry tests need not backdate activity by 24h (an
     /// `Instant` cannot precede boot on a fresh machine).
     #[doc(hidden)]
-    pub fn new_with_max_context_lifetime(
+    pub fn new_with_max_context_idle(
         lease_duration: std::time::Duration,
         max_contexts: usize,
-        max_context_lifetime: std::time::Duration,
+        max_context_idle: std::time::Duration,
     ) -> Self {
         let mut mgr = Self::new(lease_duration, max_contexts);
-        mgr.max_context_lifetime = max_context_lifetime;
+        mgr.max_context_idle = max_context_idle;
         mgr
     }
 
@@ -1013,6 +1016,12 @@ impl ContextManager {
             };
             ctx.object_handles.remove(virtual_object);
             ctx.destroyed_objects.insert(virtual_object);
+            if ctx.destroyed_objects.len() > MAX_DESTROYED_TOMBSTONES {
+                ctx.destroyed_objects.pop_first();
+            }
+            for objects in ctx.session_objects.values_mut() {
+                objects.remove(&virtual_object);
+            }
             ctx.object_metadata.remove(&virtual_object);
             ctx.token_object_metadata.remove(&virtual_object);
             ctx.created_objects.remove(&virtual_object);
@@ -1526,7 +1535,7 @@ impl ContextManager {
     /// (the M4 admission-time eviction, unchanged: this path has no
     /// backend handle and so cannot close backend sessions; contexts
     /// holding sessions are reclaimed by the background reaper only past
-    /// the absolute lifetime cap, D4).
+    /// the idle cap, D4).
     ///
     /// Even a strict cap is an admission guardrail, not native isolation:
     /// admitted contexts still share one backend/native chain, and
@@ -1561,7 +1570,7 @@ impl ContextManager {
     /// (M4; called with the admission mutex held). Contexts holding
     /// backend sessions are left for the background reaper
     /// (`evict_expired`), which closes them properly once they pass the
-    /// absolute lifetime cap (D4).
+    /// idle cap (D4).
     fn evict_expired_sessionless_for_admission(&self) {
         // ONLY contexts holding no open backend sessions: this path has no
         // backend handle and so cannot close backend sessions; dropping a
@@ -1677,8 +1686,8 @@ impl ContextManager {
     /// pkcs11-check's per-file processes at a 3600s lease). Letting the
     /// same identity replace its own idle orphan restores admission
     /// without weakening the guardrail across identities: a DIFFERENT
-    /// identity at cap still gets `HOST_MEMORY`, and a busy context is
-    /// never replaced.
+    /// identity at cap still gets `HOST_MEMORY` while the holder is
+    /// connected, and a busy context is never replaced.
     ///
     /// Identity comparison is the stored
     /// [`LogicalClientInstance::authenticated_identity`] string against the
@@ -1713,13 +1722,15 @@ impl ContextManager {
 
     /// Connection-aware form of
     /// [`Self::create_context_replacing_idle_same_identity`]: at the cap
-    /// it may replace ONE idle same-identity context only when that
+    /// it may replace ONE idle context, only when that
     /// context is transport-dead (no live entry in its binding set —
     /// the exited-process orphan; on UDS the process has no live
     /// connections left) OR any live entry in its binding set is the
     /// same group as this `Initialize` (`connection`, resolved from
     /// the request's transport extensions: same process on UDS, same
-    /// connection on TCP). A context whose live set contains only
+    /// connection on TCP). A transport-dead context yields to any
+    /// identity, so a crashed client cannot hold the cap for its whole
+    /// lease. A context whose live set contains only
     /// different groups is NEVER replaced, even for the shared
     /// unauthenticated identity: a still-running client's live
     /// context survives another client's Initialize. The new context
@@ -1738,19 +1749,24 @@ impl ContextManager {
         }
         if self.max_contexts > 0 && self.contexts.len() + *outstanding >= self.max_contexts {
             // Still full: try to free exactly one slot by replacing an
-            // idle same-identity context. Candidate ids are collected
+            // idle context, the caller's own before a disconnected one of
+            // another identity. Candidate ids are collected
             // first (shard guards released), then each removal re-checks
             // idleness atomically under its shard write lock, so an op
             // that began after the scan can never be cut off.
             if let Some(want) = identity.as_deref() {
-                let candidates: Vec<ClientContextId> = self
+                let (mut candidates, others): (Vec<_>, Vec<_>) = self
                     .contexts
                     .iter()
-                    .filter(|entry| entry.value().authenticated_identity.as_deref() == Some(want))
-                    .map(|entry| entry.key().clone())
-                    .collect();
-                for candidate in candidates {
-                    match self.remove_context_if_replaceable(&candidate, connection.as_ref()) {
+                    .map(|entry| {
+                        let own = entry.value().authenticated_identity.as_deref() == Some(want);
+                        (own, entry.key().clone())
+                    })
+                    .partition(|(own, _)| *own);
+                candidates.extend(others);
+                for (_, candidate) in candidates {
+                    match self.remove_context_if_replaceable(&candidate, want, connection.as_ref())
+                    {
                         RemoveIfIdleOutcome::Removed(ctx) => {
                             replaced = Some(ctx);
                             break;
@@ -1786,8 +1802,9 @@ impl ContextManager {
     }
 
     /// Remove `id` only when it is idle AND replaceable by a new
-    /// `Initialize` on `request_connection`: transport-dead (no live
-    /// entry in its binding set), or any live entry in its set is
+    /// `Initialize` from `identity` on `request_connection`:
+    /// transport-dead (no live entry in its binding set), or owned by
+    /// the same identity with any live entry in its set being
     /// that same group (same process on UDS, same connection on
     /// TCP). The idle + liveness checks and the remove are atomic
     /// under the shard write lock (same discipline as
@@ -1798,11 +1815,14 @@ impl ContextManager {
     fn remove_context_if_replaceable(
         &self,
         id: &ClientContextId,
+        identity: &str,
         request_connection: Option<&Arc<ConnectionState>>,
     ) -> RemoveIfIdleOutcome {
         if let Some((_, ctx)) = self.contexts.remove_if(id, |_, ctx| {
             ctx.in_flight.load(Ordering::Relaxed) <= 0
-                && (ctx.is_transport_dead() || ctx.same_connection_as(request_connection))
+                && (ctx.is_transport_dead()
+                    || (ctx.authenticated_identity.as_deref() == Some(identity)
+                        && ctx.same_connection_as(request_connection)))
         }) {
             self.total_contexts_removed.fetch_add(1, Ordering::SeqCst);
             return RemoveIfIdleOutcome::Removed(Box::new(ctx));
@@ -2595,15 +2615,16 @@ impl ContextManager {
 
     /// A context is reapable when it has no backend operation in flight
     /// (a long in-flight op must never be evicted mid-call — that is the
-    /// whole point of the in-flight counter) AND either its transport
-    /// connection is dead (its owner is gone; sessions/lease no longer
-    /// matter and teardown closes its sessions) or its lease has expired.
+    /// whole point of the in-flight counter) AND its lease has expired.
     ///
-    /// D4: on the lease path, a context holding open backend sessions is
-    /// additionally exempt while younger than the absolute lifetime cap
-    /// (`MAX_CONTEXT_LIFETIME` since creation) — it is live work sitting
+    /// D4: a context holding open backend sessions on a live connection is
+    /// additionally exempt until it has been idle for the cap
+    /// (`MAX_CONTEXT_IDLE`) — it is live work sitting
     /// idle between calls, and reaping it would kill its sessions. Past
-    /// the cap it is reapable again, bounding the exemption. This mirrors
+    /// the cap it is reapable again, bounding the exemption. A lost
+    /// connection ends the exemption but not the lease: it does not prove
+    /// the owner is gone, because a client reconnects on its next call, so
+    /// the sessions must still be there. This mirrors
     /// the admission capacity path's refusal (M4), which still never
     /// drops a session-holding context at any age (it has no backend
     /// handle to close sessions with).
@@ -2611,16 +2632,11 @@ impl ContextManager {
         if ctx.in_flight.load(Ordering::Relaxed) != 0 {
             return false;
         }
-        // Transport-dead: the connection that owned this context is
-        // gone, so the context is an orphan regardless of sessions or
-        // lease/lifetime age. Eviction teardown closes its sessions
-        // through the shared plan exactly as for any other reap.
-        if ctx.is_transport_dead() {
-            return true;
-        }
-        now.duration_since(ctx.last_active) > self.lease_duration
+        let idle = now.duration_since(ctx.last_active);
+        idle > self.lease_duration
             && (!ctx.has_open_backend_sessions()
-                || now.duration_since(ctx.created_at) > self.max_context_lifetime)
+                || ctx.is_transport_dead()
+                || idle > self.max_context_idle)
     }
 
     fn collect_expired_context_ids(&self, now: Instant) -> Vec<ClientContextId> {
@@ -2661,12 +2677,11 @@ impl ContextManager {
 /// not stall lease reaping (or session close) beyond this per call.
 const TEARDOWN_BACKEND_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Absolute maximum lifetime of a context since creation: 24h (D4).
-/// `evict_expired` exempts contexts holding open backend sessions from
-/// idle lease eviction — they are live work between calls — but a
-/// context older than this cap is reaped even if it holds sessions, so
-/// an abandoned session-holding context cannot leak forever.
-const MAX_CONTEXT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// Longest a context may sit idle while it holds open backend sessions:
+/// 24h (D4). `evict_expired` exempts such contexts from the lease — they
+/// are live work between calls — and this bounds the exemption, so an
+/// abandoned one cannot leak forever.
+const MAX_CONTEXT_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[cfg(test)]
 mod tests;

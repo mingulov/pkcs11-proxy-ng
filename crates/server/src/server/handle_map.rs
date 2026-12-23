@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 pub struct BackendHandle(pub u64);
 
 /// Virtual handle visible to the client (ADR-0002 §5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VirtualHandle(pub u64);
 
 /// Bidirectional mapping between virtual handles (client-facing) and
