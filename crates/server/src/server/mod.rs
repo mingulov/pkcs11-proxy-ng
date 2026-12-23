@@ -14,6 +14,7 @@ pub mod rate_quota;
 pub mod resilience;
 pub mod shutdown;
 pub mod slot_map;
+pub mod tls_listener;
 pub mod trace_id;
 pub mod transport;
 

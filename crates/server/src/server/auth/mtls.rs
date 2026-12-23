@@ -2,21 +2,6 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use x509_parser::prelude::*;
 
-/// Phase 1 certificate rotation policy: restart required.
-///
-/// The daemon does not support hot-reloading of TLS certificates. When
-/// certificates are rotated (CA rotation, server cert replacement, or cert
-/// renewal), the daemon must be restarted. This is acceptable for Phase 1
-/// because:
-/// - Certificate lifetimes are typically measured in months or years.
-/// - Graceful restart (SIGTERM → drain → re-exec) is the standard
-///   operational pattern for certificate rotation in daemon processes.
-/// - Hot reload requires watching files and rebuilding the TLS acceptor,
-///   which adds complexity disproportionate to Phase 1 needs.
-///
-/// Phase 2 may add SIGHUP-triggered reload or file-watcher-based reload.
-pub const CERT_ROTATION_POLICY: &str = "restart";
-
 /// Validate a PEM certificate file at startup.
 ///
 /// Checks:
@@ -32,13 +17,17 @@ pub const CERT_ROTATION_POLICY: &str = "restart";
 pub fn validate_cert_file(path: &Path) -> Result<String, String> {
     let pem_data = std::fs::read(path)
         .map_err(|e| format!("cannot read certificate file '{}': {e}", path.display()))?;
+    validate_cert_pem(&pem_data, path)
+}
 
+/// [`validate_cert_file`] for contents already read from `path`.
+pub fn validate_cert_pem(pem_data: &[u8], path: &Path) -> Result<String, String> {
     let now = ASN1Time::now();
     // A PEM file may carry a whole chain (leaf + intermediate(s) + CA). Validate
     // EVERY certificate in it, not just the first — an expired or not-yet-valid
     // entry anywhere in the bundle must be rejected at startup (L3).
     let mut leaf_subject: Option<String> = None;
-    for pem in x509_parser::pem::Pem::iter_from_buffer(&pem_data) {
+    for pem in x509_parser::pem::Pem::iter_from_buffer(pem_data) {
         let pem = pem.map_err(|e| format!("invalid PEM in '{}': {e}", path.display()))?;
         if pem.label != "CERTIFICATE" {
             continue; // ignore non-certificate PEM blocks

@@ -9,6 +9,7 @@ use pkcs11_proxy_ng::server::auth::mtls;
 use pkcs11_proxy_ng::server::auth::policy::TokenPolicy;
 use pkcs11_proxy_ng::server::context_manager::ContextManager;
 use pkcs11_proxy_ng::server::grpc_service::Pkcs11ProxyService;
+use pkcs11_proxy_ng::server::tls_listener::{ListenerTls, tls_incoming};
 use pkcs11_proxy_ng_backend::Pkcs11Backend;
 use pkcs11_proxy_ng_backend::mock::MockBackend;
 use pkcs11_proxy_ng_client::tls::ClientTlsFiles;
@@ -39,6 +40,10 @@ pub struct MtlsFixture {
     pub client_b: ClientTlsFiles,
     pub context_manager: Arc<ContextManager>,
     pub backend: Arc<MockBackend>,
+    pub server_cert: PathBuf,
+    pub server_key: PathBuf,
+    pub ca_issuer: Issuer<'static, KeyPair>,
+    pub tls: ListenerTls,
     _temp: TempDir,
     _shutdown: tokio::sync::watch::Sender<bool>,
 }
@@ -157,18 +162,17 @@ pub async fn start_mtls_daemon_with_audit(
         bind: addr.to_string(),
         auth: TcpAuthMode::Mtls,
         ca_cert: Some(ca_path.clone()),
-        server_cert: Some(server_cert),
-        server_key: Some(server_key),
+        server_cert: Some(server_cert.clone()),
+        server_key: Some(server_key.clone()),
         allow_insecure_tcp: false,
     };
-    let tls_config = pkcs11_proxy_ng::server::transport::server_tls_config(&tcp).unwrap().unwrap();
+    let tls = ListenerTls::load(&tcp).unwrap().unwrap();
+    let serving_tls = tls.clone();
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
-        let incoming = TcpListenerStream::new(listener);
+        let incoming = tls_incoming(TcpListenerStream::new(listener), serving_tls);
         let _ = Server::builder()
-            .tls_config(tls_config)
-            .unwrap()
             .add_service(Pkcs11ProxyServer::new(service))
             .serve_with_incoming_shutdown(incoming, async move {
                 let mut shutdown_rx = shutdown_rx;
@@ -180,6 +184,10 @@ pub async fn start_mtls_daemon_with_audit(
     let fixture = MtlsFixture {
         context_manager,
         backend,
+        server_cert,
+        server_key,
+        ca_issuer,
+        tls,
         endpoint: format!("https://127.0.0.1:{}", addr.port()),
         ca_cert: ca_path.clone(),
         client_a: ClientTlsFiles {

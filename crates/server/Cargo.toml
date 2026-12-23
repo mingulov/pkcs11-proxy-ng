@@ -51,6 +51,9 @@ tonic-health.workspace = true
 sha2.workspace = true
 hex.workspace = true
 tokio-stream = "0.1"
+# Same version and features as tonic's `tls-ring`; used directly because tonic
+# cannot replace a listener's certificates once it is serving.
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
 tower = "0.5"
 tower-layer = "0.3"
 tower-service = "0.3"

@@ -1,82 +1,109 @@
+use std::io::Read as _;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
 
-use tonic::transport::{Certificate, Identity, ServerTlsConfig};
+use tokio_rustls::rustls::pki_types::pem::PemObject as _;
+use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use tokio_rustls::rustls::server::WebPkiClientVerifier;
+use tokio_rustls::rustls::{RootCertStore, ServerConfig};
 
-use pkcs11_proxy_ng_proto::secret_boundary::secret_to_plain;
 use pkcs11_proxy_ng_types::SecretBytes;
 
 use crate::config::{TcpAuthMode, TcpListenerConfig};
 
-pub fn server_tls_config(tcp: &TcpListenerConfig) -> Result<Option<ServerTlsConfig>, String> {
+const CA_FIELD: &str = "listener.remote.ca_cert";
+const CERT_FIELD: &str = "listener.remote.server_cert";
+const KEY_FIELD: &str = "listener.remote.server_key";
+
+/// Read, check, and combine the TLS files of a listener. `None` without TLS.
+///
+/// Used at startup and for every reload, so both apply the same checks.
+pub fn server_tls_config(tcp: &TcpListenerConfig) -> Result<Option<ServerConfig>, String> {
     match tcp.auth {
         TcpAuthMode::None => Ok(None),
         TcpAuthMode::Mtls => {
-            let ca_path = tcp
-                .ca_cert
-                .as_deref()
-                .ok_or_else(|| "listener.remote.ca_cert is required".to_string())?;
-            let cert_path = tcp
-                .server_cert
-                .as_deref()
-                .ok_or_else(|| "listener.remote.server_cert is required".to_string())?;
-            let key_path = tcp
-                .server_key
-                .as_deref()
-                .ok_or_else(|| "listener.remote.server_key is required".to_string())?;
-            check_public_file_perms(ca_path, "listener.remote.ca_cert")?;
-            check_public_file_perms(cert_path, "listener.remote.server_cert")?;
-            check_key_perms(key_path)?;
-            // W1-C3-03: refuse expired / not-yet-valid certificates at
-            // startup. Without this the daemon would serve (or trust) with
-            // bad material indefinitely. The private key is not a
-            // certificate and is intentionally not passed through cert
-            // validation.
-            let ca_subject = super::auth::mtls::validate_cert_file(ca_path)
-                .map_err(|e| format!("listener.remote.ca_cert invalid: {e}"))?;
-            tracing::debug!(subject = %ca_subject, "validated listener.remote.ca_cert");
-            let server_subject = super::auth::mtls::validate_cert_file(cert_path)
-                .map_err(|e| format!("listener.remote.server_cert invalid: {e}"))?;
-            tracing::debug!(subject = %server_subject, "validated listener.remote.server_cert");
-            let ca = read_file(ca_path, "listener.remote.ca_cert")?;
-            let cert = read_file(cert_path, "listener.remote.server_cert")?;
+            let ca_path =
+                tcp.ca_cert.as_deref().ok_or_else(|| format!("{CA_FIELD} is required"))?;
+            let cert_path =
+                tcp.server_cert.as_deref().ok_or_else(|| format!("{CERT_FIELD} is required"))?;
+            let key_path =
+                tcp.server_key.as_deref().ok_or_else(|| format!("{KEY_FIELD} is required"))?;
+            let ca = read_checked(ca_path, CA_FIELD, check_public_mode)?;
+            let cert = read_checked(cert_path, CERT_FIELD, check_public_mode)?;
             // ADR-0013 §5: the PEM key file is adopted into the wiping owner
-            // immediately; only the copy forced by tonic's `Vec<u8>` API is
-            // plain, and it is built at the call with no retained duplicate.
-            // (rustls necessarily retains its own parsed copy past this point,
-            // like tonic/prost transport buffers: outside the wiping guarantee.)
-            let key = SecretBytes::new(std::fs::read(key_path).map_err(|e| {
-                format!("failed to read listener.remote.server_key '{}': {e}", key_path.display())
-            })?);
+            // immediately. (rustls necessarily retains its own parsed copy,
+            // outside the wiping guarantee.)
+            let key = SecretBytes::new(read_checked(key_path, KEY_FIELD, check_key_mode)?);
+            // W1-C3-03: refuse expired / not-yet-valid certificates. Without
+            // this the daemon would serve (or trust) with bad material
+            // indefinitely. The private key is not a certificate and is
+            // intentionally not passed through cert validation.
+            let ca_subject = super::auth::mtls::validate_cert_pem(&ca, ca_path)
+                .map_err(|e| format!("{CA_FIELD} invalid: {e}"))?;
+            tracing::debug!(subject = %ca_subject, "validated listener.remote.ca_cert");
+            let server_subject = super::auth::mtls::validate_cert_pem(&cert, cert_path)
+                .map_err(|e| format!("{CERT_FIELD} invalid: {e}"))?;
+            tracing::debug!(subject = %server_subject, "validated listener.remote.server_cert");
 
-            Ok(Some(
-                ServerTlsConfig::new()
-                    .identity(Identity::from_pem(cert, secret_to_plain(&key)))
-                    .client_ca_root(Certificate::from_pem(ca))
-                    .timeout(Duration::from_secs(10)),
-            ))
+            let mut roots = RootCertStore::empty();
+            let (_, ignored) = roots.add_parsable_certificates(parse_certs(&ca, CA_FIELD)?);
+            if ignored > 0 {
+                tracing::warn!(ignored, "unusable certificates in listener.remote.ca_cert");
+            }
+            let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
+                .build()
+                .map_err(|e| format!("{CA_FIELD} cannot verify clients: {e}"))?;
+            // The parser's error can quote the file, so it is not reported.
+            let key = key
+                .expose(PrivateKeyDer::from_pem_slice)
+                .map_err(|_| format!("{KEY_FIELD} contains no usable PEM private key"))?;
+            // Also checks that the key belongs to the certificate.
+            let mut config = ServerConfig::builder()
+                .with_client_cert_verifier(verifier)
+                .with_single_cert(parse_certs(&cert, CERT_FIELD)?, key)
+                .map_err(|e| format!("{CERT_FIELD} and {KEY_FIELD} cannot be used: {e}"))?;
+            config.alpn_protocols = vec![b"h2".to_vec()];
+            Ok(Some(config))
         }
     }
 }
 
-/// Refuse to start when the mTLS private key file is readable by anyone
-/// other than the owner. Closes the "file permissions" verification.
+fn parse_certs(pem: &[u8], field: &str) -> Result<Vec<CertificateDer<'static>>, String> {
+    CertificateDer::pem_slice_iter(pem)
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("{field} is not valid PEM"))
+}
+
+/// Read a file after `check` accepts its mode. Both use the same open file, so
+/// a file replaced at that moment cannot get past the check.
+fn read_checked(
+    path: &Path,
+    field: &str,
+    check: fn(&std::fs::Metadata, &Path, &str) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    let failed = |e| format!("failed to read {field} '{}': {e}", path.display());
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    check(&file.metadata().map_err(failed)?, path, field)?;
+    let mut contents = Vec::new();
+    file.read_to_end(&mut contents).map_err(failed)?;
+    Ok(contents)
+}
+
+/// Refuse an mTLS private key file that is accessible to anyone other than the
+/// owner. Closes the "file permissions" verification.
 ///
 /// The check is unix-only; on other platforms it's a no-op since file
 /// modes don't map cleanly.
-fn check_key_perms(path: &Path) -> Result<(), String> {
+fn check_key_mode(meta: &std::fs::Metadata, path: &Path, field: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::metadata(path).map_err(|e| {
-            format!("failed to stat listener.remote.server_key '{}': {e}", path.display())
-        })?;
         let mode = meta.permissions().mode() & 0o777;
         // Allow only owner permissions (any of r/w/x). Group + other must
         // be 0. So acceptable modes: 0400, 0600, 0500, 0700.
         if mode & 0o077 != 0 {
             return Err(format!(
-                "listener.remote.server_key '{}' has too-permissive mode {:04o}; \
+                "{field} '{}' has too-permissive mode {:04o}; \
                  mTLS private keys must be 0600 (or stricter — no group/other \
                  access). Fix with: chmod 0600 {}",
                 path.display(),
@@ -85,17 +112,13 @@ fn check_key_perms(path: &Path) -> Result<(), String> {
             ));
         }
     }
-    let _ = path;
+    let _ = (meta, path, field);
     Ok(())
-}
-
-fn read_file(path: &Path, field: &str) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|e| format!("failed to read {field} '{}': {e}", path.display()))
 }
 
 /// Refuse to load a PRIVATE key file that is accessible to group or other.
 ///
-/// Unlike [`check_public_file_perms`] (which permits world/group *readable*
+/// Unlike [`check_public_mode`] (which permits world/group *readable*
 /// public material), private key material — such as the Ed25519 audit signing
 /// seed — must be owner-only. On unix, rejects any file whose mode has any
 /// group/other bit set (`mode & 0o077 != 0`). Non-unix platforms are a no-op
@@ -122,19 +145,17 @@ pub(crate) fn check_private_file_perms(path: &Path, field: &str) -> Result<(), S
     Ok(())
 }
 
-/// Refuse to start when a public certificate file (CA root or server
-/// cert) is world-writable. The contents are not secret, but any
+/// Refuse a public certificate file (CA root or server
+/// cert) that is world-writable. The contents are not secret, but any
 /// process able to swap them silently changes the proxy's trust
 /// anchors — a clear tamper signal that should fail closed.
 ///
 /// World-readable is allowed (these are public material). Group-
 /// writable is allowed for kubernetes-style group-shared mounts.
-pub(crate) fn check_public_file_perms(path: &Path, field: &str) -> Result<(), String> {
+fn check_public_mode(meta: &std::fs::Metadata, path: &Path, field: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::metadata(path)
-            .map_err(|e| format!("failed to stat {field} '{}': {e}", path.display()))?;
         let mode = meta.permissions().mode() & 0o777;
         if mode & 0o002 != 0 {
             return Err(format!(
@@ -147,7 +168,7 @@ pub(crate) fn check_public_file_perms(path: &Path, field: &str) -> Result<(), St
             ));
         }
     }
-    let _ = (path, field);
+    let _ = (meta, path, field);
     Ok(())
 }
 
@@ -223,6 +244,13 @@ mod tests {
         params.self_signed(&key).unwrap().pem()
     }
 
+    fn gen_pem_and_key(cn: &str) -> (String, String) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::default();
+        params.distinguished_name.push(rcgen::DnType::CommonName, cn);
+        (params.self_signed(&key).unwrap().pem(), key.serialize_pem())
+    }
+
     fn write_temp(content: &[u8]) -> tempfile::NamedTempFile {
         let mut f = tempfile::NamedTempFile::new().unwrap();
         f.write_all(content).unwrap();
@@ -269,14 +297,10 @@ mod tests {
             now - ::time::Duration::days(30),
             now + ::time::Duration::days(365),
         );
-        let cert_pem = gen_pem_with_validity(
-            "test-server",
-            now - ::time::Duration::days(1),
-            now + ::time::Duration::days(365),
-        );
+        let (cert_pem, key_pem) = gen_pem_and_key("test-server");
         let ca = write_temp(ca_pem.as_bytes());
         let cert = write_temp(cert_pem.as_bytes());
-        let key = write_temp(b"-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n");
+        let key = write_temp(key_pem.as_bytes());
 
         // tempfile defaults to 0600 — that's what we need for mTLS keys.
         #[cfg(unix)]
@@ -392,14 +416,10 @@ mod tests {
             now - ::time::Duration::days(30),
             now + ::time::Duration::days(365),
         );
-        let cert_pem = gen_pem_with_validity(
-            "test-server",
-            now - ::time::Duration::days(1),
-            now + ::time::Duration::days(365),
-        );
+        let (cert_pem, key_pem) = gen_pem_and_key("test-server");
         let ca = write_temp(ca_pem.as_bytes());
         let cert = write_temp(cert_pem.as_bytes());
-        let key = write_temp(b"-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n");
+        let key = write_temp(key_pem.as_bytes());
         // Public material — world-readable is the expected default.
         std::fs::set_permissions(ca.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::set_permissions(cert.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -496,14 +516,10 @@ mod tests {
             now - ::time::Duration::days(30),
             now + ::time::Duration::days(365),
         );
-        let cert_pem = gen_pem_with_validity(
-            "test-server",
-            now - ::time::Duration::days(1),
-            now + ::time::Duration::days(365),
-        );
+        let (cert_pem, key_pem) = gen_pem_and_key("test-server");
         let ca = write_temp(ca_pem.as_bytes());
         let cert = write_temp(cert_pem.as_bytes());
-        let key = write_temp(b"-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n");
+        let key = write_temp(key_pem.as_bytes());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

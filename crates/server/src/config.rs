@@ -937,7 +937,7 @@ pub enum TcpAuthMode {
     None,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TcpListenerConfig {
     pub bind: String,
