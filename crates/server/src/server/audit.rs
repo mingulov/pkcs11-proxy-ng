@@ -710,7 +710,25 @@ fn finish_last_line(active_path: &Path, file: &mut std::fs::File) -> io::Result<
         bytes = log.len() - line_start,
         "audit log ends in an unfinished record, probably from a crash; removing it"
     );
-    file.set_len(line_start as u64)
+    truncate_log(file, active_path, line_start as u64)
+}
+
+/// Cut the active log back to its first `len` bytes.
+#[cfg(not(windows))]
+fn truncate_log(file: &std::fs::File, _path: &Path, len: u64) -> io::Result<()> {
+    file.set_len(len)
+}
+
+/// Cut the active log back to its first `len` bytes. Windows does not let a
+/// handle opened for appending change the length, so this takes a second one.
+/// The path may name another file by now; never extend that one.
+#[cfg(windows)]
+fn truncate_log(_file: &std::fs::File, path: &Path, len: u64) -> io::Result<()> {
+    let log = std::fs::OpenOptions::new().write(true).open(path)?;
+    if log.metadata()?.len() < len {
+        return Err(io::Error::other("the active audit log was replaced"));
+    }
+    log.set_len(len)
 }
 
 /// Options for creating an audit file. The files name principals, keys and
@@ -842,7 +860,7 @@ impl WriterState {
     fn append(&mut self, rec: &mut AuditRecord) -> io::Result<()> {
         use std::io::Seek as _;
         if self.torn_tail {
-            self.file.set_len(self.file_bytes)?;
+            truncate_log(&self.file, &self.dir.join("audit.jsonl"), self.file_bytes)?;
             // A rotated log is not opened in append mode.
             self.file.seek(io::SeekFrom::Start(self.file_bytes))?;
             self.torn_tail = false;
@@ -1378,6 +1396,35 @@ mod tests {
         let log = std::fs::read_to_string(dir.join("audit.jsonl")).unwrap();
         assert!(log.contains("\"dropped_count\":1"), "the lost record is reported: {log}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The repair itself on every platform, for a log opened at startup and for
+    /// one opened by rotation, which use different file access modes.
+    #[test]
+    fn unfinished_line_is_removed_before_the_next_record() {
+        for rotated in [false, true] {
+            let dir = temp_dir(if rotated { "torn-rotated" } else { "torn-opened" });
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut state =
+                WriterState::open(dir.clone(), None, u64::MAX, 1, Arc::new(AtomicU64::new(0)))
+                    .unwrap();
+            state.write_record(make_record(EventClass::Auth)).unwrap();
+            if rotated {
+                state.rotate().unwrap();
+                state.write_record(make_record(EventClass::Auth)).unwrap();
+            }
+            state.file.write_all(b"{\"schema_version\": 1, \"se").unwrap();
+            state.torn_tail = true;
+
+            state.write_record(make_record(EventClass::Auth)).unwrap();
+            state.flush().unwrap();
+
+            let report = pkcs11_proxy_ng_audit::verify::verify_dir(&dir, None).unwrap();
+            assert!(report.chain_ok, "rotated {rotated}: {report:?}");
+            assert_eq!(report.records, if rotated { 3 } else { 2 });
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     /// The same after a crash: the first record of the new process must not be
