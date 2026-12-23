@@ -34,8 +34,8 @@ use pkcs11_proxy_ng::server::grpc_service::Pkcs11ProxyService;
 use pkcs11_proxy_ng_backend::{FfiBackend, Pkcs11Backend};
 use pkcs11_proxy_ng_proto::Pkcs11ProxyServer;
 use pkcs11_proxy_ng_types::{
-    CkInBuf, CkParameterRoundtripSpec, CkRv, CkSessionFlags, CkSessionHandle, CkUserType,
-    InitTokenLabel,
+    CkAttribute, CkAttributeType, CkAttributeValue, CkInBuf, CkParameterRoundtripSpec, CkRv,
+    CkSessionFlags, CkSessionHandle, CkUserType, InitTokenLabel,
 };
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
@@ -263,22 +263,54 @@ fn create_generic_secret(session: CK_SESSION_HANDLE) -> CK_OBJECT_HANDLE {
     key
 }
 
-/// FIX-1 real-backend proof: kryoptic answers `CKR_ARGUMENTS_BAD` for a
-/// caller-NULL template with zero count, and the proxy must reproduce that
-/// exact RV (pre-fix the proxy flattened NULL to an empty template and the
-/// backend answered `CKR_OK`).
+/// `C_GetAttributeValue(NULL, 0)` called on the module itself, not through
+/// any proxy code.
+fn native_gav_null_zero(session: CK_SESSION_HANDLE, key: CK_OBJECT_HANDLE) -> CK_RV {
+    type GetFunctionList = unsafe extern "C" fn(*mut CK_FUNCTION_LIST_PTR) -> CK_RV;
+    // SAFETY: the daemon keeps this module loaded and initialized, so this is
+    // a second reference to it, and the served table outlives the call.
+    unsafe {
+        let library = libloading::Library::new(kryoptic_module_path()).expect("reopen module");
+        let get_function_list =
+            library.get::<GetFunctionList>(b"C_GetFunctionList\0").expect("C_GetFunctionList");
+        let mut list = std::ptr::null_mut();
+        assert_eq!(get_function_list(&mut list), CKR_OK as CK_RV, "C_GetFunctionList");
+        let get = (*list).C_GetAttributeValue.expect("C_GetAttributeValue");
+        get(session, key, std::ptr::null_mut(), 0)
+    }
+}
+
+/// FIX-1 real-backend proof: a caller-NULL template with zero count gets the
+/// module's own answer. That answer is not fixed: an earlier module gave
+/// `CKR_ARGUMENTS_BAD`, 1.5.0 gives `CKR_OK`. So the module itself is asked.
 #[ignore] // requires real kryoptic (PKCS11_PROXY_KRYOPTIC_MODULE)
 #[test]
-fn kryoptic_gav_null_zero_returns_arguments_bad() {
+fn kryoptic_gav_null_zero_matches_native() {
     let _guard = shim_state_test_guard();
-    kryoptic_daemon();
+    let daemon = kryoptic_daemon();
     let shim = KryopticSession::open();
     let key = create_generic_secret(shim.session);
-
-    let rv = unsafe {
+    let proxied = unsafe {
         dispatch::general::c_get_attribute_value(shim.session, key, std::ptr::null_mut(), 0)
     };
-    assert_eq!(rv, CKR_ARGUMENTS_BAD as CK_RV, "proxied kryoptic GAV(NULL, 0)");
+
+    // The proxy hides native handles, so the module gets its own objects. The
+    // user login above applies to all sessions of the application.
+    let backend = &daemon._backend;
+    let slot = *backend.get_slot_list(false).expect("slots").first().expect("one slot");
+    let flags = CkSessionFlags(CkSessionFlags::SERIAL_SESSION.0 | CkSessionFlags::RW_SESSION.0);
+    let session = backend.open_session(slot, flags).expect("native session");
+    let template = [
+        (CkAttributeType::CLASS, CkAttributeValue::Ulong(CKO_SECRET_KEY as u64)),
+        (CkAttributeType::KEY_TYPE, CkAttributeValue::Ulong(CKK_GENERIC_SECRET as u64)),
+        (CkAttributeType::VALUE, CkAttributeValue::Bytes(b"0123456789abcdef".to_vec().into())),
+    ]
+    .map(|(attr_type, value)| CkAttribute { attr_type, value: Some(value) });
+    let native_key = backend.create_object(session, Some(&template)).expect("native key");
+    let native = native_gav_null_zero(session.0 as CK_SESSION_HANDLE, native_key.0 as CK_ULONG);
+    backend.close_session(session).expect("close native session");
+
+    assert_eq!(proxied, native, "proxied kryoptic GAV(NULL, 0)");
 }
 
 /// FIX-1 real-backend proof (companion): an explicit empty template —

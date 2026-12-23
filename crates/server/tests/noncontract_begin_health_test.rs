@@ -2,7 +2,8 @@
 //!
 //! Build the exact-output oracle normally and with `missing-message-begin` in
 //! separate target directories. Set PKCS11_PROXY_EXACT_ORACLE_LIB and
-//! PKCS11_PROXY_MISSING_BEGIN_ORACLE_LIB, then run this ignored integration gate.
+//! PKCS11_PROXY_MISSING_BEGIN_ORACLE_LIB, then run each ignored test by name: a
+//! process may load only one provider, so the two cannot share a test process.
 #![cfg(unix)]
 #![allow(clippy::unnecessary_cast)]
 // W1-L12-03: test report lines go to stdout by design; the workspace
@@ -29,6 +30,7 @@ use oracle_types::{ExactOracleObservation, ExactOracleScenario};
 
 struct Harness {
     oracle: Library,
+    backend: Arc<dyn Pkcs11Backend>,
     rpc: wire::Pkcs11ProxyClient<tonic::transport::Channel>,
     context: String,
     session: u64,
@@ -46,11 +48,12 @@ impl Harness {
         contexts.populate_slots(&backend).await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let served = backend.clone();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             tonic::transport::Server::builder()
                 .add_service(wire::Pkcs11ProxyServer::new(Pkcs11ProxyService::insecure_for_tests(
-                    contexts, backend,
+                    contexts, served,
                 )))
                 .serve_with_incoming_shutdown(
                     tokio_stream::wrappers::TcpListenerStream::new(listener),
@@ -95,7 +98,13 @@ impl Harness {
             .unwrap()
             .into_inner();
         assert_eq!(key.ck_rv, CKR_OK as u64);
-        Self { oracle, rpc, context, session, key: key.object_handle, stop }
+        Self { oracle, backend, rpc, context, session, key: key.object_handle, stop }
+    }
+
+    /// Dropping an initialized provider stops the whole process (status 70).
+    fn finish(self) {
+        let _ = self.stop.send(());
+        self.backend.finalize().unwrap();
     }
 
     fn scenario(&self, rv: CK_RV) {
@@ -273,6 +282,10 @@ impl Harness {
     }
 }
 
+fn assert_no_failures(failures: &[String]) {
+    assert!(failures.is_empty(), "legacy Begin completion classification defects: {failures:#?}");
+}
+
 fn expect_health(
     health: &mut tokio::sync::mpsc::Receiver<BackendHealthEvent>,
     expected: Option<bool>,
@@ -294,9 +307,9 @@ fn expect_health(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires both explicitly built native oracle variants"]
+#[ignore = "requires the explicitly built native oracle; run alone, by name"]
 async fn noncontract_begin_native_health_and_legacy_compatibility() {
-    // One test owns the process-global health channel and both native fixtures.
+    // The test owns the process-global health channel and native fixture.
     let (tx, mut health) = tokio::sync::mpsc::channel(64);
     configure_backend_health_events(tx);
     let mut harness = Harness::start("PKCS11_PROXY_EXACT_ORACLE_LIB").await;
@@ -386,8 +399,17 @@ async fn noncontract_begin_native_health_and_legacy_compatibility() {
         assert_eq!(harness.observe().calls, 0);
         expect_health(&mut health, None, "foreign session denied", &mut failures);
     }
-    let _ = harness.stop.send(());
+    harness.finish();
+    assert_no_failures(&failures);
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the native oracle built without message Begin; run alone, by name"]
+async fn missing_begin_reports_no_native_health() {
+    // The test owns the process-global health channel and native fixture.
+    let (tx, mut health) = tokio::sync::mpsc::channel(64);
+    configure_backend_health_events(tx);
+    let mut failures = Vec::new();
     let mut missing = Harness::start("PKCS11_PROXY_MISSING_BEGIN_ORACLE_LIB").await;
     for decrypt in [false, true] {
         missing.init(decrypt).await;
@@ -404,6 +426,6 @@ async fn noncontract_begin_native_health_and_legacy_compatibility() {
             expect_health(&mut health, None, "missing native Begin function", &mut failures);
         }
     }
-    let _ = missing.stop.send(());
-    assert!(failures.is_empty(), "legacy Begin completion classification defects: {failures:#?}");
+    missing.finish();
+    assert_no_failures(&failures);
 }
