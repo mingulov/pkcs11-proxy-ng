@@ -42,10 +42,33 @@ pub struct MtlsClientCredentials {
     pub rogue: ClientTlsFiles,
 }
 
+/// Owns the native backend for a harness.
+///
+/// A test that fails before `shutdown` drops it without `C_Finalize`. If that
+/// were the last owner, the backend would end the process with status 70 and
+/// hide the failure, so an unfinished backend is leaked instead.
+struct BackendOwner(Option<Arc<FfiBackend>>);
+
+impl BackendOwner {
+    fn finalize(&mut self) -> Result<(), String> {
+        if let Some(backend) = &self.0 {
+            backend.finalize().map_err(|rv| format!("C_Finalize failed: {rv}"))?;
+        }
+        self.0 = None;
+        Ok(())
+    }
+}
+
+impl Drop for BackendOwner {
+    fn drop(&mut self) {
+        std::mem::forget(self.0.take());
+    }
+}
+
 pub struct DaemonHarness {
     endpoint: String,
     addr: SocketAddr,
-    backend: Arc<FfiBackend>,
+    backend: BackendOwner,
     mtls_credentials: Option<MtlsClientCredentials>,
     shutdown: watch::Sender<bool>,
     server_task: Option<JoinHandle<()>>,
@@ -59,7 +82,7 @@ pub struct DaemonHarness {
 #[cfg(unix)]
 pub struct UdsDaemonHarness {
     endpoint: String,
-    backend: Arc<FfiBackend>,
+    backend: BackendOwner,
     shutdown: watch::Sender<bool>,
     server_task: Option<JoinHandle<()>>,
     eviction_task: Option<JoinHandle<()>>,
@@ -179,7 +202,7 @@ impl DaemonHarness {
         Ok(Self {
             endpoint,
             addr,
-            backend,
+            backend: BackendOwner(Some(backend)),
             mtls_credentials: None,
             shutdown: shutdown_tx,
             server_task: Some(server_task),
@@ -306,7 +329,7 @@ impl DaemonHarness {
         Ok(Self {
             endpoint: format!("https://127.0.0.1:{}", addr.port()),
             addr,
-            backend,
+            backend: BackendOwner(Some(backend)),
             mtls_credentials: Some(MtlsClientCredentials {
                 authorized: ClientTlsFiles {
                     ca_cert: ca_path.clone(),
@@ -391,7 +414,7 @@ impl DaemonHarness {
 
         Ok(UdsDaemonHarness {
             endpoint,
-            backend,
+            backend: BackendOwner(Some(backend)),
             shutdown: shutdown_tx,
             server_task: Some(server_task),
             eviction_task: Some(eviction_task),
@@ -420,8 +443,7 @@ impl DaemonHarness {
         if let Some(task) = self.eviction_task.take() {
             let _ = task.await;
         }
-        self.backend.finalize().map_err(|rv| format!("C_Finalize failed: {rv}"))?;
-        Ok(())
+        self.backend.finalize()
     }
 }
 
@@ -439,7 +461,6 @@ impl UdsDaemonHarness {
         if let Some(task) = self.eviction_task.take() {
             let _ = task.await;
         }
-        self.backend.finalize().map_err(|rv| format!("C_Finalize failed: {rv}"))?;
-        Ok(())
+        self.backend.finalize()
     }
 }

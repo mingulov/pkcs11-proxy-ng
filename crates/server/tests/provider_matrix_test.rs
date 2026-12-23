@@ -9,7 +9,8 @@
 
 mod support;
 
-use pkcs11_proxy_ng_types::{CkMechanism, CkMechanismType, CkRv};
+use pkcs11_proxy_ng_client::Pkcs11Client;
+use pkcs11_proxy_ng_types::{CkMechanism, CkMechanismType, CkRv, CkSessionHandle};
 use support::{
     DaemonHarness, ProviderFixture, SkipReason, ensure_user_token, find_objects_by_id,
     find_objects_by_label, generate_named_rsa_key_pair, initialized_client, open_public_session,
@@ -96,6 +97,19 @@ fn expect_mechanism_invalid<T>(
     }
 }
 
+/// With an empty user PIN, NSS needs no login: `C_Login` succeeds but the
+/// session stays public, and `C_Logout` says so.
+async fn logout_user(
+    client: &mut Pkcs11Client,
+    session: CkSessionHandle,
+    fixture: &ProviderFixture,
+) -> Result<(), String> {
+    match client.logout(session).await {
+        Err(CkRv::USER_NOT_LOGGED_IN) if fixture.user_pin.is_empty() => Ok(()),
+        result => result.map_err(|rv| format!("C_Logout failed: {rv}")),
+    }
+}
+
 async fn run_optional_backend_smoke(fixture: ProviderFixture) -> Result<(), String> {
     let daemon = DaemonHarness::start(&fixture).await?;
     let mut client = initialized_client(daemon.endpoint()).await?;
@@ -150,34 +164,41 @@ async fn run_optional_backend_smoke(fixture: ProviderFixture) -> Result<(), Stri
         client.close_session(session).await.map_err(|rv| rv.to_string())?;
 
         let session = open_user_session(&mut client, slot, &fixture.user_pin, true).await?;
-        let found_public = find_objects_by_label(&mut client, session, &pair.public_label).await?;
-        let found_private =
-            find_objects_by_label(&mut client, session, &pair.private_label).await?;
-        let found_by_id = find_objects_by_id(&mut client, session, &pair.key_id).await?;
-        assert_eq!(found_public.len(), 1);
-        assert_eq!(found_private.len(), 1);
-        assert_eq!(found_by_id.len(), 2);
+        // NSS's legacy DBM format keeps one label per key pair and no CKA_ID,
+        // so these lookups cannot work there, with or without the proxy.
+        let legacy_dbm =
+            fixture.initialize_args.as_deref().is_some_and(|args| args.contains("'dbm:"));
+        if !legacy_dbm {
+            let found_public =
+                find_objects_by_label(&mut client, session, &pair.public_label).await?;
+            let found_private =
+                find_objects_by_label(&mut client, session, &pair.private_label).await?;
+            let found_by_id = find_objects_by_id(&mut client, session, &pair.key_id).await?;
+            assert_eq!(found_public.len(), 1);
+            assert_eq!(found_private.len(), 1);
+            assert_eq!(found_by_id.len(), 2);
 
-        let reopened_decrypted = rsa_encrypt_and_decrypt(
-            &mut client,
-            session,
-            found_public[0],
-            found_private[0],
-            payload.as_bytes(),
-        )
-        .await?;
-        reopened_decrypted.expose(|bytes| assert_eq!(bytes, payload.as_bytes()));
+            let reopened_decrypted = rsa_encrypt_and_decrypt(
+                &mut client,
+                session,
+                found_public[0],
+                found_private[0],
+                payload.as_bytes(),
+            )
+            .await?;
+            reopened_decrypted.expose(|bytes| assert_eq!(bytes, payload.as_bytes()));
 
-        client.destroy_object(session, found_public[0]).await.map_err(|rv| rv.to_string())?;
-        client.destroy_object(session, found_private[0]).await.map_err(|rv| rv.to_string())?;
-        client.logout(session).await.map_err(|rv| rv.to_string())?;
+            client.destroy_object(session, found_public[0]).await.map_err(|rv| rv.to_string())?;
+            client.destroy_object(session, found_private[0]).await.map_err(|rv| rv.to_string())?;
+        }
+        logout_user(&mut client, session, &fixture).await?;
         client.close_session(session).await.map_err(|rv| rv.to_string())?;
         client.finalize().await.map_err(|rv| rv.to_string())?;
         daemon.shutdown().await?;
         return Ok(());
     }
 
-    client.logout(session).await.map_err(|rv| rv.to_string())?;
+    logout_user(&mut client, session, &fixture).await?;
     client.close_session(session).await.map_err(|rv| rv.to_string())?;
     client.finalize().await.map_err(|rv| rv.to_string())?;
     daemon.shutdown().await?;
