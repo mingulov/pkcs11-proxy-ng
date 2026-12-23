@@ -2197,9 +2197,15 @@ async fn destroyed_objects_leave_bounded_bookkeeping() {
     .unwrap();
 }
 
-/// End every lease now, without waiting for one.
+/// End every lease now, without waiting for one. A context must have been idle
+/// for longer than its lease, so wait for the clock to move: on some machines
+/// two reads in a row return the same time.
 fn expire_leases(mgr: &mut ContextManager) {
     mgr.lease_duration = std::time::Duration::ZERO;
+    let start = std::time::Instant::now();
+    while std::time::Instant::now() == start {
+        std::thread::yield_now();
+    }
 }
 
 /// A crashed client must not lock everyone else out for a whole lease: at
