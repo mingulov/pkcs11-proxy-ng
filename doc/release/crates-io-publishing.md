@@ -5,9 +5,10 @@ validates the path first, and how registry-source GitHub binaries follow.
 This guide describes the checked-in workflows (`.github/workflows/`) and
 the maintainer steps around them.
 
-Status: `0.2.2` published 2026-10-06 (all eight crates, not yanked);
-the current checkout is unreleased work past that tag and is **not
-release-qualified**. Package checks, smokes, and dry-runs are
+Published versions are listed on
+[crates.io](https://crates.io/crates/pkcs11-proxy-ng/versions) and
+[GitHub Releases](https://github.com/mingulov/pkcs11-proxy-ng/releases);
+`0.3.0` is a tag only and was never uploaded. Package checks, smokes, and dry-runs are
 pre-publication gates, not qualification or provider acceptance.
 
 ## The eight crates and four entry points

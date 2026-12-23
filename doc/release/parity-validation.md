@@ -37,8 +37,10 @@ backend `CK_RV` values and exact output behavior; valid providers may choose
 different error precedence. See the [contributor rules](../../AGENTS.md) for
 the raw-output contract.
 
-For the current candidate, the release gate also requires an explicit 30-provider non-mock
-comparison matrix. Every provider must have a completed result and a recorded
+The explicit 30-provider non-mock comparison matrix is required before a release
+may **widen** its parity or support claims. Since v0.3.1 it is not a publication
+gate: a release without it must say so in its notes and keep its support claims
+unchanged. Every provider must have a completed result and a recorded
 disposition; incomplete runs do not count as parity evidence.
 
 ## Machine-readable evidence export

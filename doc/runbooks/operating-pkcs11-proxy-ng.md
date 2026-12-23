@@ -234,8 +234,9 @@ replica that created it** (sessions live in that replica's backend process). So:
 **Consumers must reconnect after a replica restart.** A restart re-initialises the
 backend fresh, so the consumer's sessions/login/in-progress operations are gone. The
 shim auto-reconnects the gRPC channel with bounded backoff, but the **application** must
-re-open its session, re-`C_Login`, and retry — see §6 `CKR_DEVICE_ERROR`. A consumer
-that keeps using its pre-crash handles keeps failing.
+call `C_Finalize` and `C_Initialize`, reopen its sessions, and log in again — see §6
+`CKR_CRYPTOKI_NOT_INITIALIZED`. A consumer that keeps using its pre-crash handles keeps
+failing.
 
 **For stronger containment,** partition more finely: a dedicated instance per token /
 trust-domain, or per high-value consumer, so one consumer's crash-inducing input cannot
@@ -386,6 +387,23 @@ loaded once at startup and is NOT reloaded on SIGHUP. Editing the policy
 therefore requires a daemon restart (`kubectl rollout restart`), and
 contexts already open keep the grants captured at their `C_Initialize`.
 
+### Certificate renewal
+
+The daemon reads its TLS certificate, key, and client CA once, at startup.
+SIGHUP does not reload them. To renew:
+
+1. Install the new files, keeping the private key at mode `0600`. When the CA
+   changes, first deploy a bundle containing both the old and new CA to the
+   daemon and to every client.
+2. Restart the daemon before the old certificate expires. All contexts,
+   sessions, and logins are lost, so schedule this like any other restart.
+3. Have each consumer call `C_Finalize` and `C_Initialize`, or restart it.
+
+Mapped client identities can change with a new client certificate; check the
+`[auth.policy]` keys before rolling one out. The daemon does not check CRLs or
+OCSP. To revoke a client, remove its policy entry or rotate the client CA, then
+restart the daemon.
+
 ## 6. Troubleshooting common CK_RV codes
 
 ### CKR_DEVICE_ERROR (0x30)
@@ -425,9 +443,13 @@ non-idempotent call.
 
 ### CKR_CRYPTOKI_NOT_INITIALIZED (0x190)
 
-**Most likely cause.** Daemon restart beyond `lease_seconds`
-(default 3600) — the previous `client_context_id` is gone, the shim
-detected it, and is asking the app to re-init.
+**Most likely cause.** The daemon restarted, or the context lease
+(`proxy.lease_seconds`, default 3600) expired. Contexts are held only in
+daemon memory, so any restart drops them, however short.
+
+The lease runs from the application's last call. While the application stays
+connected, open sessions keep its context alive past the lease, until it has
+made no call for 24 hours. Once the connection is lost, they no longer do.
 
 **Triage.**
 
@@ -461,7 +483,8 @@ instead of reporting a verdict.
 
 **Triage.**
 
-1. Recent restart? Normal during drain. `kubectl logs ... | jq -c 'select(.fields.message | contains("SIGTERM"))'`.
+1. Is the daemon draining? Then probes fail to connect; they do not report
+   `NOT_SERVING`. `kubectl logs ... | jq -c 'select(.fields.message | contains("SIGTERM"))'`.
 2. Backend hang? `kubectl logs ... | jq -c 'select(.fields.message | contains("Backend call timed out"))'`.
 3. Persistent NOT_SERVING + healthy daemon = wedged backend; restart
    the daemon to force `populate_slots` to re-discover.
@@ -559,7 +582,6 @@ controls which proxy the shim connects to and how.
 
 | Variable | Purpose | Notes |
 | --- | --- | --- |
-| `PKCS11_PROXY_ENDPOINT` | gRPC endpoint URL, e.g. `http://daemon:7512` or `https://daemon:7512` | Canonical. Wins over `PKCS11_PROXY_SOCKET` if both are set. |
 | `PKCS11_PROXY_ENDPOINT` | gRPC endpoint URL, e.g. `http://daemon:7512`, `https://daemon:7512`, or `unix:/run/proxy.sock` | Canonical. Wins over `PKCS11_PROXY_SOCKET` if both are set. |
 | `PKCS11_PROXY_SOCKET` | Back-compat with the original C `pkcs11-proxy`. Accepts only `tcp://host:port`; `tls://` is **not** supported (use mTLS via `PKCS11_PROXY_ENDPOINT=https://…` + `PKCS11_PROXY_TLS_*`). | `tls://` is a loud error that fails the connection (never falls back to the default endpoint); other non-`tcp://` values log a warning and use the default. |
 | `PKCS11_PROXY_CONNECT_TIMEOUT` | Connect timeout, seconds. Default `5`. | Plain integer. |
@@ -631,16 +653,16 @@ adding a config field without a row here fails CI.
 
 | Knob | Default | Notes |
 | --- | --- | --- |
-| `proxy.mechanism_discovery` | `transparent` | `transparent` (server is a pure discovery proxy) or `filtered`. |
-| `proxy.lease_seconds` | `3600` | Context lease, seconds. Must be > 0. |
+| `proxy.mechanism_discovery` | `transparent` | Deprecated and ignored; any other value only logs a warning. To filter discovery, set `discovery_mode = "filtered"` in the mechanism registry file (`mechanisms.config_path`). |
+| `proxy.lease_seconds` | `3600` | Context lease, seconds since the client's last call. Must be > 0. A connected client with open sessions is exempt until it has been idle for 24 h. For a client that crashed, this is how long its sessions and login stay open on the token, unless a new client needs the slot first (`proxy.max_contexts`). |
 | `proxy.max_message_bytes` | `67108864` (64 MiB) | gRPC per-message ceiling, both directions. Must be 1..=64 MiB; matches the client cap so no leg truncates below another. |
-| `proxy.request_timeout_secs` | `60` | Deadline pair (daemon half): backend-call and gRPC request timeout, seconds. Past it the call is abandoned and `CKR_DEVICE_ERROR` is returned. Must be > 0. Raise together with the shim's `PKCS11_PROXY_RPC_TIMEOUT_SECS` (§8b) — raising the client deadline alone does not extend the daemon's abandonment. |
+| `proxy.request_timeout_secs` | `60` | Deadline pair (daemon half): backend-call and gRPC request timeout, seconds. Past it the daemon stops waiting and returns `CKR_FUNCTION_FAILED`; the backend call may still complete. Must be > 0. Raise together with the shim's `PKCS11_PROXY_RPC_TIMEOUT_SECS` (§8b) — raising the client deadline alone does not extend the daemon's abandonment. |
 | `proxy.max_concurrent_backend_calls` | `200` | Breaker cap on concurrent backend calls. Must be > 0 and ≤ `max_blocking_threads`. |
 | `proxy.max_blocking_threads` | `512` | Tokio blocking pool for backend FFI calls. Must be > 0. |
 | `proxy.eviction_interval_secs` | `5` | Eviction-task sweep period, seconds. Must be > 0. |
 | `proxy.max_contexts` | `1` | Max active contexts; `0` = unlimited. The default `1` is the single-logical-client admission guardrail. |
-| `proxy.http2_keepalive_interval_secs` | `15` | HTTP/2 keepalive ping interval, seconds. `0` = disabled. |
-| `proxy.http2_keepalive_timeout_secs` | `5` | HTTP/2 keepalive ping timeout, seconds. |
+| `proxy.http2_keepalive_interval_secs` | `15` | Idle seconds before the daemon probes a TCP client with TCP keepalive. `0` = disabled. (The name is historical.) |
+| `proxy.http2_keepalive_timeout_secs` | `5` | Seconds between unanswered probes; the third one ends the connection. |
 | `proxy.startup_timeout_secs` | `30` | `populate_slots` deadline at startup; the daemon exits 1 past it. Raise for slow hardware HSMs. Must be > 0. |
 | `proxy.shutdown_grace_secs` | `30` | Single overall shutdown deadline (listener drain, eviction stop, audit completion, native retirement share it). k8s `terminationGracePeriodSeconds` must exceed this plus the 10 s runtime-teardown tail. Must be > 0. |
 | `proxy.backend_health_consecutive_failures` | `3` | Consecutive backend-call failures before tonic-health flips to `NOT_SERVING` (drives k8s readiness); the next success flips it back. Must be > 0. |

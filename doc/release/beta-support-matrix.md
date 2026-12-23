@@ -1,15 +1,16 @@
-# Beta Support Matrix (`v0.1.0` public release)
+# Beta Support Matrix
 
-This is the authoritative statement of what public `v0.1.0` supports. It
+This is the authoritative statement of what the public releases support. The
+parity claim was established for `v0.1.0`; later releases carry it forward
+without a new provider-matrix qualification and do not widen it. It
 is intentionally narrow and evidence-backed: claims here are tied to repeatable
 direct-vs-proxied validation, not to aspiration. Anything not listed as
 **Supported** is out of scope for the beta support claim, even if it happens to
 work.
 
-The local target is unreleased. Its gateway, authorization, resilience,
-and audit work is implemented locally and partially covered, but local unit and
-integration coverage is not a provenance-complete transparency matrix. Therefore
-this document makes no parity or public support claim for the local target.
+The gateway authorization, resilience, and audit features shipped in `v0.2.0`
+and later. They have unit and integration coverage, but no provenance-complete
+transparency matrix, so this document makes no parity claim for them.
 
 ## Selected v0.2 boundary (implemented; candidate qualification separate)
 
@@ -26,8 +27,7 @@ width combinations run as loaded-shim legs in
 32/32); nightly runs both via `scripts/run-test-tiers.sh live`, extracting
 the i386 SoftHSM2 and NSS/NSPR/SQLite closures. The Windows x64 daemon plus
 the Windows x64 client shim, in both interoperation directions, passed on
-real Windows Server 2022: workspace-root
-`artifacts/v020-tail-windows-2026-09-16/` leg A (Windows daemon +
+real Windows Server 2022 on 2026-09-16 (maintainer-retained evidence): leg A (Windows daemon +
 SoftHSM2-win DLL over mTLS, driven by a Linux client), leg B (Windows shim
 DLL + smoke client vs a Linux daemon, plus the `[listener.local]` rejection
 negative), and leg C (BouncyHsm-win second provider, full set green).

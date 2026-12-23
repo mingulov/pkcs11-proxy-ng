@@ -34,6 +34,7 @@ request_timeout_secs = 60
 startup_timeout_secs = 60
 shutdown_grace_secs = 30
 backend_health_consecutive_failures = 3
+# TCP keepalive for client connections (the names are historical).
 http2_keepalive_interval_secs = 15
 http2_keepalive_timeout_secs = 5
 rate_limit_get_backend_interfaces = 0

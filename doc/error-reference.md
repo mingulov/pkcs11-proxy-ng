@@ -146,65 +146,23 @@ client is guessing PINs. Check audit logs for the failing identity.
 **Application action.** Do not retry the PIN until the cooldown
 expires; tell the user the PIN is temporarily refused.
 
-### `CKR_FUNCTION_FAILED` (0x06)
-
-**Cause.** The daemon's `spawn_backend` call exceeded
-`proxy.request_timeout_secs` (W1-L3-01; formerly `CKR_DEVICE_ERROR`).
-Outcome-ambiguous: the backend call keeps running and may still
-complete — the same meaning as the **client-side** gRPC request
-timeout (`DeadlineExceeded`), which already mapped to this code.
-
-**Operator action.** Check whether the backend (HSM) is slow or
-wedged: look for `Backend call timed out` lines and a rising
-`stuck_calls` count. Consider raising
-`proxy.request_timeout_secs` or investigating HSM responsiveness.
-
-**Application action.** Treat as transient and retriable, but the
-operation may already have executed — use an idempotent retry or
-reconcile state first where the PKCS#11 call is not idempotent.
-
-### `CKR_HOST_MEMORY` (0x02)
-
-**Cause.** The daemon's circuit breaker tripped (W1-L3-01; formerly
-`CKR_DEVICE_ERROR`): global in-flight budget exhausted, or the
-per-connection budget exhausted. The backend was untouched — the
-daemon shed load. Same "cannot accept more work" meaning as
-ADR-0003's `RESOURCE_EXHAUSTED` row and the context-limit refusal.
-
-**Operator action.** Same triage as the old breaker signal: check
-backend (HSM) capacity vs. `proxy.max_concurrent_backend_calls`,
-look for `Backend circuit breaker tripped` lines, and scale the
-daemon or relieve the noisy tenant.
-
-**Application action.** Back off and retry. If it persists, the
-daemon is saturated — surface as an operator alert.
-
-### `CKR_PIN_LOCKED` (0xA4)
-
-**Cause.** The daemon fast-rejected a `C_Login`/`C_LoginUser` because
-the slot's aggregate failed-login budget tripped and the cooldown
-window is active (W1-L3-01; formerly `CKR_DEVICE_ERROR`). The proxy
-stops feeding the backend's shared PIN-lockout counter. The app must
-stop trying PINs — the same action a backend lockout demands.
-
-**Operator action.** None unless unexpected: repeated trips mean a
-client is guessing PINs. Check audit logs for the failing identity.
-
-**Application action.** Do not retry the PIN until the cooldown
-expires; tell the user the PIN is temporarily refused.
-
 ### `CKR_CRYPTOKI_NOT_INITIALIZED` (0x190)
 
-**Cause.** The application called a session/object/operation
-function without first successfully calling `C_Initialize`, or
-between `C_Finalize` and the next `C_Initialize`.
+**Cause.** Either the daemon no longer knows this client's context, or the
+application called a function before `C_Initialize` or after `C_Finalize`.
+Contexts live only in daemon memory, so **every daemon restart** drops them;
+an expired lease (`proxy.lease_seconds`) does too. An idle application that
+stays connected keeps its sessions past the lease, until it has made no call
+for 24 hours.
 
-**Operator action.** Usually no operator action; this is an
-application-layer bug. If you see it from a previously-working
-application, check whether the shim was reloaded mid-flight (e.g.
-a deployment that swapped the `.so` while the process was running).
+**Operator action.** Check for a daemon restart or an expired lease before
+treating this as an application bug.
 
-**Application action.** Call `C_Initialize` and retry.
+**Application action.** After a lost context, call `C_Finalize`, then
+`C_Initialize`, reopen sessions, and log in again. `C_Initialize` alone
+returns `CKR_CRYPTOKI_ALREADY_INITIALIZED`, because the shim is still
+initialized locally. Reconcile state before repeating a non-idempotent
+operation that was in flight.
 
 ### `CKR_CRYPTOKI_ALREADY_INITIALIZED` (0x191)
 

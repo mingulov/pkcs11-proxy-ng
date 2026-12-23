@@ -13,14 +13,12 @@ Object handles must also belong to the client and pass object policy checks.
 | Key generation and key-pair generation | Handler before provider call | Embedded handles |
 | Derive key | Handler before provider call | Base key and embedded handles, including SP800-108 byte references |
 | Encapsulate and decapsulate key, including exact output | Handler before provider call | Public or private key and embedded handles |
-| Ordinary wrap and unwrap | Handler before provider call | Wrapping or unwrapping key, wrapped key, and embedded handles |
-| Authenticated wrap/unwrap and exact wrap adapters | Partial coverage; see below | Further handle remapping and admission work remains |
+| Wrap: ordinary, authenticated, and both exact-output adapters | Shared preparation step before provider call | Wrapping key, wrapped key, embedded handles, and the extract grant |
+| Unwrap: ordinary and authenticated | Handler before provider call | Unwrapping key and embedded handles |
 
-Authenticated wrapping and unwrapping still need handle remapping and audit
-parity checks. Exact wrapping adapters still need complete mechanism extraction
-and admission checks. Authenticated native parameter-image writeback also
-needs a separate correction. These routes are not release-qualified by the
-admission checks listed above.
+All four wrap routes use one preparation step (`prepare_wrap`), so they apply
+the same order of checks. Wrap and unwrap outcomes are audited as key-management
+events.
 
 Cancellation with a NULL mechanism keeps its existing path. Update, final,
 single-part continuation, and combined operations use an already initialized
@@ -30,5 +28,4 @@ restores opaque provider state and does not infer policy from its bytes.
 The `mechanism_authorization_test` suite checks two mTLS identities with
 opposite grants, virtual-to-backend slot mapping, denial outputs,
 cancellation, and backend errors. Mock checks establish the authorization
-path; they do not prove native provider support or qualify the remaining
-wrap routes.
+path; they do not prove native provider support.

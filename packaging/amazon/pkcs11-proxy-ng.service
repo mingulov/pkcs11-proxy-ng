@@ -8,9 +8,13 @@ Type=simple
 ExecStart=/usr/bin/pkcs11-proxy-ng /etc/pkcs11-proxy-ng/proxy.toml
 Restart=on-failure
 RestartSec=5
-# Match the daemon's proxy.shutdown_grace_secs default. Raise both if
-# your HSM has very long operations (large RSA key gen, etc.).
-TimeoutStopSec=30
+# Reload the mechanism registry. Listeners, policy, and TLS files still
+# need a restart.
+ExecReload=/bin/kill -HUP $MAINPID
+# Must exceed proxy.shutdown_grace_secs (default 30) plus the 10 s
+# runtime-teardown tail, or systemd kills a shutdown that is on schedule.
+# Raise both if your HSM has very long operations (large RSA key gen, etc.).
+TimeoutStopSec=45
 # Drop privileges if possible; operators with HSM hardware that needs
 # root access (e.g. /dev/cardx) should remove this stanza.
 # User=pkcs11-proxy-ng
@@ -24,6 +28,10 @@ LimitMEMLOCK=infinity
 # Hardening — adjust if your backend module needs filesystem write
 # access (most don't).
 ProtectSystem=strict
+# Writable paths under ProtectSystem=strict, matching the socket and audit
+# paths suggested in proxy.toml: /run/pkcs11-proxy-ng, /var/log/pkcs11-proxy-ng.
+RuntimeDirectory=pkcs11-proxy-ng
+LogsDirectory=pkcs11-proxy-ng
 ProtectHome=true
 PrivateTmp=true
 NoNewPrivileges=true

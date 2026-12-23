@@ -31,7 +31,8 @@ module = "/usr/lib/softhsm/libsofthsm2.so"
 mechanism_discovery = "transparent"
 lease_seconds = 300
 max_message_bytes = 67108864     # 64 MiB (default; also the hard cap)
-# Backend call timeout in seconds. Calls exceeding this return CKR_DEVICE_ERROR.
+# Backend call timeout in seconds. Calls exceeding this return
+# CKR_FUNCTION_FAILED; the backend call may still complete.
 request_timeout_secs = 30
 # Maximum concurrent backend HSM calls.
 # Tune based on HSM capacity (e.g., 10 for hardware HSM, 200 for software token).

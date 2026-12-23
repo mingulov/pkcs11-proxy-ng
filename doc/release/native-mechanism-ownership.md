@@ -1,7 +1,7 @@
 # Native Ownership and v0.2 FFI Contract
 
-**Status: implemented in the unreleased v0.2 testing candidate; current-candidate
-qualification incomplete.** The acceptance records below describe historical
+**Status: implemented and shipped since v0.2.0; per-release qualification
+incomplete.** The acceptance records below describe historical
 source revisions and environments. They do not establish provider parity or
 qualify every later revision. Final acceptance requires evidence bound to the
 selected candidate and the claimed target/environment.

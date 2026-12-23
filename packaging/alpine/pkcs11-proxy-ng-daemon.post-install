@@ -14,13 +14,11 @@ NEXT STEPS:
 3. Enable on boot (after you've verified step 2 works):
        rc-update add pkcs11-proxy-ng default
 
-The default config listens on 0.0.0.0:7512 with auth="none". This is
-intended for deployments behind external network protection
-(Kubernetes NetworkPolicy, VPC private subnet, sidecar/mesh policy).
-The daemon emits a loud WARN at startup so the choice is visible in
-operator log scans. Switch to mTLS via the commented template in
-/etc/pkcs11-proxy-ng/proxy.toml if you cannot guarantee the network
-boundary.
+The default config listens on 127.0.0.1:7512 with auth="none": any
+local user can reach the token once a module is configured. Before
+serving other hosts or sharing this machine, switch to mTLS or the
+Unix-socket listener via the commented templates in
+/etc/pkcs11-proxy-ng/proxy.toml.
 EOF
 
 exit 0
