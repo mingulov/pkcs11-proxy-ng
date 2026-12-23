@@ -679,6 +679,40 @@ fn write_checkpoint_line(
     Ok(())
 }
 
+/// Make an existing log end on a line boundary, so that the next record is not
+/// glued to a line that a crash left unfinished. A final record that lacks only
+/// its newline is kept, as [`reconstruct_chain_state`] resumes after it; any
+/// other partial line is removed.
+fn finish_last_line(active_path: &Path, file: &mut std::fs::File) -> io::Result<()> {
+    use std::io::{Read as _, Seek as _};
+    let mut reader = std::fs::File::open(active_path)?;
+    let len = reader.metadata()?.len();
+    if len == 0 {
+        return Ok(());
+    }
+    let mut last = [0u8; 1];
+    reader.seek(io::SeekFrom::Start(len - 1))?;
+    reader.read_exact(&mut last)?;
+    if last == *b"\n" {
+        return Ok(());
+    }
+
+    let mut log = Vec::new();
+    reader.rewind()?;
+    reader.read_to_end(&mut log)?;
+    let line_start = log.iter().rposition(|byte| *byte == b'\n').map_or(0, |newline| newline + 1);
+    let complete =
+        std::str::from_utf8(&log[line_start..]).is_ok_and(|line| from_jsonl(line).is_ok());
+    if complete {
+        return file.write_all(b"\n");
+    }
+    tracing::warn!(
+        bytes = log.len() - line_start,
+        "audit log ends in an unfinished record, probably from a crash; removing it"
+    );
+    file.set_len(line_start as u64)
+}
+
 /// Options for creating an audit file. The files name principals, keys and
 /// operations, so new ones are owner-only whatever the umask; a file that
 /// already exists keeps the mode its operator gave it.
@@ -708,7 +742,10 @@ struct WriterState {
     dir: PathBuf,
     chain: ChainState,
     file: std::fs::File,
+    /// Length of the complete records in `file`.
     file_bytes: u64,
+    /// A failed write may have left part of a line after `file_bytes`.
+    torn_tail: bool,
     signer: Option<Signer>,
     rotate_max_bytes: u64,
     rotate_keep_files: u32,
@@ -740,13 +777,15 @@ impl WriterState {
         // Resume the chain tip from the active-file tail (never the periodic
         // anchor seq) so a crash cannot re-issue sequence numbers (Critical #2).
         let chain = reconstruct_chain_state(&active_path, &dir)?;
-        let file = audit_open_options().append(true).open(&active_path)?;
+        let mut file = audit_open_options().append(true).open(&active_path)?;
+        finish_last_line(&active_path, &mut file)?;
         let file_bytes = file.metadata()?.len();
         Ok(Self {
             dir,
             chain,
             file,
             file_bytes,
+            torn_tail: false,
             signer,
             rotate_max_bytes,
             rotate_keep_files,
@@ -770,7 +809,6 @@ impl WriterState {
             return Ok(());
         }
         let delta = current - self.last_seen_dropped;
-        self.last_seen_dropped = current;
 
         let ts_unix_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -794,13 +832,25 @@ impl WriterState {
             latency_us: 0,
             dropped_count: Some(delta),
         };
-        self.write_record_raw(&mut sentinel)
+        self.append(&mut sentinel)?;
+        self.last_seen_dropped = current;
+        self.checkpoint_if_due()
     }
 
-    /// Write a single `AuditRecord` into the chain without emitting a gap sentinel
-    /// first.  Used internally by both `write_record` and `maybe_write_gap_sentinel`.
-    fn write_record_raw(&mut self, rec: &mut AuditRecord) -> io::Result<()> {
-        self.chain.append(rec);
+    /// Append one record to the log. The chain advances only once the whole
+    /// line is written, so after an error the next record takes its place.
+    fn append(&mut self, rec: &mut AuditRecord) -> io::Result<()> {
+        use std::io::Seek as _;
+        if self.torn_tail {
+            self.file.set_len(self.file_bytes)?;
+            // A rotated log is not opened in append mode.
+            self.file.seek(io::SeekFrom::Start(self.file_bytes))?;
+            self.torn_tail = false;
+        }
+
+        let mut next =
+            ChainState { last_hash: self.chain.last_hash.clone(), last_seq: self.chain.last_seq };
+        next.append(rec);
         let line = to_jsonl(rec);
         let line_bytes = line.len() as u64;
 
@@ -810,21 +860,28 @@ impl WriterState {
             self.rotate()?;
         }
 
-        self.file.write_all(line.as_bytes())?;
+        self.file.write_all(line.as_bytes()).inspect_err(|_| self.torn_tail = true)?;
+        self.chain = next;
         self.file_bytes += line_bytes;
         self.record_count += 1;
         self.records_since_checkpoint += 1;
-
-        if self.records_since_checkpoint >= CHECKPOINT_INTERVAL {
-            self.do_checkpoint()?;
-        }
-
         Ok(())
     }
 
+    fn checkpoint_if_due(&mut self) -> io::Result<()> {
+        if self.records_since_checkpoint >= CHECKPOINT_INTERVAL {
+            self.do_checkpoint()?;
+        }
+        Ok(())
+    }
+
+    /// Write one record, after a sentinel for any gap before it. A record that
+    /// cannot be written counts as dropped, so the next sentinel reports it.
     fn write_record(&mut self, mut rec: AuditRecord) -> io::Result<()> {
-        self.maybe_write_gap_sentinel()?;
-        self.write_record_raw(&mut rec)
+        self.maybe_write_gap_sentinel().and_then(|()| self.append(&mut rec)).inspect_err(|_| {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        })?;
+        self.checkpoint_if_due()
     }
 
     /// Write one queued record and publish whether it worked, so that
@@ -1288,6 +1345,70 @@ mod tests {
         assert_eq!(sink.emit(make_record(EventClass::KeyMgmt)), EmitOutcome::Queued);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A disk that fills up can take part of a line before the write fails.
+    /// Once there is room again the log must verify, and say what it lost.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn log_verifies_after_a_write_that_failed_midway() {
+        let dir = temp_dir("write-midway");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state =
+            WriterState::open(dir.clone(), None, u64::MAX, 1, Arc::new(AtomicU64::new(0))).unwrap();
+        state.record(make_record(EventClass::Auth));
+
+        let mut log = std::mem::replace(
+            &mut state.file,
+            std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap(),
+        );
+        state.record(make_record(EventClass::Auth));
+        assert!(state.write_failed.load(Ordering::Relaxed));
+        log.write_all(b"{\"schema_version\": 1, \"se").unwrap();
+        state.file = log;
+
+        state.record(make_record(EventClass::Auth));
+        assert!(!state.write_failed.load(Ordering::Relaxed));
+        state.flush().unwrap();
+
+        let report = pkcs11_proxy_ng_audit::verify::verify_dir(&dir, None).unwrap();
+        assert!(report.chain_ok, "{report:?}");
+        assert_eq!(report.records, 3, "two records and the gap sentinel");
+        let log = std::fs::read_to_string(dir.join("audit.jsonl")).unwrap();
+        assert!(log.contains("\"dropped_count\":1"), "the lost record is reported: {log}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The same after a crash: the first record of the new process must not be
+    /// glued to the line the old one left unfinished. A line that only lacks
+    /// its newline is a complete record and stays.
+    #[test]
+    fn log_verifies_after_a_crash_midway_through_a_line() {
+        for lost in ["\n", "\"}\n"] {
+            let dir = temp_dir("crash-midway");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let open = || {
+                WriterState::open(dir.clone(), None, u64::MAX, 1, Arc::new(AtomicU64::new(0)))
+                    .unwrap()
+            };
+            let mut state = open();
+            state.write_record(make_record(EventClass::Auth)).unwrap();
+            state.write_record(make_record(EventClass::Auth)).unwrap();
+            drop(state);
+            let path = dir.join("audit.jsonl");
+            let len = std::fs::metadata(&path).unwrap().len() - lost.len() as u64;
+            std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(len).unwrap();
+
+            let mut state = open();
+            state.write_record(make_record(EventClass::Auth)).unwrap();
+            state.flush().unwrap();
+            let report = pkcs11_proxy_ng_audit::verify::verify_dir(&dir, None).unwrap();
+            assert!(report.chain_ok, "lost {lost:?}: {report:?}");
+            assert_eq!(report.records, if lost == "\n" { 3 } else { 2 });
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     /// Audit files name identities and key operations, so they must not be
