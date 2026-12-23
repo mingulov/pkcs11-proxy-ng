@@ -16,9 +16,9 @@ use pkcs11_proxy_ng_proto::convert::authenticated::{
 // `secret_boundary` docs. No plain copy is retained past the enclosing encode.
 use pkcs11_proxy_ng_proto::secret_boundary::secret_to_plain;
 use pkcs11_proxy_ng_types::shape_descriptors::Operation;
-use pkcs11_proxy_ng_types::{CkObjectHandle, CkRv, SecretBytes};
+use pkcs11_proxy_ng_types::{CkObjectClass, CkObjectHandle, CkRv, SecretBytes};
 
-use super::super::authorization::mechanism_permitted;
+use super::super::authorization::{class_mint_permitted, mechanism_permitted};
 use super::super::convert_template_opt;
 use super::super::mechanism_handles::remap_mechanism_handles;
 use super::super::mechanism_input::{
@@ -293,6 +293,25 @@ async fn unwrap_key_authenticated_impl(
         return Ok(Response::new(pkcs11_proxy_ng_proto::UnwrapKeyAuthenticatedResponse {
             authenticated_output: None,
             ck_rv: rv.0,
+            key_handle: 0,
+            mechanism_parameter_out: Vec::new(),
+        }));
+    }
+
+    // W1-L7-05: mint-time class gate, before the backend runs. Providers that
+    // accept a template without CKA_CLASS create a secret key.
+    if !class_mint_permitted(
+        ctx,
+        &ctx_id,
+        req.session_handle,
+        template_view,
+        Some(CkObjectClass::SECRET_KEY),
+    )
+    .await
+    {
+        return Ok(Response::new(pkcs11_proxy_ng_proto::UnwrapKeyAuthenticatedResponse {
+            authenticated_output: None,
+            ck_rv: CkRv::ATTRIBUTE_VALUE_INVALID.0,
             key_handle: 0,
             mechanism_parameter_out: Vec::new(),
         }));

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Object-class grants (`auth.policy.tokens.classes`) now also apply to keys made
+  by unwrap, authenticated unwrap, encapsulate and decapsulate. Before, an
+  identity that was not allowed secret or private keys could still store one on
+  the token this way, although it could not use it afterwards. The call now
+  returns `CKR_ATTRIBUTE_VALUE_INVALID`, as it does for create, copy, generate
+  and derive.
+
 ## [0.3.2] - 2026-12-24
 
 v0.3.2 fixes a regression that has been in the daemon since v0.3.0: an
