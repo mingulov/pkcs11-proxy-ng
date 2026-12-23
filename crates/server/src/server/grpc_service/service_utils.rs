@@ -1716,22 +1716,6 @@ pub(super) async fn resolve_session_and_two_objects(
 /// object, whose handle persists across the application's sessions and must NOT
 /// be evicted on session close. The bool may arrive as a typed `Bool`, a raw
 /// `CK_BBOOL` byte, or a ulong, so all encodings are accepted (B2).
-/// The `CKA_CLASS` declared by `template`, if any (W1-L7-05).
-/// Server-side templates arrive through proto conversion, which decodes
-/// `CKA_CLASS` to `Ulong`; any other encoding is treated as undeclared
-/// (the mint gate falls through to the backend verdict for it).
-pub(super) fn template_declared_class(template: &[CkAttribute]) -> Option<CkObjectClass> {
-    template.iter().find_map(|attr| {
-        if attr.attr_type != CkAttributeType::CLASS {
-            return None;
-        }
-        match &attr.value {
-            Some(CkAttributeValue::Ulong(class)) => Some(CkObjectClass(*class)),
-            _ => None,
-        }
-    })
-}
-
 pub(super) fn template_declares_token_object(template: &[CkAttribute]) -> bool {
     template.iter().any(|attr| {
         attr.attr_type == CkAttributeType::TOKEN

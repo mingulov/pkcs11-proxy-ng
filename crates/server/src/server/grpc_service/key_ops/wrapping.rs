@@ -9,9 +9,9 @@ use tonic::{Request, Response, Status};
 
 use pkcs11_proxy_ng_audit::EventClass;
 use pkcs11_proxy_ng_types::shape_descriptors::Operation;
-use pkcs11_proxy_ng_types::{CkObjectClass, CkObjectHandle, CkRv, SecretBytes};
+use pkcs11_proxy_ng_types::{CkObjectHandle, CkRv, SecretBytes};
 
-use super::super::authorization::{class_mint_permitted, mechanism_permitted};
+use super::super::authorization::{UndeclaredClass, class_mint_permitted, mechanism_permitted};
 use super::super::ck_result_to_rv;
 use super::super::convert_template_opt;
 use super::super::mechanism_handles::remap_mechanism_handles;
@@ -232,14 +232,13 @@ async fn unwrap_key_impl(
         }));
     }
 
-    // W1-L7-05: mint-time class gate, before the backend runs. Providers that
-    // accept a template without CKA_CLASS create a secret key.
+    // W1-L7-05: mint-time class gate, before the backend runs.
     if !class_mint_permitted(
         ctx,
         &ctx_id,
         req.session_handle,
         template_view,
-        Some(CkObjectClass::SECRET_KEY),
+        UndeclaredClass::Unknown,
     )
     .await
     {

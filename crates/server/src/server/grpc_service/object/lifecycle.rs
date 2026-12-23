@@ -66,7 +66,7 @@ pub(super) async fn create_object(
         &ctx_id,
         req.session_handle,
         template_view,
-        None,
+        super::super::authorization::UndeclaredClass::ProviderDecides,
     )
     .await
     {
@@ -216,7 +216,7 @@ pub(super) async fn copy_object(
         &ctx_id,
         req.session_handle,
         template_view,
-        None,
+        super::super::authorization::UndeclaredClass::ProviderDecides,
     )
     .await
     {

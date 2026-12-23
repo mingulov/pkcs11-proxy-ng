@@ -17,7 +17,7 @@ use tonic::{Request, Response, Status};
 use pkcs11_proxy_ng_types::shape_descriptors::Operation;
 use pkcs11_proxy_ng_types::{CkObjectClass, CkObjectHandle, CkOutputBufferSpec, CkRv};
 
-use super::super::authorization::{class_mint_permitted, mechanism_permitted};
+use super::super::authorization::{UndeclaredClass, class_mint_permitted, mechanism_permitted};
 use super::super::convert_template_opt;
 use super::super::mechanism_handles::remap_mechanism_handles;
 use super::super::mechanism_input::{
@@ -167,7 +167,7 @@ pub(crate) async fn encapsulate_key(
         &ctx_id,
         req.session_handle,
         template_view,
-        Some(CkObjectClass::SECRET_KEY),
+        UndeclaredClass::Implied(CkObjectClass::SECRET_KEY),
     )
     .await
     {
@@ -370,7 +370,7 @@ pub(crate) async fn decapsulate_key(
         &ctx_id,
         req.session_handle,
         template_view,
-        Some(CkObjectClass::SECRET_KEY),
+        UndeclaredClass::Implied(CkObjectClass::SECRET_KEY),
     )
     .await
     {
@@ -641,7 +641,7 @@ pub(crate) async fn encapsulate_key_exact(
         &ctx_id,
         req.session_handle,
         template_view,
-        Some(CkObjectClass::SECRET_KEY),
+        UndeclaredClass::Implied(CkObjectClass::SECRET_KEY),
     )
     .await
     {

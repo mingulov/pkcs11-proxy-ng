@@ -10,7 +10,7 @@ use pkcs11_proxy_ng_types::{
     Sp800108DerivedKey, ValidatedMechanismParams,
 };
 
-use super::super::authorization::{class_mint_permitted, mechanism_permitted};
+use super::super::authorization::{UndeclaredClass, class_mint_permitted, mechanism_permitted};
 use super::super::convert_template_opt;
 use super::super::mechanism_handles::remap_mechanism_handles;
 use super::super::mechanism_input::{
@@ -221,7 +221,15 @@ async fn generate_key_pair_impl(
     for (template, default) in
         [(public_view, CkObjectClass::PUBLIC_KEY), (private_view, CkObjectClass::PRIVATE_KEY)]
     {
-        if !class_mint_permitted(ctx, &ctx_id, req.session_handle, template, Some(default)).await {
+        if !class_mint_permitted(
+            ctx,
+            &ctx_id,
+            req.session_handle,
+            template,
+            UndeclaredClass::Implied(default),
+        )
+        .await
+        {
             return Ok(Response::new(pkcs11_proxy_ng_proto::GenerateKeyPairResponse {
                 ck_rv: CkRv::ATTRIBUTE_VALUE_INVALID.0,
                 public_key_handle: 0,
@@ -470,7 +478,7 @@ async fn generate_key_impl(
         &ctx_id,
         req.session_handle,
         template_view,
-        Some(CkObjectClass::SECRET_KEY),
+        UndeclaredClass::Implied(CkObjectClass::SECRET_KEY),
     )
     .await
     {
@@ -767,7 +775,7 @@ async fn derive_key_impl(
         &ctx_id,
         req.session_handle,
         template_view,
-        Some(CkObjectClass::SECRET_KEY),
+        UndeclaredClass::Implied(CkObjectClass::SECRET_KEY),
     )
     .await
     {
