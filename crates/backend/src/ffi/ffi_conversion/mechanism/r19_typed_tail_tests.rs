@@ -3431,3 +3431,19 @@ fn kdf_bridged_legs_echo_client_bytes_exactly() {
         "f5/echo: data params round-trip exactly"
     );
 }
+
+/// Caller-declared sizes are bounded before any allocation. An uncapped
+/// `*pulOutputLen` would be zero-filled page by page, which under Linux
+/// overcommit OOM-kills the daemon instead of failing the one call.
+#[test]
+fn caller_sized_output_legs_are_bounded() {
+    const OVER: u64 = crate::ffi::call_helpers::MAX_OUTPUT_BUFFER_BYTES + 1;
+    assert_eq!(super::prf_output_buffer(OVER, false).err(), Some(CkRv::HOST_MEMORY));
+    assert!(super::prf_output_buffer(OVER, true).is_ok(), "a NULL output leg allocates nothing");
+    for bytes in [Vec::new(), vec![1u8]] {
+        let leg = PointerBytes::present_copy(&bytes);
+        assert_eq!(super::sized_leg(&leg, OVER as usize, false).err(), Some(CkRv::HOST_MEMORY));
+    }
+    let empty = PointerBytes::present_copy(&[]);
+    assert_eq!(super::sized_leg(&empty, OVER as usize, true).err(), Some(CkRv::HOST_MEMORY));
+}

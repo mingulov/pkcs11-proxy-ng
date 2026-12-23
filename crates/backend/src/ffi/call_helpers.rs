@@ -286,12 +286,11 @@ impl FfiBackend {
         F: FnMut(TFunction, *mut cryptoki_sys::CK_OBJECT_HANDLE) -> cryptoki_sys::CK_RV,
     {
         let function = Self::require_fn(function)?;
-        // No visibility gap: the lifetime lock spans the native call
-        // and its record, so the minted object is never provider-
-        // visible while unrecorded (lifetime lock is a leaf here;
-        // admission and fence entry already happened in the caller).
-        let mut lifetimes = self.object_lifetimes.lock_entries();
+        // The gate spans the native call and its record; the table is
+        // locked only to record, so a slow creation stalls nobody else.
+        let _mint = self.object_lifetimes.begin_mint();
         let handle = Self::object_output(|handle| call(function, handle))?;
+        let mut lifetimes = self.object_lifetimes.lock_entries();
         self.record_object_lifetime_fresh_in(&mut lifetimes, session, handle);
         Ok(handle)
     }
@@ -583,9 +582,10 @@ impl FfiBackend {
     {
         let function = Self::require_fn(function)?;
         let mut ffi_mech = mechanism_to_ffi(mechanism)?;
-        let mut lifetimes = self.object_lifetimes.lock_entries();
+        let _mint = self.object_lifetimes.begin_mint();
         let handle =
             Self::object_output(|handle| call(function, ffi_mech.ck_mechanism_mut(), handle))?;
+        let mut lifetimes = self.object_lifetimes.lock_entries();
         self.record_object_lifetime_fresh_in(&mut lifetimes, session, handle);
         Ok(handle)
     }
@@ -724,9 +724,10 @@ impl FfiBackend {
     {
         let function = Self::require_fn(function)?;
         let mut ffi_mech = mechanism_to_ffi(mechanism)?;
-        let mut lifetimes = self.object_lifetimes.lock_entries();
+        let _mint = self.object_lifetimes.begin_mint();
         let handle =
             Self::object_output(|handle| call(function, ffi_mech.ck_mechanism_mut(), handle))?;
+        let mut lifetimes = self.object_lifetimes.lock_entries();
         self.record_object_lifetime_fresh_in(&mut lifetimes, session, handle);
         let output_params = ffi_mech.output_params();
         self.record_mechanism_output_lifetimes_in(&mut lifetimes, session, &output_params);
@@ -759,11 +760,12 @@ impl FfiBackend {
             Ok(ffi_mech) => ffi_mech,
             Err(rv) => return Ok(CkDeriveKeyOutputResult::error(rv, None)),
         };
-        let mut lifetimes = self.object_lifetimes.lock_entries();
+        let _mint = self.object_lifetimes.begin_mint();
         let mut handle: cryptoki_sys::CK_OBJECT_HANDLE = 0;
         let rv = CkRv(call(function, ffi_mech.ck_mechanism_mut(), &mut handle) as u64);
         let mechanism_out = ffi_mech.output_params();
         if rv.is_ok() {
+            let mut lifetimes = self.object_lifetimes.lock_entries();
             self.record_object_lifetime_fresh_in(
                 &mut lifetimes,
                 session,
@@ -914,10 +916,11 @@ impl FfiBackend {
     {
         let function = Self::require_fn(function)?;
         let mut ffi_mech = mechanism_to_ffi(mechanism)?;
-        let mut lifetimes = self.object_lifetimes.lock_entries();
+        let _mint = self.object_lifetimes.begin_mint();
         let pair = Self::object_pair_output(|first, second| {
             call(function, ffi_mech.ck_mechanism_mut(), first, second)
         })?;
+        let mut lifetimes = self.object_lifetimes.lock_entries();
         self.record_object_lifetime_fresh_in(&mut lifetimes, session, pair.0);
         self.record_object_lifetime_fresh_in(&mut lifetimes, session, pair.1);
         Ok(pair)

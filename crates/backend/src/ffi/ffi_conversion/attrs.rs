@@ -331,16 +331,12 @@ pub(in crate::ffi) struct FfiAttributeQueries {
 
 impl FfiAttributeQueries {
     pub(in crate::ffi) fn from_queries(queries: &[CkAttributeQuery]) -> CkResult<Self> {
+        Self::check_total_output_bytes(queries)?;
         let mut attrs = Vec::with_capacity(queries.len());
         let mut buffers = Vec::new();
         let mut nested_backings = Vec::new();
 
         for query in queries {
-            if query.buffer_present
-                && query.buffer_len > super::super::call_helpers::MAX_OUTPUT_BUFFER_BYTES
-            {
-                return Err(CkRv::HOST_MEMORY);
-            }
             if let Some(nested_queries) = &query.nested {
                 if !query.attr_type.is_attribute_template()
                     || nested_queries.iter().any(|sub| sub.nested.is_some())
@@ -373,6 +369,19 @@ impl FfiAttributeQueries {
         let original = attrs.clone();
         let nested_originals = nested_backings.iter().map(|b| b._template.to_vec()).collect();
         Ok(Self { attrs, original, nested_originals, _buffers: buffers, _nested: nested_backings })
+    }
+
+    /// Refuse a request whose output buffers, nested ones included, exceed
+    /// the per-call ceiling in total. Runs before anything is allocated.
+    fn check_total_output_bytes(queries: &[CkAttributeQuery]) -> CkResult<()> {
+        queries
+            .iter()
+            .flat_map(|query| std::iter::once(query).chain(query.nested.iter().flatten()))
+            .filter(|query| query.buffer_present)
+            .try_fold(0u64, |total, query| total.checked_add(query.buffer_len))
+            .filter(|total| *total <= super::super::call_helpers::MAX_OUTPUT_BUFFER_BYTES)
+            .map(|_| ())
+            .ok_or(CkRv::HOST_MEMORY)
     }
 
     /// Read only immutable allocation owners, never provider-replaced pointers.
@@ -509,11 +518,6 @@ impl FfiAttributeQueries {
             Vec::with_capacity(nested_queries.len());
 
         for sub_query in nested_queries {
-            if sub_query.buffer_present
-                && sub_query.buffer_len > super::super::call_helpers::MAX_OUTPUT_BUFFER_BYTES
-            {
-                return Err(CkRv::HOST_MEMORY);
-            }
             let sub_ul_value_len = cryptoki_sys::CK_ULONG::try_from(sub_query.buffer_len)
                 .map_err(|_| CkRv::HOST_MEMORY)?;
 

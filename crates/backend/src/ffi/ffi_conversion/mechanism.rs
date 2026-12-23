@@ -3824,6 +3824,17 @@ fn array_header<T>(presence: &PointerArray<T>) -> CkResult<(bool, cryptoki_sys::
     }
 }
 
+/// Refuse a caller-declared size above the per-call output ceiling before
+/// reserving it. A fallible reservation is not enough on its own: under
+/// Linux overcommit it succeeds for sizes near RAM plus swap, and the
+/// zero-fill that follows gets the daemon OOM-killed.
+fn check_caller_sized_allocation(bytes: usize) -> CkResult<()> {
+    if bytes as u64 > crate::ffi::call_helpers::MAX_OUTPUT_BUFFER_BYTES {
+        return Err(CkRv::HOST_MEMORY);
+    }
+    Ok(())
+}
+
 /// Reconstruct one S2 §6 PRF output leg from its envelope: NULL (no
 /// backing) iff `output_is_null`; otherwise a zeroed `output_len`
 /// buffer. The scalar narrows BEFORE allocating (a 32-bit-truncating
@@ -3839,6 +3850,7 @@ fn prf_output_buffer(
         return Ok((Zeroizing::new(Vec::new()), std::ptr::null_mut()));
     }
     let capacity = narrow_wire_ulong(output_len)? as usize;
+    check_caller_sized_allocation(capacity)?;
     let mut buffer = Vec::new();
     buffer.try_reserve_exact(capacity).map_err(|_| CkRv::HOST_MEMORY)?;
     buffer.resize(capacity, 0);
@@ -3874,6 +3886,9 @@ fn sized_leg(
     match presence {
         PointerBytes::Null { .. } => Ok((Zeroizing::new(Vec::new()), std::ptr::null_mut())),
         PointerBytes::Present(bytes) => bytes.expose(|b| {
+            if b.is_empty() || !out_is_null {
+                check_caller_sized_allocation(size_bytes)?;
+            }
             let mut backing = if b.is_empty() {
                 let mut sized = Vec::new();
                 sized.try_reserve_exact(size_bytes).map_err(|_| CkRv::HOST_MEMORY)?;
