@@ -11,7 +11,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pkcs11_proxy_ng_audit::chain::record_hash;
 use pkcs11_proxy_ng_audit::record::{from_jsonl, to_jsonl};
@@ -40,8 +40,8 @@ pub enum EmitOutcome {
     /// `fail_closed_reserve`, or channel was full).  The drop counter was
     /// incremented.  The calling operation SHOULD proceed normally.
     DroppedFailOpen,
-    /// Record was rejected because the channel is full or the writer has exited
-    /// (fail-closed class).  The calling operation MUST be aborted.
+    /// Record was rejected because the channel is full, the writer has exited,
+    /// or the writer's last write failed (fail-closed class).  The calling operation MUST be aborted.
     RejectedFailClosed,
 }
 
@@ -60,6 +60,9 @@ pub struct AuditSink {
     /// Mirror of `AuditConfig::data_plane`. When `false`, handlers skip
     /// DataPlane emission entirely — zero overhead beyond a single bool check.
     data_plane: bool,
+    /// Set by the writer while records cannot be written; see
+    /// [`WriterState::record`].
+    write_failed: Arc<AtomicBool>,
 }
 
 impl AuditSink {
@@ -100,7 +103,13 @@ impl AuditSink {
             latency_us: 0,
             dropped_count: None,
         })));
-        Self { tx, dropped: Arc::new(AtomicU64::new(0)), fail_closed_reserve: 0, data_plane: true }
+        Self {
+            tx,
+            dropped: Arc::new(AtomicU64::new(0)),
+            fail_closed_reserve: 0,
+            data_plane: true,
+            write_failed: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     /// Emit one audit record to the writer task.
@@ -115,7 +124,8 @@ impl AuditSink {
     ///   `try_send` is attempted; Full or Closed → `DroppedFailOpen`.
     ///
     /// - **Fail-closed** (Auth, KeyMgmt, Admin, System, Deny): `try_send` is
-    ///   attempted directly.  Full or Closed → `RejectedFailClosed`; the
+    ///   attempted directly.  Full, Closed, or a writer whose last write
+    ///   failed (e.g. disk full) → `RejectedFailClosed`; the
     ///   caller MUST abort the operation.  The `dropped` counter is NOT
     ///   incremented here — callers map `RejectedFailClosed` to
     ///   `record_audit_dropped()` themselves so that the resilience metric
@@ -139,9 +149,11 @@ impl AuditSink {
         }
 
         // Fail-closed path: try to send; do not increment `dropped` here.
+        // While writes fail the record is still queued, because writing it
+        // is what detects recovery, but the operation is refused.
         match self.tx.try_send(WriterMsg::Record(Box::new(rec))) {
-            Ok(()) => EmitOutcome::Queued,
-            Err(_) => EmitOutcome::RejectedFailClosed,
+            Ok(()) if !self.write_failed.load(Ordering::Relaxed) => EmitOutcome::Queued,
+            _ => EmitOutcome::RejectedFailClosed,
         }
     }
 
@@ -330,6 +342,7 @@ pub fn spawn_managed_audit_sink(cfg: &AuditConfig) -> io::Result<Option<ManagedA
         cfg.rotate_keep_files,
         Arc::clone(&dropped),
     )?;
+    let write_failed = Arc::clone(&writer.write_failed);
     // The writer does blocking `std::fs` I/O with `sync_all()`; keep it off the
     // async worker threads by running the loop on the blocking pool and draining
     // the tokio mpsc via `blocking_recv()`. The JoinHandle is retained for
@@ -366,6 +379,7 @@ pub fn spawn_managed_audit_sink(cfg: &AuditConfig) -> io::Result<Option<ManagedA
             dropped,
             fail_closed_reserve: cfg.fail_closed_reserve,
             data_plane: cfg.data_plane,
+            write_failed,
         },
         shutdown: AuditShutdown { writer: Some(writer_handle), timer: timer_handle },
     }))
@@ -572,8 +586,7 @@ fn write_anchor(dir: &Path, chain: &ChainState, active_bytes: u64) -> io::Result
     let data = serde_json::to_vec(&anchor).map_err(|e| io::Error::other(e.to_string()))?;
     let tmp_path = dir.join("audit.anchor.json.tmp");
     {
-        let mut f =
-            std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&tmp_path)?;
+        let mut f = audit_open_options().write(true).truncate(true).open(&tmp_path)?;
         f.write_all(&data)?;
         f.sync_all()?;
     }
@@ -661,9 +674,23 @@ fn write_checkpoint_line(
     line_str.push('\n');
 
     let cp_path = dir.join("audit.checkpoints.jsonl");
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&cp_path)?;
+    let mut f = audit_open_options().append(true).open(&cp_path)?;
     f.write_all(line_str.as_bytes())?;
     Ok(())
+}
+
+/// Options for creating an audit file. The files name principals, keys and
+/// operations, so new ones are owner-only whatever the umask; a file that
+/// already exists keeps the mode its operator gave it.
+fn audit_open_options() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
 }
 
 fn now_unix_ms() -> u64 {
@@ -697,6 +724,8 @@ struct WriterState {
     /// The value of `dropped` as of the last gap-sentinel (or zero at start).
     /// Used to compute the delta for each new sentinel.
     last_seen_dropped: u64,
+    /// Shared with every [`AuditSink`] clone.
+    write_failed: Arc<AtomicBool>,
 }
 
 impl WriterState {
@@ -711,7 +740,7 @@ impl WriterState {
         // Resume the chain tip from the active-file tail (never the periodic
         // anchor seq) so a crash cannot re-issue sequence numbers (Critical #2).
         let chain = reconstruct_chain_state(&active_path, &dir)?;
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(&active_path)?;
+        let file = audit_open_options().append(true).open(&active_path)?;
         let file_bytes = file.metadata()?.len();
         Ok(Self {
             dir,
@@ -725,6 +754,7 @@ impl WriterState {
             records_since_checkpoint: 0,
             dropped,
             last_seen_dropped: 0,
+            write_failed: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -797,6 +827,17 @@ impl WriterState {
         self.write_record_raw(&mut rec)
     }
 
+    /// Write one queued record and publish whether it worked, so that
+    /// [`AuditSink::emit`] refuses fail-closed classes while the sink
+    /// cannot record them (ADR-0012). The next successful write reopens it.
+    fn record(&mut self, rec: AuditRecord) {
+        let result = self.write_record(rec);
+        self.write_failed.store(result.is_err(), Ordering::Relaxed);
+        if let Err(e) = result {
+            tracing::error!(error = %e, "audit writer: failed to write record");
+        }
+    }
+
     /// Rotate the active log: fsync + rename audit.jsonl → audit.<N>.jsonl,
     /// open a fresh audit.jsonl, prune old rotated files, update the anchor.
     fn rotate(&mut self) -> io::Result<()> {
@@ -808,11 +849,8 @@ impl WriterState {
         std::fs::rename(self.dir.join("audit.jsonl"), &rotated_path)?;
         // Make the rotation rename durable before continuing (#5).
         fsync_dir(&self.dir)?;
-        self.file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(self.dir.join("audit.jsonl"))?;
+        self.file =
+            audit_open_options().write(true).truncate(true).open(self.dir.join("audit.jsonl"))?;
         self.file_bytes = 0;
         prune_rotated_files(&self.dir, self.rotate_keep_files)?;
         write_anchor(&self.dir, &self.chain, self.file_bytes)?;
@@ -868,9 +906,7 @@ fn writer_task(mut state: WriterState, mut rx: tokio::sync::mpsc::Receiver<Write
     while let Some(msg) = rx.blocking_recv() {
         match msg {
             WriterMsg::Record(rec) => {
-                if let Err(e) = state.write_record(*rec) {
-                    tracing::error!(error = %e, "audit writer: failed to write record");
-                }
+                state.record(*rec);
             }
             #[cfg(feature = "native-owner-test-hooks")]
             WriterMsg::ArmFlushPark => {
@@ -894,12 +930,7 @@ fn writer_task(mut state: WriterState, mut rx: tokio::sync::mpsc::Receiver<Write
                 loop {
                     match rx.try_recv() {
                         Ok(WriterMsg::Record(rec)) => {
-                            if let Err(e) = state.write_record(*rec) {
-                                tracing::error!(
-                                    error = %e,
-                                    "audit writer: failed to write record during flush drain"
-                                );
-                            }
+                            state.record(*rec);
                         }
                         Ok(WriterMsg::Flush(inner_ack)) => {
                             // A concurrent flush; our flush covers it.
@@ -1179,8 +1210,13 @@ mod tests {
 
         // fail_closed_reserve = 0 so we test the try_send-full path rather than
         // the reserve-guard path for DataPlane.
-        let sink =
-            AuditSink { tx, dropped: dropped.clone(), fail_closed_reserve: 0, data_plane: true };
+        let sink = AuditSink {
+            tx,
+            dropped: dropped.clone(),
+            fail_closed_reserve: 0,
+            data_plane: true,
+            write_failed: Arc::default(),
+        };
 
         // Auth is fail-closed → RejectedFailClosed when channel is full.
         assert_eq!(
@@ -1204,6 +1240,83 @@ mod tests {
             1,
             "dropped counter must not increment for fail-closed rejects"
         );
+    }
+
+    /// ADR-0012: a fail-closed class must be refused while the sink cannot
+    /// record it. `/dev/full` fails every write with a real `ENOSPC`. The
+    /// first record is accepted (the failure is not known yet); once the
+    /// writer has hit the error, fail-closed classes are refused until a
+    /// write succeeds again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn fail_closed_classes_are_refused_while_writes_fail() {
+        let dir = temp_dir("write-failure");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut state =
+            WriterState::open(dir.clone(), None, u64::MAX, 1, Arc::clone(&dropped)).unwrap();
+        let healthy_file = std::mem::replace(
+            &mut state.file,
+            std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap(),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<WriterMsg>(8);
+        let sink = AuditSink {
+            tx,
+            dropped,
+            fail_closed_reserve: 0,
+            data_plane: true,
+            write_failed: Arc::clone(&state.write_failed),
+        };
+
+        assert_eq!(sink.emit(make_record(EventClass::Auth)), EmitOutcome::Queued);
+        let WriterMsg::Record(rec) = rx.recv().await.unwrap() else { panic!("expected a record") };
+        state.record(*rec);
+
+        assert_eq!(sink.emit(make_record(EventClass::Auth)), EmitOutcome::RejectedFailClosed);
+        assert_eq!(
+            sink.emit(make_record(EventClass::DataPlane)),
+            EmitOutcome::Queued,
+            "fail-open classes keep their policy"
+        );
+
+        // The refused record is still queued: writing it once space is back
+        // is what proves recovery and reopens the gate.
+        state.file = healthy_file;
+        let WriterMsg::Record(rec) = rx.recv().await.unwrap() else { panic!("expected a record") };
+        state.record(*rec);
+        assert_eq!(sink.emit(make_record(EventClass::KeyMgmt)), EmitOutcome::Queued);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Audit files name identities and key operations, so they must not be
+    /// readable by other local users even if the directory is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn audit_files_are_owner_only_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("file-modes");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let signer = Signer::from_seed_bytes(&[9u8; 32]).unwrap();
+        let mut state =
+            WriterState::open(dir.clone(), Some(signer), 1, 3, Arc::new(AtomicU64::new(0)))
+                .unwrap();
+        // rotate_max_bytes = 1 rotates before the second record.
+        state.write_record(make_record(EventClass::Auth)).unwrap();
+        state.write_record(make_record(EventClass::Auth)).unwrap();
+        state.flush().unwrap();
+
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let mode = entry.metadata().unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{:?} has mode {mode:o}", entry.file_name());
+            seen += 1;
+        }
+        assert!(seen >= 4, "expected active, rotated, checkpoint and anchor files, got {seen}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Test 4: audit disabled (dir = None) → Ok(None), no side effects.
@@ -1469,6 +1582,7 @@ mod tests {
             dropped: dropped.clone(),
             fail_closed_reserve: RESERVE,
             data_plane: true,
+            write_failed: Arc::default(),
         };
 
         // DataPlane is blocked by the reserve — must NOT occupy a slot.
