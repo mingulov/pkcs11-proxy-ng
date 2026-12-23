@@ -10,9 +10,9 @@ use pkcs11_proxy_ng::server::auth::mtls;
 use pkcs11_proxy_ng::server::auth::policy::TokenPolicy;
 use pkcs11_proxy_ng::server::context_manager::ContextManager;
 use pkcs11_proxy_ng::server::grpc_service::Pkcs11ProxyService;
+use pkcs11_proxy_ng::server::tls_listener::{ListenerTls, tls_incoming};
 #[cfg(unix)]
 use pkcs11_proxy_ng::server::transport::bind_unix_listener;
-use pkcs11_proxy_ng::server::transport::server_tls_config;
 use pkcs11_proxy_ng_backend::{FfiBackend, Pkcs11Backend};
 use pkcs11_proxy_ng_client::tls::ClientTlsFiles;
 use pkcs11_proxy_ng_proto::Pkcs11ProxyServer;
@@ -300,16 +300,14 @@ impl DaemonHarness {
             server_key: Some(server_key),
             allow_insecure_tcp: false,
         };
-        let tls_config =
-            server_tls_config(&tcp)?.ok_or_else(|| "mTLS requires a TLS config".to_string())?;
+        let tls =
+            ListenerTls::load(&tcp)?.ok_or_else(|| "mTLS requires a TLS config".to_string())?;
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let server_shutdown = shutdown_rx.clone();
         let server_task = tokio::spawn(async move {
-            let incoming = TcpListenerStream::new(listener);
+            let incoming = tls_incoming(TcpListenerStream::new(listener), tls);
             let _ = Server::builder()
-                .tls_config(tls_config)
-                .unwrap()
                 .add_service(Pkcs11ProxyServer::new(service))
                 .serve_with_incoming_shutdown(incoming, async move {
                     let mut shutdown_rx = server_shutdown;

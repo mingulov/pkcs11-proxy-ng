@@ -7,6 +7,7 @@ use pkcs11_proxy_ng::config;
 use pkcs11_proxy_ng::mechanism_registry_source::MechanismRegistrySource;
 use pkcs11_proxy_ng::server;
 use pkcs11_proxy_ng::server::health;
+use pkcs11_proxy_ng::server::tls_listener::{ListenerTls, tls_incoming};
 
 type Backend = Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend>;
 
@@ -344,7 +345,7 @@ async fn build_service(
     }
 
     // The authorization (token) policy is loaded ONCE at startup and is NOT
-    // reloaded on SIGHUP (unlike the mechanism registry — see
+    // reloaded on SIGHUP (unlike the mechanism registry and TLS files — see
     // spawn_sighup_handler). Changing `[auth.policy]` therefore requires a
     // daemon restart, and contexts already open keep the grants captured at
     // their `C_Initialize`. (Hot policy reload is a deliberate Phase-2 item.)
@@ -490,12 +491,12 @@ fn validate_runtime_listener_support(
     Ok(())
 }
 
-/// On SIGHUP the daemon reloads `mechanisms.config_path` and swaps the
-/// served payload atomically. Reload failures retain the current
-/// registry — the daemon must never crash because the operator pushed
-/// a malformed TOML file mid-rollout.
+/// On SIGHUP the daemon reloads `mechanisms.config_path` and the TLS files of
+/// the TCP listener, and swaps each atomically. A failed reload retains what
+/// is in service — the daemon must never crash because the operator pushed
+/// a malformed file mid-rollout. Neither reload depends on the other.
 ///
-/// NOTE: only the mechanism registry is reloaded. The `[auth.policy]`
+/// NOTE: nothing else is reloaded. The `[auth.policy]`
 /// authorization policy is load-once (see `token_policy` in `main`); changing
 /// it requires a daemon restart.
 ///
@@ -514,8 +515,24 @@ async fn reload_registry_on_blocking_pool(
         .map_err(|e| format!("mechanism registry reload task failed: {e}"))?
 }
 
+/// Reload the TLS files on the blocking pool and log the outcome.
 #[cfg(unix)]
-fn spawn_sighup_handler(registry_source: MechanismRegistrySource) {
+async fn reload_tls(tls: Option<&ListenerTls>) {
+    let Some(tls) = tls.cloned() else { return };
+    let result = tokio::task::spawn_blocking(move || tls.reload())
+        .await
+        .unwrap_or_else(|e| Err(format!("TLS reload task failed: {e}")));
+    match result {
+        Ok(()) => tracing::info!("TLS certificates reloaded; new connections use them"),
+        Err(e) => tracing::error!(
+            error = %e,
+            "TLS certificate reload failed; retaining the previous certificates"
+        ),
+    }
+}
+
+#[cfg(unix)]
+fn spawn_sighup_handler(registry_source: MechanismRegistrySource, tls: Option<ListenerTls>) {
     tokio::spawn(async move {
         let mut sighup = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
         {
@@ -526,20 +543,23 @@ fn spawn_sighup_handler(registry_source: MechanismRegistrySource) {
             }
         };
         while sighup.recv().await.is_some() {
-            match reload_registry_on_blocking_pool(&registry_source).await {
-                Ok(payload) => tracing::info!(
-                    revision = %payload.revision,
-                    discovery_mode = %payload.discovery_mode,
-                    parameterless = payload.parameterless.len(),
-                    param_shapes = payload.params.len(),
-                    "mechanism registry reloaded"
-                ),
-                Err(e) => tracing::error!(
-                    error = %e,
-                    config_path = ?registry_source.config_path(),
-                    "mechanism registry reload failed; retaining previous registry"
-                ),
-            }
+            let reload_registry = async {
+                match reload_registry_on_blocking_pool(&registry_source).await {
+                    Ok(payload) => tracing::info!(
+                        revision = %payload.revision,
+                        discovery_mode = %payload.discovery_mode,
+                        parameterless = payload.parameterless.len(),
+                        param_shapes = payload.params.len(),
+                        "mechanism registry reloaded"
+                    ),
+                    Err(e) => tracing::error!(
+                        error = %e,
+                        config_path = ?registry_source.config_path(),
+                        "mechanism registry reload failed; retaining previous registry"
+                    ),
+                }
+            };
+            tokio::join!(reload_registry, reload_tls(tls.as_ref()));
         }
     });
 }
@@ -759,13 +779,19 @@ async fn async_main(config: config::DaemonConfig) -> Result<(), server::shutdown
         config.proxy.backend_health_consecutive_failures,
     );
 
+    let listener_tls = match config.listener.remote.as_ref() {
+        Some(tcp_cfg) => ListenerTls::load(tcp_cfg).map_err(std::io::Error::other)?,
+        None => None,
+    };
+
     // Install SIGHUP handler so operators can reload the mechanism
-    // registry without restarting the daemon. Reload failure retains
-    // the current registry and logs an error rather than crashing.
+    // registry and the TLS certificates without restarting the daemon.
+    // Reload failure retains what is in service and logs an error rather
+    // than crashing.
     #[cfg(unix)]
-    spawn_sighup_handler(registry_source.clone());
-    // No SIGHUP on non-Unix hosts: the registry stays as loaded at startup;
-    // a registry change requires a daemon restart there.
+    spawn_sighup_handler(registry_source.clone(), listener_tls.clone());
+    // No SIGHUP on non-Unix hosts: the registry and the certificates stay as
+    // loaded at startup; changing them requires a daemon restart there.
     #[cfg(not(unix))]
     let _ = &registry_source;
     // One shutdown reason fans out to every listener via a watch channel
@@ -798,13 +824,7 @@ async fn async_main(config: config::DaemonConfig) -> Result<(), server::shutdown
         let addr: std::net::SocketAddr = tcp_cfg.bind.parse().map_err(startup_err)?;
         let listener = tokio::net::TcpListener::bind(addr).await?;
         let local_addr = listener.local_addr().unwrap_or(addr);
-        let mut builder = server_builder(&config);
-        if let Some(tls_config) =
-            server::transport::server_tls_config(tcp_cfg).map_err(std::io::Error::other)?
-        {
-            builder = builder.tls_config(tls_config).map_err(startup_err)?;
-        }
-        let router = builder
+        let router = server_builder(&config)
             .layer(server::trace_id::TraceIdLayer)
             // ADR-0013 pre-decode validation inside the trace layer so
             // rejections inherit the request_id span. First `.layer()` is
@@ -841,7 +861,12 @@ async fn async_main(config: config::DaemonConfig) -> Result<(), server::shutdown
         };
         let shutdown = server::shutdown::listener_shutdown(shutdown_rx.clone());
         tracing::info!(addr = %local_addr, auth = ?tcp_cfg.auth, "listening on tcp");
-        serve_futures.push(Box::pin(router.serve_with_incoming_shutdown(incoming, shutdown)));
+        serve_futures.push(match listener_tls {
+            Some(tls) => {
+                Box::pin(router.serve_with_incoming_shutdown(tls_incoming(incoming, tls), shutdown))
+            }
+            None => Box::pin(router.serve_with_incoming_shutdown(incoming, shutdown)),
+        });
     }
 
     // Unix-domain-socket listener (peer-cred / none), when [listener.local] is

@@ -190,11 +190,6 @@ fn unicode_cn_handled() {
 }
 
 #[test]
-fn cert_rotation_policy_is_restart() {
-    assert_eq!(super::CERT_ROTATION_POLICY, "restart");
-}
-
-#[test]
 fn validate_cert_file_valid() {
     let now = OffsetDateTime::now_utc();
     let pem = gen_self_signed_pem_with_validity(
