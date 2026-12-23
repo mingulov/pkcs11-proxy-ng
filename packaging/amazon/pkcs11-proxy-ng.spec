@@ -11,7 +11,7 @@
 # tools and the explicitly namespaced Python 3.11 interpreter.
 
 Name:           pkcs11-proxy-ng
-Version:        0.3.1
+Version:        0.3.2
 Release:        1%{?dist}
 Summary:        Rust PKCS#11 remote proxy
 
@@ -179,14 +179,18 @@ NEXT STEPS:
 2. Start the service:    systemctl start pkcs11-proxy-ng
 3. Enable on boot:       systemctl enable pkcs11-proxy-ng
 
-The default config listens on 0.0.0.0:7512 with auth="none". This is
-intended for deployments behind external network protection. Switch
-to mTLS via the commented template in proxy.toml if you cannot
-guarantee the network boundary.
+The default config listens on 127.0.0.1:7512 with auth="none": any
+local user can reach the token once a module is configured. Before
+serving other hosts or sharing this machine, switch to mTLS or the
+Unix-socket listener via the commented templates in proxy.toml.
 EOF
 exit 0
 
 %changelog
+* Thu Dec 24 2026 Denis Mingulov <denis@mingulov.com> - 0.3.2-1
+- Fixes from a full audit: idle clients keep their sessions and login,
+  a slow key generation no longer blocks other sessions, the audit log
+  fails closed on write errors, and dependency advisories are resolved.
 * Tue Oct 27 2026 Denis Mingulov <denis@mingulov.com> - 0.3.1-1
 - Release-process release: simplified release path (no environment
   approvals, no provider-qualification evidence); no proxy changes.

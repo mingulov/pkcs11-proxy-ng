@@ -6,7 +6,7 @@ checkout and no `cargo` build. It covers one daemon plus one logical
 client in one trusted security domain — the
 [supported testing scope](beta-support-matrix.md#unreleased-testing-scope).
 For design background and qualification status, see the
-[release notes](v0.3.1-release-notes.md) shipped in the same archive.
+[release notes](v0.3.2-release-notes.md) shipped in the same archive.
 
 Windows operators: the Windows ZIP carries its own
 `proxy.toml.template` plus the `Run-Pkcs11ProxyNg.ps1` supervisor, and
@@ -17,8 +17,8 @@ macOS tarballs.
 ## 1. Unpack and inspect
 
 ```bash
-tar -xzf pkcs11-proxy-ng-v0.3.1-x86_64-unknown-linux-gnu.tar.gz
-cd pkcs11-proxy-ng-v0.3.1-x86_64-unknown-linux-gnu
+tar -xzf pkcs11-proxy-ng-v0.3.2-x86_64-unknown-linux-gnu.tar.gz
+cd pkcs11-proxy-ng-v0.3.2-x86_64-unknown-linux-gnu
 ls bin lib examples/configs doc/release
 ```
 
@@ -36,9 +36,16 @@ ls bin lib examples/configs doc/release
 | `doc/runbooks/operating-pkcs11-proxy-ng.md` | deploy, roll out, troubleshoot |
 | `doc/error-reference.md` | every `CK_RV`, with operator actions |
 
-Before proceeding, verify the download against the published release
-(checksums and Sigstore attestation), as described in the
-[publication guide](crates-io-publishing.md#registry-source-binaries-and-github-release).
+Before proceeding, verify the download against the published release.
+The command needs the [GitHub CLI](https://cli.github.com/) and checks
+both the bundle digest and its Sigstore attestation:
+
+```bash
+gh attestation verify <bundle> \
+  -R mingulov/pkcs11-proxy-ng \
+  --predicate-type https://github.com/mingulov/pkcs11-proxy-ng/release-binding/v1 \
+  --signer-workflow mingulov/pkcs11-proxy-ng/.github/workflows/release.yml
+```
 
 ## 2. Certificates (mTLS path only)
 

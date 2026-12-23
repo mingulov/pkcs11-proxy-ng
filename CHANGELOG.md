@@ -7,8 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-24
+
+v0.3.2 fixes a regression that has been in the daemon since v0.3.0: an
+application that made no call for about 20 seconds lost its sessions and login.
+Upgrading the daemon is enough; existing shims do not need to change. See the
+[release notes](doc/release/v0.3.2-release-notes.md).
+
 ### Security
 
+- Move to ed25519-dalek 3.0.0, curve25519-dalek 5.1.0 and sha2 0.11 for
+  RUSTSEC-2026-0620, RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+  RUSTSEC-2026-0659, and replace the yanked pin-project-lite 0.2.17 and
+  serde 1.0.229. Audit checkpoint signatures are unchanged and existing audit
+  logs still verify.
+- Bound memory the client can make the daemon allocate for output. A request
+  for very large attribute buffers or mechanism output fields is now refused
+  with `CKR_HOST_MEMORY` before anything is allocated (limit: 512 MiB per call).
+- Refuse operations in fail-closed audit classes while the audit log cannot be
+  written, for example on a full disk. Before, only a full queue refused them,
+  and a failed write was just logged.
+- An audit write that is cut short, by a full disk or a crash, no longer makes
+  the whole log fail verification. The unfinished line is removed before the
+  next record, and records lost while writes failed are reported as a gap.
+- Create audit log, checkpoint and anchor files readable by their owner only,
+  whatever the umask. Existing files keep their mode.
+- `C_GetInterfaceList` in the shim no longer writes past the caller's array when
+  the interface catalog is refreshed during the call.
 - Bump pulldown-cmark to 0.13.6 for RUSTSEC-2026-0414
   (exponential event growth with `ENABLE_WIKILINKS`, fixed in
   0.13.5). The crate reaches the proxy only as a prost-build
@@ -16,6 +41,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with wikilinks enabled, but the input is the repository's own
   trusted schema files, never untrusted Markdown. Root + fuzz
   locks only.
+
+### Fixed
+
+- Idle applications keep their sessions and login. The daemon used to send
+  HTTP/2 pings that a shim can answer only during a call, dropped the
+  connection when none came back, and then discarded everything the
+  application had open.
+- A lost connection no longer discards sessions at once. The client has its
+  lease (`proxy.lease_seconds`) to reconnect, which it does on its next call. A
+  new client can still take over a disconnected client's slot immediately.
+- An application that has been running for more than a day keeps its sessions
+  when it pauses for longer than the lease, for example overnight. The 24-hour
+  limit on idle sessions used to count from `C_Initialize`; it now counts from
+  the last call.
+- One slow object-creating call, such as an RSA key generation, no longer blocks
+  object creation, searches, destroys and session closes in other sessions.
+- The daemon no longer grows with every object a long-lived client creates and
+  destroys.
+- The function lists the shim returns no longer contain uninitialized padding
+  bytes, so applications that compare them byte for byte see equal lists.
+
+### Changed
+
+- `proxy.http2_keepalive_interval_secs` and `proxy.http2_keepalive_timeout_secs`
+  now set TCP keepalive, which the client's kernel answers. Names and defaults
+  are unchanged, so existing configuration files need no edit.
+- After a client crashes, its sessions stay open on the token for up to
+  `proxy.lease_seconds` (default one hour) unless a new client takes the slot.
+  In v0.3.0 and v0.3.1 they closed within seconds. Lower the lease if that
+  matters to you.
+- Amazon Linux service unit: `systemctl reload`, a stop timeout that outlasts
+  the default drain, and managed runtime and log directories.
+
+### CI
+
+- The nightly provider matrix reported success while failing, since
+  2026-09-26. It now fails when a lane fails and runs the remaining lanes too.
+  The failures it had hidden were defects in the tests, not in the proxy, and
+  are fixed.
+- Pull requests run the SoftHSM2 tests against a real SoftHSM2. They used to
+  skip and pass.
+- Dependency advisories are checked daily, and a failing scheduled workflow
+  opens an issue.
+- `cut-release` refuses to tag a commit whose CI is not green, checks the
+  version first, and pushes the receipt commit and tag together. `release`
+  refuses to continue when it cannot read the existing release.
+
+### Documentation
+
+- Add `SECURITY.md` and `CONTRIBUTING.md`, a certificate-renewal procedure, and
+  corrections to the runbook, error reference and install guides.
 
 ## [0.3.1] - 2026-10-27
 
