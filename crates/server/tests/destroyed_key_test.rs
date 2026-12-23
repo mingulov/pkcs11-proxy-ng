@@ -1,5 +1,3 @@
-// W1-L12-03: skip notices go to stderr by design.
-#![allow(clippy::print_stderr)]
 //! A key operation with a destroyed or unknown key must return what the provider
 //! returns for it.
 
