@@ -19,7 +19,12 @@ find_nss_module() {
     return 1
 }
 
-NSS_MODULE="$(find_nss_module)" || { echo "NSS softokn not found"; exit 0; }
+if ! NSS_MODULE="$(find_nss_module)"; then
+    echo "NSS softokn not found" >&2
+    # The test image installs NSS: there, its absence is a broken lane.
+    [[ -z "${PKCS11_PROXY_FAIL_ON_SKIP:-}" ]]
+    exit
+fi
 
 # --- Fixture 1: SQL DB with custom token description ---
 echo "==> NSS fixture: SQL DB with custom token description"
@@ -67,9 +72,21 @@ certutil -N -d "sql:$dir3" --empty-password
 export PKCS11_PROXY_NSS_INIT_ARGS="configDir='sql:$dir3' flags=forceOpen,readOnly tokenDescription='readonly-token'"
 export PKCS11_PROXY_NSS_TOKEN_LABEL="readonly-token"
 export PKCS11_PROXY_NSS_INIT_TOKEN="0"
-# Don't try to init token in read-only mode
-cargo test -p pkcs11-proxy-ng --test provider_matrix_test nss_softokn_smoke_suite -- --ignored --test-threads=1 || echo "  NOTE: read-only mode has expected limitations"
-echo "  OK: read-only fixture exercised"
+# INIT_TOKEN=0: a read-only database cannot take the PIN setup, so NSS must
+# refuse the login that follows, and nothing else may go wrong before it. The
+# suite passing would mean that the database was not opened read-only.
+expected='Error: "C_Login failed: CKR_USER_TYPE_INVALID (0x00000103)"'
+if output="$(cargo test -p pkcs11-proxy-ng --test provider_matrix_test nss_softokn_smoke_suite -- --ignored --test-threads=1 2>&1)"; then
+    printf '%s\n' "$output"
+    echo "  FAILED: the smoke suite passed on a read-only database" >&2
+    exit 1
+fi
+printf '%s\n' "$output"
+if ! grep -qxF -- "$expected" <<<"$output"; then
+    echo "  FAILED: read-only mode must fail with exactly: $expected" >&2
+    exit 1
+fi
+echo "  OK: read-only database refused the login as expected"
 rm -rf "$dir3"
 
 # --- Fixture 4: Custom prefix ---
