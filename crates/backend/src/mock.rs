@@ -2871,7 +2871,7 @@ impl Pkcs11Backend for MockBackend {
         // incarnation refuses without counting a destroy (no native
         // call), so a recycled replacement object survives. The check,
         // counting, and destroy run inside one state-lock critical
-        // section (mirroring the FFI `lock_for_destroy` fence), so a
+        // section (mirroring the FFI `with_mints_excluded` fence), so a
         // close/reopen or destroy/recreate cannot slip between the
         // check and the destroy.
         let mut state = self.state.lock().unwrap();
@@ -2909,7 +2909,7 @@ impl Pkcs11Backend for MockBackend {
         // backend always refuses, even with an empty table. The
         // incarnation check, lifetime check, counting, and destroy
         // run inside one state-lock critical section (mirroring the
-        // FFI `lock_for_destroy` fence), so a destroy+recreate
+        // FFI `with_mints_excluded` fence), so a destroy+recreate
         // cannot slip a fresh lifetime between the check and the
         // destroy.
         let mut state = self.state.lock().unwrap();

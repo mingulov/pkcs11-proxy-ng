@@ -198,7 +198,7 @@ impl FfiBackend {
         // Hold the lifetime table across the native destroy + removal
         // so a bound destroy's check cannot interleave with this
         // destroy/recreate pair.
-        let mut lifetimes = self.object_lifetimes.lock_for_destroy();
+        let mut lifetimes = self.object_lifetimes.lock_entries();
         let result = Self::call_unit(
             &admission,
             unsafe { (*self.func_list).C_DestroyObject },
@@ -234,7 +234,7 @@ impl FfiBackend {
         let h_session = Self::session_handle(session)?;
         let h_object = Self::object_handle(object)?;
         let _session_fence = self.session_fences.enter_checked(&admission, session, expected)?;
-        let mut lifetimes = self.object_lifetimes.lock_for_destroy();
+        let mut lifetimes = self.object_lifetimes.lock_entries();
         let result = Self::call_unit(
             &admission,
             unsafe { (*self.func_list).C_DestroyObject },
@@ -257,10 +257,10 @@ impl FfiBackend {
     /// Incarnation- and object-lifetime-bound destroy for detached
     /// late-mint settlement: the fence entry is checked against
     /// `incarnation` and the lifetime entry against the captured
-    /// lifetime before any native call. The lifetime table lock is
-    /// held across the check, the native destroy, and the entry
-    /// removal, so a destroy/recreate pair cannot slip a fresh
-    /// lifetime in between. The lifetime leg is fail-safe (see the
+    /// lifetime before any native call. Creating calls are excluded and
+    /// the lifetime table is locked across the check, the native
+    /// destroy, and the entry removal, so a destroy/recreate pair
+    /// cannot slip a fresh lifetime in between. The lifetime leg is fail-safe (see the
     /// trait contract on
     /// [`crate::traits::Pkcs11Backend::destroy_object_if_bound`]):
     /// with a captured lifetime it destroys only when the single
@@ -285,23 +285,24 @@ impl FfiBackend {
             Some(expected) => self.session_fences.enter_checked(&admission, session, expected)?,
             None => self.session_fences.enter(&admission, session)?,
         };
-        let mut lifetimes = self.object_lifetimes.lock_for_destroy();
-        match object_lifetime {
-            Some(expected) => match lifetimes.get(&object.0) {
-                Some(entry) if entry.lifetime == expected => {}
-                _ => return Err(CkRv::OBJECT_HANDLE_INVALID),
-            },
-            None => return Err(CkRv::OBJECT_HANDLE_INVALID),
-        }
-        let result = Self::call_unit(
-            &admission,
-            unsafe { (*self.func_list).C_DestroyObject },
-            |function| unsafe { function(h_session, h_object) },
-        );
-        if result.is_ok() {
-            lifetimes.remove(&object.0);
-        }
-        result
+        self.object_lifetimes.with_mints_excluded(|lifetimes| {
+            match object_lifetime {
+                Some(expected) => match lifetimes.get(&object.0) {
+                    Some(entry) if entry.lifetime == expected => {}
+                    _ => return Err(CkRv::OBJECT_HANDLE_INVALID),
+                },
+                None => return Err(CkRv::OBJECT_HANDLE_INVALID),
+            }
+            let result = Self::call_unit(
+                &admission,
+                unsafe { (*self.func_list).C_DestroyObject },
+                |function| unsafe { function(h_session, h_object) },
+            );
+            if result.is_ok() {
+                lifetimes.remove(&object.0);
+            }
+            result
+        })
     }
 
     /// Drop-path destroy: rides the enclosing op's exclusion via the control
@@ -318,7 +319,7 @@ impl FfiBackend {
         super::native_domain::debug_assert_admitted();
         let h_session = Self::session_handle(session)?;
         let h_object = Self::object_handle(object)?;
-        let mut lifetimes = self.object_lifetimes.lock_for_destroy();
+        let mut lifetimes = self.object_lifetimes.lock_entries();
         let result = Self::call_control_unit(
             unsafe { (*self.func_list).C_DestroyObject },
             |function| unsafe { function(h_session, h_object) },
@@ -1110,7 +1111,7 @@ mod lifecycle_output_tests {
 
     /// Ordering (iii): settlement racing a parked mint (object
     /// provider-visible, record not yet landed) must never destroy
-    /// the replacement; under the fix it blocks on the lifetime lock
+    /// the replacement; it waits on the mint gate
     /// until the mint records, then refuses on the newer id.
     #[test]
     fn v2_settlement_racing_parked_mint_never_destroys_replacement() {
@@ -1162,6 +1163,76 @@ mod lifecycle_output_tests {
         );
         assert!(backend.object_lifetime(other, handle).is_some());
         assert_eq!(backend.get_object_size(other, handle).unwrap(), 17);
+    }
+
+    static SLOW_MINT_GATE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
+    unsafe extern "C" fn create_object_first_call_slow(
+        _s: cryptoki_sys::CK_SESSION_HANDLE,
+        _t: cryptoki_sys::CK_ATTRIBUTE_PTR,
+        _c: cryptoki_sys::CK_ULONG,
+        handle: *mut cryptoki_sys::CK_OBJECT_HANDLE,
+    ) -> cryptoki_sys::CK_RV {
+        let gate = SLOW_MINT_GATE.lock().unwrap().take();
+        unsafe { *handle = if gate.is_some() { 43 } else { 44 } };
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(());
+            let _ = release.recv_timeout(Duration::from_secs(10));
+        }
+        cryptoki_sys::CKR_OK
+    }
+    unsafe extern "C" fn find_one(
+        _s: cryptoki_sys::CK_SESSION_HANDLE,
+        objects: *mut cryptoki_sys::CK_OBJECT_HANDLE,
+        _max: cryptoki_sys::CK_ULONG,
+        count: *mut cryptoki_sys::CK_ULONG,
+    ) -> cryptoki_sys::CK_RV {
+        unsafe {
+            *objects = 45;
+            *count = 1;
+        }
+        cryptoki_sys::CKR_OK
+    }
+    unsafe extern "C" fn close_session_ok(
+        _s: cryptoki_sys::CK_SESSION_HANDLE,
+    ) -> cryptoki_sys::CK_RV {
+        cryptoki_sys::CKR_OK
+    }
+
+    /// One slow creation (an RSA key pair can take many seconds on a real
+    /// token) must not stall the other sessions of the daemon.
+    #[test]
+    fn slow_creation_does_not_block_other_sessions() {
+        use crate::traits::Pkcs11Backend;
+        let (backend, _f) = backend_with_object_stubs();
+        unsafe {
+            (*backend.func_list).C_CreateObject = Some(create_object_first_call_slow);
+            (*backend.func_list).C_FindObjects = Some(find_one);
+            (*backend.func_list).C_CloseSession = Some(close_session_ok);
+        }
+        backend.lifecycle_domain.open_for_tests();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *SLOW_MINT_GATE.lock().unwrap() = Some((entered_tx, release_rx));
+        let (backend, slow, other) = (&backend, CkSessionHandle(7), CkSessionHandle(8));
+        std::thread::scope(|scope| {
+            let mint = scope.spawn(move || backend.create_object(slow, Some(&[])));
+            entered_rx.recv_timeout(Duration::from_secs(5)).expect("slow creation is running");
+            let (done_tx, done_rx) = mpsc::channel();
+            scope.spawn(move || {
+                let created = backend.create_object(other, Some(&[]));
+                let found = backend.find_objects(other, 1);
+                let destroyed = backend.destroy_object(other, CkObjectHandle(44));
+                let _ = done_tx.send((created, found, destroyed, backend.close_session(other)));
+            });
+            let others = done_rx.recv_timeout(Duration::from_secs(3));
+            release_tx.send(()).expect("release the slow creation");
+            assert_eq!(mint.join().unwrap(), Ok(CkObjectHandle(43)));
+            assert_eq!(
+                others.expect("other sessions waited for the slow creation"),
+                (Ok(CkObjectHandle(44)), Ok(vec![CkObjectHandle(45)]), Ok(()), Ok(()))
+            );
+        });
+        assert!(backend.object_lifetime(slow, CkObjectHandle(43)).is_some());
     }
 
     #[test]

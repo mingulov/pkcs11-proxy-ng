@@ -1753,6 +1753,31 @@ mod attribute_query_tests {
         assert_eq!(ul_value_len, 0);
     }
 
+    /// The per-request budget covers the sum of all output buffers. Without
+    /// it, many individually legal buffers exhaust daemon memory: under Linux
+    /// overcommit the reservation succeeds and the zero-fill gets the daemon
+    /// OOM-killed instead of returning `CKR_HOST_MEMORY`.
+    #[test]
+    fn attribute_queries_bound_the_total_output_allocation() {
+        const HALF_PLUS: u64 = crate::ffi::call_helpers::MAX_OUTPUT_BUFFER_BYTES / 2 + 1;
+        let flat = |len| CkAttributeQuery {
+            attr_type: CkAttributeType::VALUE,
+            buffer_present: true,
+            buffer_len: len,
+            nested: None,
+        };
+        let nested = CkAttributeQuery {
+            attr_type: CkAttributeType::WRAP_TEMPLATE,
+            buffer_present: true,
+            buffer_len: 2 * std::mem::size_of::<cryptoki_sys::CK_ATTRIBUTE>() as u64,
+            nested: Some(vec![flat(HALF_PLUS), flat(HALF_PLUS)]),
+        };
+        for queries in [vec![flat(HALF_PLUS), flat(HALF_PLUS)], vec![nested]] {
+            let err = FfiAttributeQueries::from_queries(&queries).err();
+            assert_eq!(err, Some(CkRv::HOST_MEMORY));
+        }
+    }
+
     #[test]
     fn raw_attribute_queries_reject_unallocatable_buffer_len() {
         let err = match FfiAttributeQueries::from_queries(&[CkAttributeQuery {

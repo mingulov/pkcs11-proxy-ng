@@ -23,10 +23,22 @@
 //! every path, including the bound destroy, whose fence-checked
 //! entry precedes this lock). While holding it, callers only run a
 //! native call and thread-local mint-capture maintenance; they never
-//! admit, enter a fence, or begin a lifecycle transition. Object-
-//! creating calls, destroys, `FindObjects`, and session closes hold
-//! it across the native call plus record maintenance, so an object
-//! is never provider-visible while unrecorded. Finalize/re-Initialize
+//! admit, enter a fence, or begin a lifecycle transition. Destroys,
+//! `FindObjects`, and session closes hold it across the native call
+//! plus record maintenance.
+//!
+//! Object-creating calls do NOT: generating a key can take a token
+//! many seconds, and holding the table that long stalled every other
+//! session. They take the mint gate shared instead, across the native
+//! call and its record, and lock the table only to record. The bound
+//! destroy is the one operation that acts on a recorded lifetime, so
+//! it takes the gate exclusively (gate before table): it never runs
+//! while a created object is still unrecorded, and so can never
+//! mistake a replacement for the original. A find or plain destroy in
+//! that window at worst makes the later record *contended*, which
+//! refuses the settlement instead of destroying the wrong object.
+//!
+//! Finalize/re-Initialize
 //! never hold it across their native lifecycle calls: their
 //! abandon/publish paths re-acquire lifecycle write, so holding the
 //! leaf into either would invert the order above against an admitted
@@ -35,8 +47,8 @@
 //! it briefly to clear the table alongside the incarnation purge.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock, RwLockReadGuard};
 
 use pkcs11_proxy_ng_types::{CkObjectHandle, CkSessionHandle};
 
@@ -55,19 +67,32 @@ pub(in crate::ffi) type ObjectLifetimeGuard<'a> = std::sync::MutexGuard<'a, Obje
 /// at 1 so `0` can never be a live lifetime.
 #[derive(Debug)]
 pub(in crate::ffi) struct ObjectLifetimeTable {
+    /// Shared by creating calls, exclusive for the bound destroy (module
+    /// docs). Always taken before `entries`.
+    mint_gate: RwLock<()>,
     entries: Mutex<ObjectLifetimeEntries>,
     next: AtomicU64,
 }
 
 impl Default for ObjectLifetimeTable {
     fn default() -> Self {
-        Self { entries: Mutex::new(HashMap::new()), next: AtomicU64::new(1) }
+        Self {
+            mint_gate: RwLock::new(()),
+            entries: Mutex::new(HashMap::new()),
+            next: AtomicU64::new(1),
+        }
     }
 }
 
 impl ObjectLifetimeTable {
     pub(in crate::ffi) fn lock_entries(&self) -> ObjectLifetimeGuard<'_> {
         self.entries.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Enter an object-creating call. Hold the guard across the native
+    /// call and its record; creating calls run concurrently.
+    pub(in crate::ffi) fn begin_mint(&self) -> RwLockReadGuard<'_, ()> {
+        self.mint_gate.read().unwrap_or_else(|poison| poison.into_inner())
     }
 
     /// Record a FRESH lifetime in a locked table. Returns the new id
@@ -150,14 +175,17 @@ impl ObjectLifetimeTable {
         Self::drop_session_in(&mut self.lock_entries(), session);
     }
 
-    /// Lock the entries for an atomic check + native destroy +
-    /// removal sequence (bound destroy path). Holding this lock
-    /// across the native destroy prevents a destroy/recreate pair
-    /// from slipping a fresh lifetime in between the check and the
-    /// native call; the plain destroy path takes the same lock across
-    /// its native destroy + removal.
-    pub(in crate::ffi) fn lock_for_destroy(&self) -> ObjectLifetimeGuard<'_> {
-        self.lock_entries()
+    /// Run the bound destroy's atomic check + native destroy + removal.
+    /// The exclusive gate waits for creating calls to record their
+    /// objects, and the table lock keeps a destroy/recreate pair from
+    /// slipping a fresh lifetime in between the check and the native
+    /// call.
+    pub(in crate::ffi) fn with_mints_excluded<R>(
+        &self,
+        destroy: impl FnOnce(&mut ObjectLifetimeEntries) -> R,
+    ) -> R {
+        let _gate = self.mint_gate.write().unwrap_or_else(|poison| poison.into_inner());
+        destroy(&mut self.lock_entries())
     }
 }
 
