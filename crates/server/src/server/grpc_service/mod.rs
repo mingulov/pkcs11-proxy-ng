@@ -491,7 +491,8 @@ mod dispatch_rate_quota_tests {
     /// working after the client reconnects at peer B (new TCP
     /// connection, same identity). Successful use at B must rebind
     /// the context to B's live connection, so `evict_expired` does
-    /// not reap it mid-workflow; once B also drops, it reaps.
+    /// not reap it mid-workflow; once B also drops, it is an orphan
+    /// again (which its lease then ends, see the context manager tests).
     #[tokio::test]
     async fn reconnected_context_rebinds_on_use_and_survives_eviction() {
         use crate::server::connection_state::{ConnectionState, tcp_peer_key};
@@ -551,6 +552,8 @@ mod dispatch_rate_quota_tests {
         assert_eq!(used.ck_rv, CkRv::OK.0, "context must remain usable from peer B");
 
         // Rebind-on-use: eviction must NOT reap the live workflow.
+        let dead = ctx_mgr.get_context(&ctx_id, |c| c.is_transport_dead()).await.unwrap();
+        assert!(!dead, "use from peer B must rebind the context");
         let evicted = ctx_mgr.evict_expired(&backend).await;
         assert!(evicted.is_empty(), "rebound context must survive eviction, got {evicted:?}");
         assert!(
@@ -558,13 +561,12 @@ mod dispatch_rate_quota_tests {
             "rebound context must still exist after eviction"
         );
 
-        // Once B also drops, the context is an orphan again and reaps.
+        // Once B also drops, the context is an orphan again.
         state_b.mark_closed();
         registry.unregister(&tcp_peer_key(peer_b), &state_b);
         drop(state_b);
-        let evicted = ctx_mgr.evict_expired(&backend).await;
-        assert_eq!(evicted, vec![ctx_id.clone()], "orphaned context must reap after B drops");
-        assert!(ctx_mgr.get_context(&ctx_id, |_| ()).await.is_none());
+        let dead = ctx_mgr.get_context(&ctx_id, |c| c.is_transport_dead()).await.unwrap();
+        assert!(dead, "context must be transport-dead after B drops");
     }
 }
 

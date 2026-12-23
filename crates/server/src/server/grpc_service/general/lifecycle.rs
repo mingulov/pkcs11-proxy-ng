@@ -73,9 +73,9 @@ pub(super) async fn initialize(
     // process of the same logical client that exited without Finalize)
     // is replaced instead of wedging admission until lease expiry —
     // but only when it is transport-dead or lives on THIS connection.
-    // A different live connection (a still-running client,
-    // distinguished here even though unauthenticated identity is
-    // shared), a different identity, or a busy context keeps the
+    // A transport-dead context yields to any identity. A different live
+    // connection (a still-running client, distinguished here even though
+    // unauthenticated identity is shared) or a busy context keeps the
     // HOST_MEMORY refusal.
     let (ctx_id, replaced) = match ctx_mgr
         .create_context_replacing_idle_same_identity_on_connection(

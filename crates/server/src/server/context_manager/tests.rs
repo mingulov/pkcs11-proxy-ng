@@ -198,7 +198,7 @@ async fn capacity_eviction_skips_contexts_with_open_backend_sessions() {
     // that still holds open backend sessions — it cannot close them (no backend
     // ref here), so doing so would leak them. Those are left to the background
     // reaper (evict_expired), which closes them properly once they pass the
-    // absolute lifetime cap (D4). At capacity with only
+    // idle cap (D4). At capacity with only
     // such a context present, creation is rejected rather than leaking.
     let mgr = ContextManager::new(std::time::Duration::from_millis(1), 1);
     let ctx_a = mgr.create_context(None).await.unwrap();
@@ -469,7 +469,7 @@ async fn evict_expired_keeps_recently_active_context() {
 async fn evict_expired_bounded_under_wedged_backend() {
     // W1-C2-03: a backend wedged on logout AND close must not stall lease
     // reaping — eviction completes within the teardown bound and the
-    // context does not accumulate. The absolute lifetime cap is zero so
+    // context does not accumulate. The idle cap is zero so
     // the session-holding context is reapable past the cap (D4) and this
     // exercises teardown-on-reap.
     use pkcs11_proxy_ng_backend::MockBackend;
@@ -483,7 +483,7 @@ async fn evict_expired_bounded_under_wedged_backend() {
     mock.set_logout_delay(std::time::Duration::from_secs(3));
     let backend: Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend> = Arc::clone(&mock) as _;
 
-    let mgr = ContextManager::new_with_max_context_lifetime(
+    let mgr = ContextManager::new_with_max_context_idle(
         std::time::Duration::from_secs(0),
         0,
         std::time::Duration::ZERO,
@@ -523,7 +523,7 @@ async fn evict_expired_bounded_under_wedged_backend() {
 #[tokio::test]
 async fn evict_expired_closes_backend_sessions() {
     // W1-C2-03 (no-regression): bounded teardown still reaps backend
-    // sessions on a healthy backend. The absolute lifetime cap is zero
+    // sessions on a healthy backend. The idle cap is zero
     // so the session-holding context is reapable past the cap (D4).
     use pkcs11_proxy_ng_backend::MockBackend;
     use pkcs11_proxy_ng_backend::Pkcs11Backend as _;
@@ -532,7 +532,7 @@ async fn evict_expired_closes_backend_sessions() {
     mock.initialize().unwrap();
     let backend: Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend> = Arc::clone(&mock) as _;
 
-    let mgr = ContextManager::new_with_max_context_lifetime(
+    let mgr = ContextManager::new_with_max_context_idle(
         std::time::Duration::from_secs(0),
         0,
         std::time::Duration::ZERO,
@@ -608,8 +608,7 @@ async fn evict_expired_skips_session_holding_context_idle_past_lease() {
         })
         .await
         .expect("context exists");
-    // Idle far past the 10ms lease; age (since creation) stays ~now, far
-    // under the absolute lifetime cap.
+    // Idle far past the 10ms lease, far under the idle cap.
     mgr.get_context(&id, |ctx| {
         ctx.last_active = std::time::Instant::now() - std::time::Duration::from_secs(1);
     })
@@ -632,11 +631,12 @@ async fn evict_expired_skips_session_holding_context_idle_past_lease() {
 }
 
 #[tokio::test]
-async fn evict_expired_reaps_session_holding_context_past_absolute_lifetime_cap() {
-    // D4 bound: the session-holding exemption cannot leak forever — past
-    // the absolute maximum lifetime since creation (24h in production,
-    // shrunk to 1s here) the context is reaped even though it still
-    // holds an open backend session, and teardown closes that session.
+async fn evict_expired_reaps_session_holding_context_past_the_idle_cap() {
+    // D4 bound: the session-holding exemption cannot leak forever — idle
+    // past the cap (24h in production, shrunk to 1s here) the context is
+    // reaped even though it still holds an open backend session, and
+    // teardown closes that session. Age alone never costs a client its
+    // sessions: an application up for days may idle overnight.
     use pkcs11_proxy_ng_backend::MockBackend;
     use pkcs11_proxy_ng_backend::Pkcs11Backend as _;
     use pkcs11_proxy_ng_types::CkMechanismType;
@@ -645,7 +645,7 @@ async fn evict_expired_reaps_session_holding_context_past_absolute_lifetime_cap(
     mock.initialize().unwrap();
     let backend: Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend> = Arc::clone(&mock) as _;
 
-    let mgr = ContextManager::new_with_max_context_lifetime(
+    let mgr = ContextManager::new_with_max_context_idle(
         std::time::Duration::from_millis(10),
         0,
         std::time::Duration::from_secs(1),
@@ -661,26 +661,23 @@ async fn evict_expired_reaps_session_holding_context_past_absolute_lifetime_cap(
     })
     .await;
 
-    // Idle past the lease but younger than the cap: exempt, survives.
+    // Older than the cap and idle past the lease, but not past the cap.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     mgr.get_context(&id, |ctx| {
         ctx.last_active = std::time::Instant::now() - std::time::Duration::from_millis(100);
     })
     .await;
     let evicted = mgr.evict_expired(&backend).await;
-    assert!(!evicted.contains(&id), "session-holding context under the absolute cap must survive");
+    assert!(!evicted.contains(&id), "session-holding context under the idle cap must survive");
 
-    // Past the absolute cap (and again idle past the lease): reaped even
-    // though it holds a session; teardown closes the backend session.
+    // Idle past the cap: reaped even though it holds a session; teardown
+    // closes the backend session.
     mgr.get_context(&id, |ctx| {
-        ctx.created_at = std::time::Instant::now() - std::time::Duration::from_secs(2);
-        ctx.last_active = std::time::Instant::now() - std::time::Duration::from_millis(100);
+        ctx.last_active = std::time::Instant::now() - std::time::Duration::from_secs(2);
     })
     .await;
     let evicted = mgr.evict_expired(&backend).await;
-    assert!(
-        evicted.contains(&id),
-        "session-holding context past the absolute lifetime cap must be evicted"
-    );
+    assert!(evicted.contains(&id), "session-holding context past the idle cap must be evicted");
     assert!(mgr.get_context(&id, |_| ()).await.is_none());
     assert_eq!(mock.open_session_count(), 0, "backend session must be reaped at the cap");
     assert_eq!(mock.close_session_call_count(), 1);
@@ -2154,11 +2151,12 @@ async fn replacing_admission_never_replaces_busy_same_identity() {
 // --- Transport-aware liveness (connection state) ---
 //
 // A context bound to a connection is transport-dead when that
-// connection's state is closed or dropped. Transport-dead + idle is
-// reapable regardless of sessions/lease, and admission replacement
-// requires transport-dead OR the same live connection — a different
-// live connection of the same (e.g. unauthenticated) identity must
-// never be replaced.
+// connection's state is closed or dropped. A transport-dead context
+// gets its lease to reconnect (clients reconnect on their next call);
+// past it, open sessions no longer protect it. Admission replacement
+// needs no wait: it requires transport-dead OR the same live
+// connection — a different live connection of the same (e.g.
+// unauthenticated) identity must never be replaced.
 
 fn live_connection(mgr: &ContextManager, peer: &str) -> Arc<ConnectionState> {
     // Register returns the group for the key (joining an existing
@@ -2166,16 +2164,86 @@ fn live_connection(mgr: &ContextManager, peer: &str) -> Arc<ConnectionState> {
     mgr.connection_registry().register(peer.to_string(), ConnectionState::new())
 }
 
+/// A signing service can create and destroy an object per request for months
+/// in one session, so what is remembered per destroyed object must not pile up.
+#[tokio::test]
+async fn destroyed_objects_leave_bounded_bookkeeping() {
+    let mgr = ContextManager::new(std::time::Duration::from_secs(300), 1);
+    let ctx = mgr.create_context(None).await.unwrap();
+    let destroyed = MAX_DESTROYED_TOMBSTONES + 10;
+    let slot = crate::server::slot_map::BackendSlotId(CkSlotId(0));
+    let session =
+        mgr.get_context(&ctx, |c| c.register_session(BackendHandle(1), slot)).await.unwrap();
+    let (mut first, mut last) = (None, None);
+    for number in 0..destroyed {
+        let backend = BackendHandle(1000 + number as u64);
+        last = mgr
+            .get_context(&ctx, |c| {
+                let object = c.object_handles.insert(backend);
+                c.record_session_object(session, object);
+                object
+            })
+            .await;
+        first = first.or(last);
+        mgr.evict_backend_object_everywhere(backend);
+    }
+    mgr.get_context(&ctx, |c| {
+        assert_eq!(c.session_objects.values().map(|objects| objects.len()).sum::<usize>(), 0);
+        assert_eq!(c.destroyed_objects.len(), MAX_DESTROYED_TOMBSTONES);
+        assert!(c.destroyed_objects.contains(&last.unwrap()), "recent handles are remembered");
+        assert!(!c.destroyed_objects.contains(&first.unwrap()), "the oldest one is forgotten");
+    })
+    .await
+    .unwrap();
+}
+
+/// End every lease now, without waiting for one.
+fn expire_leases(mgr: &mut ContextManager) {
+    mgr.lease_duration = std::time::Duration::ZERO;
+}
+
+/// A crashed client must not lock everyone else out for a whole lease: at
+/// the cap, a disconnected idle context yields to any identity at once,
+/// while a connected one still refuses (`HOST_MEMORY`).
+#[tokio::test]
+async fn replacing_admission_disconnected_context_yields_to_another_identity() {
+    let mgr = ContextManager::new(std::time::Duration::from_secs(300), 1);
+    let state_a = live_connection(&mgr, "tcp:192.0.2.14:40001");
+    let holder = mgr
+        .create_context_with_connection(Some("CN=a".into()), Some(Arc::clone(&state_a)))
+        .await
+        .unwrap();
+    mgr.get_context(&holder, |c| {
+        c.register_session(BackendHandle(782), crate::server::slot_map::BackendSlotId(CkSlotId(0)));
+    })
+    .await;
+    let state_b = live_connection(&mgr, "tcp:192.0.2.14:40002");
+    let admit = || {
+        mgr.create_context_replacing_idle_same_identity_on_connection(
+            Some("CN=b".into()),
+            Some(Arc::clone(&state_b)),
+        )
+    };
+    assert_eq!(admit().await.map(|_| ()).unwrap_err(), CkRv::HOST_MEMORY);
+
+    state_a.mark_closed();
+    mgr.connection_registry().unregister("tcp:192.0.2.14:40001", &state_a);
+    let (_, replaced) = admit().await.expect("a disconnected holder must yield");
+    assert_eq!(replaced.expect("returned for teardown").id, holder);
+    assert_eq!(mgr.context_count(), 1);
+}
+
 /// A session-holding context on a live connection is not reapable
-/// before lease/lifetime expiry; once its connection is dead it is
-/// reaped by `evict_expired` regardless of sessions or lease.
+/// before lifetime expiry. Once its connection is dead it keeps its
+/// sessions for the lease, so a client can reconnect, and is then
+/// reaped by `evict_expired` even though it holds sessions.
 #[tokio::test]
 async fn transport_dead_session_holding_context_reaped_by_evict_expired() {
     use pkcs11_proxy_ng_backend::{MockBackend, Pkcs11Backend};
     let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CkMechanismType::RSA_PKCS]));
     mock.initialize().unwrap();
     let backend: Arc<dyn Pkcs11Backend> = Arc::clone(&mock) as _;
-    let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
+    let mut mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
     let state = live_connection(&mgr, "tcp:192.0.2.10:40001");
     let ctx = mgr
         .create_context_with_connection(Some("unauthenticated".into()), Some(Arc::clone(&state)))
@@ -2196,7 +2264,15 @@ async fn transport_dead_session_holding_context_reaped_by_evict_expired() {
     mgr.connection_registry().unregister("tcp:192.0.2.10:40001", &state);
 
     let evicted = mgr.evict_expired(&backend).await;
-    assert_eq!(evicted, vec![ctx.clone()], "transport-dead context must be reaped");
+    assert!(
+        evicted.is_empty(),
+        "a lost connection must not cost the sessions at once: {evicted:?}"
+    );
+    assert!(mgr.get_context(&ctx, |_| ()).await.is_some());
+
+    expire_leases(&mut mgr);
+    let evicted = mgr.evict_expired(&backend).await;
+    assert_eq!(evicted, vec![ctx.clone()], "transport-dead context past its lease must be reaped");
     assert!(mgr.get_context(&ctx, |_| ()).await.is_none());
 }
 
@@ -2209,7 +2285,7 @@ async fn transport_dropped_state_makes_session_holding_context_reapable() {
     let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CkMechanismType::RSA_PKCS]));
     mock.initialize().unwrap();
     let backend: Arc<dyn Pkcs11Backend> = Arc::clone(&mock) as _;
-    let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
+    let mut mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
     let state = ConnectionState::new();
     let ctx = mgr
         .create_context_with_connection(Some("unauthenticated".into()), Some(state))
@@ -2222,6 +2298,7 @@ async fn transport_dropped_state_makes_session_holding_context_reapable() {
     // `state` was moved into the call above; the only strong owners
     // were that Arc (now dropped after downgrade) — create a fresh
     // check: the Weak must no longer upgrade.
+    expire_leases(&mut mgr);
     let evicted = mgr.evict_expired(&backend).await;
     assert_eq!(evicted, vec![ctx.clone()], "dropped-connection context must be reaped");
     assert!(mgr.get_context(&ctx, |_| ()).await.is_none());
@@ -2500,7 +2577,7 @@ async fn rebind_set_used_from_a_then_b_drop_a_does_not_reap_drop_b_reaps() {
     let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CkMechanismType::RSA_PKCS]));
     mock.initialize().unwrap();
     let backend: Arc<dyn Pkcs11Backend> = Arc::clone(&mock) as _;
-    let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
+    let mut mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
     let state_a = ConnectionState::new();
     let state_b = ConnectionState::new();
     let holder = mgr
@@ -2539,8 +2616,10 @@ async fn rebind_set_used_from_a_then_b_drop_a_does_not_reap_drop_b_reaps() {
     let dead = mgr.get_context(&holder, |c| c.is_transport_dead()).await.unwrap();
     assert!(!dead, "context must not be transport-dead while B lives");
 
-    // Drop B: no live entry remains in a bound set, so it reaps.
+    // Drop B: no live entry remains in a bound set, so it reaps
+    // once the lease is over.
     state_b.mark_closed();
+    expire_leases(&mut mgr);
     let evicted = mgr.evict_expired(&backend).await;
     assert_eq!(evicted, vec![holder.clone()], "drop of last live connection must reap");
     assert!(mgr.get_context(&holder, |_| ()).await.is_none());
@@ -2557,7 +2636,7 @@ async fn rebind_set_late_older_rebind_does_not_lose_liveness_when_older_drops() 
     let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CkMechanismType::RSA_PKCS]));
     mock.initialize().unwrap();
     let backend: Arc<dyn Pkcs11Backend> = Arc::clone(&mock) as _;
-    let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
+    let mut mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
     let state_a = ConnectionState::new(); // older channel
     let state_b = ConnectionState::new(); // newer channel
     // Context is bound to the newer channel B first.
@@ -2594,6 +2673,7 @@ async fn rebind_set_late_older_rebind_does_not_lose_liveness_when_older_drops() 
     state_b.mark_closed();
     let dead = mgr.get_context(&holder, |c| c.is_transport_dead()).await.unwrap();
     assert!(dead, "context must be transport-dead once every bound connection drops");
+    expire_leases(&mut mgr);
     let evicted = mgr.evict_expired(&backend).await;
     assert_eq!(evicted, vec![holder.clone()]);
 }
