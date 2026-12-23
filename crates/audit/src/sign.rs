@@ -136,6 +136,26 @@ mod tests {
         verifier.verify_checkpoint(&c, &sig).unwrap();
     }
 
+    /// Known-answer pin: checkpoints already on disk must keep verifying
+    /// across Ed25519 library upgrades. Both values were produced
+    /// independently with `openssl pkeyutl -sign -rawin` over the exact
+    /// `checkpoint_bytes(&cp())` JSON, not by this crate.
+    #[test]
+    fn checkpoint_signature_matches_known_answer() {
+        const PUBLIC_HEX: &str = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+        const SIGNATURE_HEX: &str = concat!(
+            "a7788148ad19dba7e2658d2f2e24f3cb2cdc33bee068a3bfb98c54cc40e3f5b6",
+            "b4b90e79623868c040f3387da3b629751dc6243c7f952766c22bc42e6cc41904",
+        );
+        let signer = Signer::from_seed_bytes(&SEED).unwrap();
+        assert_eq!(signer.public_hex(), PUBLIC_HEX);
+        assert_eq!(signer.sign_checkpoint(&cp()), SIGNATURE_HEX);
+        Verifier::from_public_hex(PUBLIC_HEX)
+            .unwrap()
+            .verify_checkpoint(&cp(), SIGNATURE_HEX)
+            .unwrap();
+    }
+
     #[test]
     fn tampered_checkpoint_fails_verify() {
         let signer = Signer::from_seed_bytes(&SEED).unwrap();
