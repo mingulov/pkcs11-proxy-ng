@@ -41,7 +41,26 @@ impl std::fmt::Display for SkipReason {
     }
 }
 
-/// Record a skip or expected failure visibly in test output.
+/// Set (to any value) in lanes that install everything their tests need.
+const FAIL_ON_SKIP_ENV: &str = "PKCS11_PROXY_FAIL_ON_SKIP";
+
+/// Prints `reason`. In a lane that sets [`FAIL_ON_SKIP_ENV`], a missing tool,
+/// provider, or setting is a broken lane and panics. What a provider does not
+/// support, and known limitations, stay visible notes everywhere.
+pub fn report_skip(reason: &SkipReason) {
+    eprintln!("⚠  {reason}");
+    let lane_gap = matches!(
+        reason,
+        SkipReason::ToolMissing(_) | SkipReason::ProviderMissing(_) | SkipReason::EnvNotSet(_)
+    );
+    assert!(
+        !(lane_gap && std::env::var_os(FAIL_ON_SKIP_ENV).is_some()),
+        "{FAIL_ON_SKIP_ENV} is set, but this test cannot run: {reason}"
+    );
+}
+
+/// Record a skip or expected failure visibly in test output, or fail where
+/// [`report_skip`] says so.
 ///
 /// Usage:
 /// ```ignore
@@ -52,7 +71,7 @@ impl std::fmt::Display for SkipReason {
 macro_rules! record_skip {
     ($reason:expr) => {{
         let reason: $crate::support::SkipReason = $reason;
-        eprintln!("⚠  {reason}");
+        $crate::support::report_skip(&reason);
     }};
 }
 
