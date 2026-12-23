@@ -205,7 +205,7 @@ impl FfiBackend {
             |function| unsafe { function(h_session, h_object) },
         );
         if result.is_ok() {
-            lifetimes.remove(&object.0);
+            lifetimes.retire(object.0);
         }
         result
     }
@@ -241,7 +241,7 @@ impl FfiBackend {
             |function| unsafe { function(h_session, h_object) },
         );
         if result.is_ok() {
-            lifetimes.remove(&object.0);
+            lifetimes.retire(object.0);
         }
         result
     }
@@ -287,7 +287,7 @@ impl FfiBackend {
         };
         self.object_lifetimes.with_mints_excluded(|lifetimes| {
             match object_lifetime {
-                Some(expected) => match lifetimes.get(&object.0) {
+                Some(expected) => match lifetimes.get(object.0) {
                     Some(entry) if entry.lifetime == expected => {}
                     _ => return Err(CkRv::OBJECT_HANDLE_INVALID),
                 },
@@ -299,7 +299,7 @@ impl FfiBackend {
                 |function| unsafe { function(h_session, h_object) },
             );
             if result.is_ok() {
-                lifetimes.remove(&object.0);
+                lifetimes.retire(object.0);
             }
             result
         })
@@ -325,7 +325,7 @@ impl FfiBackend {
             |function| unsafe { function(h_session, h_object) },
         );
         if result.is_ok() {
-            lifetimes.remove(&object.0);
+            lifetimes.retire(object.0);
         }
         result
     }

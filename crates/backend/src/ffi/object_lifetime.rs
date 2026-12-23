@@ -46,9 +46,9 @@
 //! (`publish_open_with_purge` / `publish_finalized_with_purge`) take
 //! it briefly to clear the table alongside the incarnation purge.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, Weak};
 
 use pkcs11_proxy_ng_types::{CkObjectHandle, CkSessionHandle};
 
@@ -60,7 +60,46 @@ pub(in crate::ffi) struct ObjectLifetimeEntry {
     pub(in crate::ffi) owner: u64,
 }
 
-pub(in crate::ffi) type ObjectLifetimeEntries = HashMap<u64, ObjectLifetimeEntry>;
+/// The locked part of [`ObjectLifetimeTable`].
+#[derive(Debug, Default)]
+pub(in crate::ffi) struct ObjectLifetimeEntries {
+    live: HashMap<u64, ObjectLifetimeEntry>,
+    /// The retired set of every running creating call (see [`Mint`]).
+    minting: Vec<Weak<RetiredHandles>>,
+}
+
+type RetiredHandles = Mutex<HashSet<u64>>;
+
+impl ObjectLifetimeEntries {
+    pub(in crate::ffi) fn get(&self, handle: u64) -> Option<&ObjectLifetimeEntry> {
+        self.live.get(&handle)
+    }
+
+    /// Forget a handle whose object is gone, or whose owner is.
+    pub(in crate::ffi) fn retire(&mut self, handle: u64) {
+        self.live.remove(&handle);
+        for mint in self.minting.iter().filter_map(Weak::upgrade) {
+            mint.lock().unwrap_or_else(|poison| poison.into_inner()).insert(handle);
+        }
+    }
+
+    pub(in crate::ffi) fn clear(&mut self) {
+        self.live.clear();
+    }
+}
+
+/// A running object-creating call.
+///
+/// The provider may hand its new handle to another session, which can find
+/// and destroy the object and reuse the number, all before this call records
+/// it. `retired` collects the handles that went away meanwhile, so that the
+/// record can tell a number that has already moved on.
+#[derive(Debug)]
+pub(in crate::ffi) struct Mint<'a> {
+    _gate: RwLockReadGuard<'a, ()>,
+    retired: Arc<RetiredHandles>,
+}
+
 pub(in crate::ffi) type ObjectLifetimeGuard<'a> = std::sync::MutexGuard<'a, ObjectLifetimeEntries>;
 
 /// Object-lifetime table owned by [`super::FfiBackend`]. Starts ids
@@ -76,11 +115,7 @@ pub(in crate::ffi) struct ObjectLifetimeTable {
 
 impl Default for ObjectLifetimeTable {
     fn default() -> Self {
-        Self {
-            mint_gate: RwLock::new(()),
-            entries: Mutex::new(HashMap::new()),
-            next: AtomicU64::new(1),
-        }
+        Self { mint_gate: RwLock::new(()), entries: Mutex::default(), next: AtomicU64::new(1) }
     }
 }
 
@@ -91,18 +126,26 @@ impl ObjectLifetimeTable {
 
     /// Enter an object-creating call. Hold the guard across the native
     /// call and its record; creating calls run concurrently.
-    pub(in crate::ffi) fn begin_mint(&self) -> RwLockReadGuard<'_, ()> {
-        self.mint_gate.read().unwrap_or_else(|poison| poison.into_inner())
+    pub(in crate::ffi) fn begin_mint(&self) -> Mint<'_> {
+        let gate = self.mint_gate.read().unwrap_or_else(|poison| poison.into_inner());
+        let retired = Arc::default();
+        let mut entries = self.lock_entries();
+        entries.minting.retain(|mint| mint.strong_count() > 0);
+        entries.minting.push(Arc::downgrade(&retired));
+        Mint { _gate: gate, retired }
     }
 
     /// Record a FRESH lifetime in a locked table. Returns the new id
     /// and whether the record was *contended*: an existing entry for
     /// this numeric handle means the object is currently tracked as
-    /// alive, so this fresh record is racing another object's record.
+    /// alive, and one retired since `mint` began means the number may
+    /// have been reused, so this fresh record is racing another
+    /// object's record.
     /// The entry still updates to the newest id/owner, but the caller
     /// must poison its mint capture for the handle (report nothing).
     pub(in crate::ffi) fn record_fresh_in(
         &self,
+        mint: &Mint<'_>,
         entries: &mut ObjectLifetimeEntries,
         session: CkSessionHandle,
         object: CkObjectHandle,
@@ -111,8 +154,9 @@ impl ObjectLifetimeTable {
         // store ids in lock order: the last writer holds the newest
         // id (M-3).
         let id = self.next.fetch_add(1, Ordering::SeqCst);
-        let contended = entries.contains_key(&object.0);
-        entries.insert(object.0, ObjectLifetimeEntry { lifetime: id, owner: session.0 });
+        let retired = mint.retired.lock().unwrap_or_else(|poison| poison.into_inner());
+        let contended = entries.live.contains_key(&object.0) || retired.contains(&object.0);
+        entries.live.insert(object.0, ObjectLifetimeEntry { lifetime: id, owner: session.0 });
         (id, contended)
     }
 
@@ -129,11 +173,11 @@ impl ObjectLifetimeTable {
         session: CkSessionHandle,
         object: CkObjectHandle,
     ) -> u64 {
-        if let Some(entry) = entries.get(&object.0) {
+        if let Some(entry) = entries.get(object.0) {
             return entry.lifetime;
         }
         let id = self.next.fetch_add(1, Ordering::SeqCst);
-        entries.insert(object.0, ObjectLifetimeEntry { lifetime: id, owner: session.0 });
+        entries.live.insert(object.0, ObjectLifetimeEntry { lifetime: id, owner: session.0 });
         id
     }
 
@@ -157,7 +201,7 @@ impl ObjectLifetimeTable {
         _session: CkSessionHandle,
         object: CkObjectHandle,
     ) -> Option<u64> {
-        self.lock_entries().get(&object.0).map(|entry| entry.lifetime)
+        self.lock_entries().get(object.0).map(|entry| entry.lifetime)
     }
 
     /// Drop only entries owned by `session` in a locked table
@@ -166,7 +210,10 @@ impl ObjectLifetimeTable {
         entries: &mut ObjectLifetimeEntries,
         session: CkSessionHandle,
     ) {
-        entries.retain(|_, entry| entry.owner != session.0);
+        let owned = entries.live.iter().filter(|(_, entry)| entry.owner == session.0);
+        for handle in owned.map(|(handle, _)| *handle).collect::<Vec<_>>() {
+            entries.retire(handle);
+        }
     }
 
     // Kept as the self-locking record site modelled directly by tests.
@@ -192,12 +239,14 @@ impl ObjectLifetimeTable {
 impl super::FfiBackend {
     pub(in crate::ffi) fn record_object_lifetime_fresh_in(
         &self,
+        mint: &Mint<'_>,
         entries: &mut ObjectLifetimeEntries,
         session: CkSessionHandle,
         object: CkObjectHandle,
     ) {
         if object.0 != 0 {
-            let (id, contended) = self.object_lifetimes.record_fresh_in(entries, session, object);
+            let (id, contended) =
+                self.object_lifetimes.record_fresh_in(mint, entries, session, object);
             if contended {
                 // Fail-safe contention poison: this mint's record
                 // raced another object's live record for the same
@@ -226,7 +275,9 @@ impl super::FfiBackend {
         object: CkObjectHandle,
     ) {
         if object.0 != 0 {
+            let mint = self.object_lifetimes.begin_mint();
             self.record_object_lifetime_fresh_in(
+                &mint,
                 &mut self.object_lifetimes.lock_entries(),
                 session,
                 object,
@@ -262,6 +313,7 @@ impl super::FfiBackend {
     /// extraction set.
     pub(in crate::ffi) fn record_mechanism_output_lifetimes_in(
         &self,
+        mint: &Mint<'_>,
         entries: &mut ObjectLifetimeEntries,
         session: CkSessionHandle,
         params: &Option<pkcs11_proxy_ng_types::CkMechanismParams>,
@@ -272,14 +324,24 @@ impl super::FfiBackend {
             CkMechanismParams::Sp800108Kdf(params) => {
                 if let Some(keys) = params.additional_derived_keys_presence.as_present() {
                     for key in keys {
-                        self.record_object_lifetime_fresh_in(entries, session, key.key_handle);
+                        self.record_object_lifetime_fresh_in(
+                            mint,
+                            entries,
+                            session,
+                            key.key_handle,
+                        );
                     }
                 }
             }
             CkMechanismParams::Sp800108FeedbackKdf(params) => {
                 if let Some(keys) = params.additional_derived_keys_presence.as_present() {
                     for key in keys {
-                        self.record_object_lifetime_fresh_in(entries, session, key.key_handle);
+                        self.record_object_lifetime_fresh_in(
+                            mint,
+                            entries,
+                            session,
+                            key.key_handle,
+                        );
                     }
                 }
             }
@@ -290,15 +352,61 @@ impl super::FfiBackend {
                     params.client_key_handle,
                     params.server_key_handle,
                 ] {
-                    self.record_object_lifetime_fresh_in(entries, session, handle);
+                    self.record_object_lifetime_fresh_in(mint, entries, session, handle);
                 }
             }
             CkMechanismParams::WtlsKeyMat(params) => {
                 for handle in [params.mac_secret_handle, params.key_handle] {
-                    self.record_object_lifetime_fresh_in(entries, session, handle);
+                    self.record_object_lifetime_fresh_in(mint, entries, session, handle);
                 }
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OBJECT: CkObjectHandle = CkObjectHandle(43);
+    const CREATOR: CkSessionHandle = CkSessionHandle(1);
+    const OTHER: CkSessionHandle = CkSessionHandle(2);
+
+    /// While a creating call has yet to record its handle, the object is
+    /// destroyed, another session creates a token object under the same
+    /// number, and that session closes. The object is still there but no
+    /// longer tracked. Binding the first call to the number would let its
+    /// late cleanup destroy the other session's object.
+    #[test]
+    fn mint_does_not_bind_a_handle_that_was_retired_meanwhile() {
+        let table = ObjectLifetimeTable::default();
+        let slow = table.begin_mint();
+        {
+            let other = table.begin_mint();
+            table.record_fresh_in(&other, &mut table.lock_entries(), OTHER, OBJECT);
+        }
+        table.drop_session(OTHER);
+
+        let (_, contended) =
+            table.record_fresh_in(&slow, &mut table.lock_entries(), CREATOR, OBJECT);
+        assert!(contended, "the number has moved on to another object");
+    }
+
+    /// A number that was retired before the call began is free to reuse.
+    #[test]
+    fn mint_binds_a_handle_retired_before_it_began() {
+        let table = ObjectLifetimeTable::default();
+        let concurrent = table.begin_mint();
+        table.record_fresh_in(&table.begin_mint(), &mut table.lock_entries(), OTHER, OBJECT);
+        table.lock_entries().retire(OBJECT.0);
+
+        let mint = table.begin_mint();
+        let (_, contended) =
+            table.record_fresh_in(&mint, &mut table.lock_entries(), CREATOR, OBJECT);
+        assert!(!contended);
+        drop((concurrent, mint));
+        drop(table.begin_mint());
+        assert_eq!(table.lock_entries().minting.len(), 1, "finished calls are forgotten");
     }
 }
