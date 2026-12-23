@@ -462,6 +462,29 @@ impl TokenPolicy {
         token_serial: &str,
         class: CkObjectClass,
     ) -> bool {
+        self.class_grant_matches(identity, token_label, token_serial, |classes| {
+            classes.as_ref().is_none_or(|list| list.contains(&class))
+        })
+    }
+
+    /// Whether the identity is allowed objects of every class on the matched
+    /// token, for an object whose class cannot be determined.
+    pub fn allows_every_class(
+        &self,
+        identity: &AuthenticatedIdentity,
+        token_label: &str,
+        token_serial: &str,
+    ) -> bool {
+        self.class_grant_matches(identity, token_label, token_serial, Option::is_none)
+    }
+
+    fn class_grant_matches(
+        &self,
+        identity: &AuthenticatedIdentity,
+        token_label: &str,
+        token_serial: &str,
+        allows: impl Fn(&Option<Vec<CkObjectClass>>) -> bool,
+    ) -> bool {
         if matches!(identity, AuthenticatedIdentity::Unauthenticated) {
             return true;
         }
@@ -476,10 +499,7 @@ impl TokenPolicy {
                 if matching.is_empty() {
                     return true; // no grants matched → no restriction
                 }
-                matching.iter().any(|g| match &g.classes {
-                    None => true,
-                    Some(list) => list.contains(&class),
-                })
+                matching.iter().any(|g| allows(&g.classes))
             }
         }
     }

@@ -14,9 +14,7 @@ use super::super::auth::request_identity::identity_from_request;
 use super::super::context_manager::{ClientContextId, ContextManager, ObjectMetadata};
 use super::super::handle_map::VirtualHandle;
 use super::HandlerContext;
-use super::service_utils::{
-    context_exists, resolve_object_authz_context, spawn_backend, template_declared_class,
-};
+use super::service_utils::{context_exists, resolve_object_authz_context, spawn_backend};
 
 pub(super) async fn context_identity(
     ctx_mgr: &Arc<ContextManager>,
@@ -279,41 +277,62 @@ pub(super) async fn mechanism_permitted(
     ctx.token_policy.allows_mechanism(&identity, &label, &serial, mech)
 }
 
+/// What a template without `CKA_CLASS` says about the object it creates.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum UndeclaredClass {
+    /// Create fails in the provider (`CKR_TEMPLATE_INCOMPLETE`), and copy keeps
+    /// the class of its source, which passed the USE gate.
+    ProviderDecides,
+    /// The operation makes objects of this class.
+    Implied(CkObjectClass),
+    /// Unwrap: the key's `CKA_UNWRAP_TEMPLATE` or the provider sets the class.
+    Unknown,
+}
+
 /// Whether the principal may MINT an object of the template's class
 /// (W1-L7-05): the mint-time companion to the USE-time class gate in
 /// `gate_object_handle`, closing the "persist a denied-class token
 /// object, use it never" hole.
 ///
-/// `template` is the mint template view; `default_class` is the
-/// operation's implied class when its templates conventionally omit
-/// `CKA_CLASS` (`generate_key`/`derive_key` → `SECRET_KEY`;
-/// `generate_key_pair` checks each template with `PUBLIC_KEY` /
-/// `PRIVATE_KEY`). `create`/`copy` pass `None`: a copy without a class
-/// override inherits its (USE-allowed) source's class, and a create
-/// without `CKA_CLASS` is rejected by the backend itself
-/// (`CKR_TEMPLATE_INCOMPLETE`) — nothing persists either way, so an
-/// unknowable class falls through to the backend verdict instead of
-/// inventing a refusal (transparency; the USE-time gate fail-closes on
-/// unknown class regardless).
+/// Every `CKA_CLASS` entry must be granted, because providers differ in which
+/// of several they use. An entry that is not a ulong is sent on as it is, so
+/// the provider may read a class from it that this gate cannot see: that, like
+/// [`UndeclaredClass::Unknown`], needs a grant without a class restriction.
 pub(super) async fn class_mint_permitted(
     ctx: &HandlerContext,
     ctx_id: &ClientContextId,
     virtual_session: u64,
     template: &[CkAttribute],
-    default_class: Option<CkObjectClass>,
+    undeclared: UndeclaredClass,
 ) -> bool {
     if !ctx.token_policy.per_class_active() {
         return true; // transparent when no class grants configured
     }
-    let Some(class) = template_declared_class(template).or(default_class) else {
-        return true; // unknowable class: backend decides (see above)
-    };
+    // `None` is a class this gate cannot tell.
+    let mut classes: Vec<Option<CkObjectClass>> = template
+        .iter()
+        .filter(|attr| attr.attr_type == CkAttributeType::CLASS)
+        .map(|attr| match attr.value {
+            Some(CkAttributeValue::Ulong(class)) => Some(CkObjectClass(class)),
+            _ => None,
+        })
+        .collect();
+    if classes.is_empty() {
+        classes.push(match undeclared {
+            UndeclaredClass::ProviderDecides => return true,
+            UndeclaredClass::Implied(class) => Some(class),
+            UndeclaredClass::Unknown => None,
+        });
+    }
     let Some((identity, label, serial)) =
         resolve_object_authz_context(ctx, ctx_id, virtual_session).await
     else {
         return false; // fail-closed: context/slot/token unavailable
     };
-    ctx.token_policy.allows_class(&identity, &label, &serial, class)
+    classes.into_iter().all(|class| match class {
+        Some(class) => ctx.token_policy.allows_class(&identity, &label, &serial, class),
+        None => ctx.token_policy.allows_every_class(&identity, &label, &serial),
+    })
 }
 
 /// A2 ownership gate (pure core): decide whether a request bearing a
@@ -1019,6 +1038,91 @@ mod tests {
 
     // --- class_mint_permitted (W1-L7-05) ---
 
+    /// The provider reads `CKA_CLASS` from whatever bytes it gets and may use
+    /// any of several entries, so a confined principal may send only entries
+    /// that are all readable here and all granted.
+    #[tokio::test]
+    async fn class_mint_checks_every_class_entry_in_every_encoding() {
+        let entry = |value| CkAttribute { attr_type: CkAttributeType::CLASS, value };
+        let ulong = |class: CkObjectClass| entry(Some(CkAttributeValue::Ulong(class.0)));
+        let raw = CkObjectClass::PRIVATE_KEY.0.to_ne_bytes().to_vec();
+        let granted = ulong(CkObjectClass::SECRET_KEY);
+        let denied = ulong(CkObjectClass::PRIVATE_KEY);
+        let templates = [
+            vec![entry(Some(CkAttributeValue::Bytes(raw.clone().into())))],
+            vec![entry(Some(CkAttributeValue::String(raw.into())))],
+            vec![entry(Some(CkAttributeValue::Bool(true)))],
+            vec![entry(None)],
+            vec![granted.clone(), denied.clone()],
+            vec![denied, granted.clone()],
+            vec![granted.clone(), entry(None)],
+        ];
+
+        let confined = policy_with_class_grant(MTLS_IDENTITY, vec!["secret_key".into()]);
+        let (ctx, ctx_id, session) = setup_extract_test(confined, Some(MTLS_IDENTITY.into())).await;
+        for template in &templates {
+            for undeclared in [
+                UndeclaredClass::ProviderDecides,
+                UndeclaredClass::Implied(CkObjectClass::SECRET_KEY),
+                UndeclaredClass::Unknown,
+            ] {
+                assert!(
+                    !class_mint_permitted(&ctx, &ctx_id, session, template, undeclared).await,
+                    "{template:?} {undeclared:?}"
+                );
+            }
+        }
+        let twice = [granted.clone(), granted];
+        assert!(
+            class_mint_permitted(&ctx, &ctx_id, session, &twice, UndeclaredClass::Unknown).await,
+            "granted entries stay the provider's business"
+        );
+    }
+
+    /// Class grants of one principal must not change what another one, who has
+    /// no class restriction, gets from the provider.
+    #[tokio::test]
+    async fn class_mint_leaves_unconfined_principals_to_the_provider() {
+        let mut policy = AuthConfig {
+            allow_all_authenticated: false,
+            anonymous_principal: None,
+            policy: Vec::new(),
+        };
+        for (identity, classes) in
+            [(MTLS_IDENTITY, None), ("uid=4242", Some(vec!["secret_key".to_string()]))]
+        {
+            policy.policy.push(PolicyEntry {
+                identity: identity.into(),
+                tokens: TokenAccessSpec::Specific(vec![GrantSpec::Rich(RichGrantConfig {
+                    token: "label:MockToken".into(),
+                    classes,
+                    mechanisms: None,
+                    extract: ExtractPolicyConfig::Allow,
+                    objects: None,
+                })]),
+            });
+        }
+        let policy = TokenPolicy::from_config(&policy).unwrap();
+        assert!(policy.per_class_active());
+        let (ctx, ctx_id, session) = setup_extract_test(policy, Some(MTLS_IDENTITY.into())).await;
+        let unreadable = [CkAttribute { attr_type: CkAttributeType::CLASS, value: None }];
+        for template in [&unreadable[..], &[]] {
+            assert!(
+                class_mint_permitted(&ctx, &ctx_id, session, template, UndeclaredClass::Unknown)
+                    .await
+            );
+        }
+    }
+
+    /// The unwrapping key's `CKA_UNWRAP_TEMPLATE` can set the class, so an
+    /// unwrap template without one says nothing about what will be created.
+    #[tokio::test]
+    async fn class_mint_denies_an_unknown_class_to_confined_principals() {
+        let confined = policy_with_class_grant(MTLS_IDENTITY, vec!["secret_key".into()]);
+        let (ctx, ctx_id, session) = setup_extract_test(confined, Some(MTLS_IDENTITY.into())).await;
+        assert!(!class_mint_permitted(&ctx, &ctx_id, session, &[], UndeclaredClass::Unknown).await);
+    }
+
     fn policy_with_class_grant(identity: &str, classes: Vec<String>) -> TokenPolicy {
         TokenPolicy::from_config(&AuthConfig {
             allow_all_authenticated: false,
@@ -1055,7 +1159,7 @@ mod tests {
                 &ctx_id,
                 session,
                 &class_template(CkObjectClass::DATA),
-                None
+                UndeclaredClass::ProviderDecides,
             )
             .await,
             "class outside the grant must be denied at mint"
@@ -1072,7 +1176,7 @@ mod tests {
                 &ctx_id,
                 session,
                 &class_template(CkObjectClass::SECRET_KEY),
-                None
+                UndeclaredClass::ProviderDecides,
             )
             .await,
             "listed class must be permitted at mint"
@@ -1086,13 +1190,25 @@ mod tests {
         let policy = policy_with_class_grant(MTLS_IDENTITY, vec!["secret_key".into()]);
         let (ctx, ctx_id, session) = setup_extract_test(policy, Some(MTLS_IDENTITY.into())).await;
         assert!(
-            class_mint_permitted(&ctx, &ctx_id, session, &[], Some(CkObjectClass::SECRET_KEY))
-                .await,
+            class_mint_permitted(
+                &ctx,
+                &ctx_id,
+                session,
+                &[],
+                UndeclaredClass::Implied(CkObjectClass::SECRET_KEY)
+            )
+            .await,
             "allowed default class must be permitted"
         );
         assert!(
-            !class_mint_permitted(&ctx, &ctx_id, session, &[], Some(CkObjectClass::PRIVATE_KEY))
-                .await,
+            !class_mint_permitted(
+                &ctx,
+                &ctx_id,
+                session,
+                &[],
+                UndeclaredClass::Implied(CkObjectClass::PRIVATE_KEY)
+            )
+            .await,
             "denied default class must be refused"
         );
     }
@@ -1105,7 +1221,8 @@ mod tests {
         let policy = policy_with_class_grant(MTLS_IDENTITY, vec!["secret_key".into()]);
         let (ctx, ctx_id, session) = setup_extract_test(policy, Some(MTLS_IDENTITY.into())).await;
         assert!(
-            class_mint_permitted(&ctx, &ctx_id, session, &[], None).await,
+            class_mint_permitted(&ctx, &ctx_id, session, &[], UndeclaredClass::ProviderDecides)
+                .await,
             "unknowable class must fall through to the backend verdict"
         );
     }
@@ -1121,7 +1238,7 @@ mod tests {
                 &ctx_id,
                 session,
                 &class_template(CkObjectClass::DATA),
-                None
+                UndeclaredClass::ProviderDecides,
             )
             .await,
             "gate off must permit any class"
@@ -1139,7 +1256,7 @@ mod tests {
                 &ctx_id,
                 session,
                 &class_template(CkObjectClass::DATA),
-                None
+                UndeclaredClass::ProviderDecides,
             )
             .await,
             "unauthenticated peer must always be permitted (class grants are opt-in)"

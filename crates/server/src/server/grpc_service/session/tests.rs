@@ -5819,9 +5819,10 @@ async fn mint_gate_allows_imported_keys_of_listed_class() {
     let policy = mint_policy_with_classes(vec!["secret_key".into()]);
     let (ctx, ctx_id, session, mock) = setup_mint_test(policy).await;
     let key = mint_operand_key(&ctx, &ctx_id, session, &mock, CkObjectClass::SECRET_KEY).await;
+    let template = [mint_class_attr(CkObjectClass::SECRET_KEY)];
 
     for (operation, ck_rv, _) in
-        import_key_with_every_operation(&ctx, &ctx_id, session, key, &[]).await
+        import_key_with_every_operation(&ctx, &ctx_id, session, key, &template).await
     {
         assert_ne!(
             ck_rv,

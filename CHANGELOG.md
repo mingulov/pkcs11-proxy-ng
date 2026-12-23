@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the token this way, although it could not use it afterwards. The call now
   returns `CKR_ATTRIBUTE_VALUE_INVALID`, as it does for create, copy, generate
   and derive.
+- The same check, for every operation, now covers a `CKA_CLASS` that a modified
+  client sends in another encoding or more than once.
+- An identity with a class grant must name `CKA_CLASS` when it unwraps a key,
+  because the unwrapping key can set another class.
 
 ## [0.3.2] - 2026-12-24
 
