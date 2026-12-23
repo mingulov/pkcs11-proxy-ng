@@ -1717,17 +1717,7 @@ pub(super) async fn resolve_session_and_two_objects(
 /// be evicted on session close. The bool may arrive as a typed `Bool`, a raw
 /// `CK_BBOOL` byte, or a ulong, so all encodings are accepted (B2).
 pub(super) fn template_declares_token_object(template: &[CkAttribute]) -> bool {
-    template.iter().any(|attr| {
-        attr.attr_type == CkAttributeType::TOKEN
-            && match &attr.value {
-                Some(CkAttributeValue::Bool(b)) => *b,
-                Some(CkAttributeValue::Bytes(bytes)) => {
-                    bytes.expose(|raw| raw.first().is_some_and(|&b| b != 0))
-                }
-                Some(CkAttributeValue::Ulong(u)) => *u != 0,
-                _ => false,
-            }
-    })
+    template_declares(template, CkAttributeType::TOKEN)
 }
 
 /// True when `template` declares `CKA_PRIVATE` as a true value — i.e. a private
@@ -1735,16 +1725,19 @@ pub(super) fn template_declares_token_object(template: &[CkAttribute]) -> bool {
 /// Accepts every bool encoding (`Bool`, raw `CK_BBOOL` byte, ulong) exactly
 /// like [`template_declares_token_object`] (D6(1)).
 pub(super) fn template_declares_private_object(template: &[CkAttribute]) -> bool {
-    template.iter().any(|attr| {
-        attr.attr_type == CkAttributeType::PRIVATE
-            && match &attr.value {
-                Some(CkAttributeValue::Bool(b)) => *b,
-                Some(CkAttributeValue::Bytes(bytes)) => {
-                    bytes.expose(|raw| raw.first().is_some_and(|&b| b != 0))
-                }
-                Some(CkAttributeValue::Ulong(u)) => *u != 0,
-                _ => false,
-            }
+    template_declares(template, CkAttributeType::PRIVATE)
+}
+
+/// Whether any `flag` entry is true. The value may arrive in any wire type, and
+/// the provider gets the same bytes from each.
+fn template_declares(template: &[CkAttribute], flag: CkAttributeType) -> bool {
+    template.iter().filter(|attr| attr.attr_type == flag).any(|attr| match &attr.value {
+        Some(CkAttributeValue::Bool(b)) => *b,
+        Some(CkAttributeValue::Ulong(u)) => *u != 0,
+        Some(CkAttributeValue::Bytes(raw) | CkAttributeValue::String(raw)) => {
+            raw.expose(|raw| raw.first().is_some_and(|&b| b != 0))
+        }
+        Some(CkAttributeValue::NestedTemplate(_)) | None => false,
     })
 }
 
@@ -2385,6 +2378,29 @@ mod tests {
                 expected,
                 "template {template:?}"
             );
+        }
+    }
+
+    /// The provider gets the same bytes whichever wire type carried them, so a
+    /// true value must be seen as true in all of them.
+    #[test]
+    fn template_flags_are_read_from_every_value_type() {
+        type Declares = fn(&[CkAttribute]) -> bool;
+        for (attr_type, declares) in [
+            (CkAttributeType::PRIVATE, template_declares_private_object as Declares),
+            (CkAttributeType::TOKEN, template_declares_token_object as Declares),
+        ] {
+            for byte in [0u8, 1] {
+                for value in [
+                    CkAttributeValue::Bool(byte == 1),
+                    CkAttributeValue::Ulong(byte.into()),
+                    CkAttributeValue::Bytes(vec![byte].into()),
+                    CkAttributeValue::String(vec![byte].into()),
+                ] {
+                    let template = [CkAttribute { attr_type, value: Some(value) }];
+                    assert_eq!(declares(&template), byte == 1, "{template:?}");
+                }
+            }
         }
     }
 
