@@ -1511,14 +1511,14 @@ pub(super) async fn gate_object_handle(
     backend_object
 }
 
+/// For a key handle: the provider answers for a destroyed or unknown key.
 pub(super) async fn resolve_session_and_key(
     ctx: &HandlerContext,
     ctx_id: &ClientContextId,
     session_handle: u64,
     key_handle: u64,
 ) -> Result<(CkSessionHandle, CkObjectHandle), CkRv> {
-    resolve_session_and_handle(ctx, ctx_id, session_handle, key_handle, CkRv::KEY_HANDLE_INVALID)
-        .await
+    resolve_session_and_handle(ctx, ctx_id, session_handle, key_handle, None).await
 }
 
 async fn resolve_session_and_handle(
@@ -1526,7 +1526,7 @@ async fn resolve_session_and_handle(
     ctx_id: &ClientContextId,
     session_handle: u64,
     object_handle: u64,
-    stale_rv: CkRv,
+    destroyed_rv: Option<CkRv>,
 ) -> Result<(CkSessionHandle, CkObjectHandle), CkRv> {
     let Some((session, suspended, key, destroyed)) = ctx
         .context_manager
@@ -1552,20 +1552,20 @@ async fn resolve_session_and_handle(
         (None, Some(_)) => return Err(CkRv::FUNCTION_FAILED),
         (None, None) => return Err(CkRv::SESSION_HANDLE_INVALID),
     };
-    // T20 tombstone: a virtual handle removed by an explicit C_DestroyObject
-    // names a definitively-gone object — answer the handle-invalid family
-    // locally instead of forwarding 0 (whose backend verdict is
-    // backend-specific: bouncyhsm answers DEVICE_ERROR on copy-of-0 but
-    // OBJECT_HANDLE_INVALID on copy-of-destroyed). Never-existed handles
-    // still forward 0 so the backend decides error priority.
-    if key.is_none() && destroyed {
-        return Err(stale_rv);
+    // T20 tombstone: the object is certainly gone, and `destroyed_rv` is what
+    // providers answer for it. Handle 0 is not always equivalent: bouncyhsm
+    // answered copy-of-0 with DEVICE_ERROR.
+    if key.is_none()
+        && destroyed
+        && let Some(rv) = destroyed_rv
+    {
+        return Err(rv);
     }
-    // When the key handle is unknown to the proxy (not in the mapping),
-    // forward CK_INVALID_HANDLE (0) to the backend rather than returning
-    // CKR_KEY_HANDLE_INVALID locally.  This preserves transparency: the
-    // backend decides the error priority (e.g., CKR_FUNCTION_NOT_SUPPORTED
-    // vs CKR_KEY_HANDLE_INVALID).
+    // Any other handle the proxy does not know goes to the provider as
+    // CK_INVALID_HANDLE (0), so that the provider decides the error and its
+    // priority. That includes destroyed keys: providers disagree on the code
+    // (CKR_KEY_HANDLE_INVALID, CKR_OBJECT_HANDLE_INVALID, or one for the role
+    // of the key), but give the same one for 0.
     let backend_key = key.map_or(CkObjectHandle(0), |h| CkObjectHandle(h.0 as u64));
     // D6(1): a logically-logged-out caller must not USE a private object even
     // when the shared backend token is logged in by other tenants. Unknown
@@ -1603,16 +1603,15 @@ pub(super) async fn resolve_session_and_object(
     session_handle: u64,
     object_handle: u64,
 ) -> Result<(CkSessionHandle, CkObjectHandle), CkRv> {
-    // W1-L11-05: one shared implementation behind both names (same
-    // forward-0, tombstone, D6(1) authn, and per-object/class gate); the
-    // names differ only in the tombstone RV flavor (key vs object) for
-    // call-site clarity.
+    // W1-L11-05: one shared implementation behind both names (same forward-0,
+    // D6(1) authn, and per-object/class gate); only the answer for a destroyed
+    // handle differs.
     resolve_session_and_handle(
         ctx,
         ctx_id,
         session_handle,
         object_handle,
-        CkRv::OBJECT_HANDLE_INVALID,
+        Some(CkRv::OBJECT_HANDLE_INVALID),
     )
     .await
 }
@@ -1624,20 +1623,18 @@ pub(super) async fn resolve_session_and_two_objects(
     first_object_handle: u64,
     second_object_handle: u64,
 ) -> Result<(CkSessionHandle, CkObjectHandle, CkObjectHandle), CkRv> {
-    let Some((session, suspended, first_object, second_object, first_destroyed, second_destroyed)) =
-        ctx.context_manager
-            .get_context(ctx_id, |c| {
-                let virt = VirtualHandle(session_handle);
-                (
-                    c.session_handles.resolve(virt),
-                    c.session_handles.suspended_backend(virt),
-                    c.object_handles.resolve(VirtualHandle(first_object_handle)),
-                    c.object_handles.resolve(VirtualHandle(second_object_handle)),
-                    c.destroyed_objects.contains(&VirtualHandle(first_object_handle)),
-                    c.destroyed_objects.contains(&VirtualHandle(second_object_handle)),
-                )
-            })
-            .await
+    let Some((session, suspended, first_object, second_object)) = ctx
+        .context_manager
+        .get_context(ctx_id, |c| {
+            let virt = VirtualHandle(session_handle);
+            (
+                c.session_handles.resolve(virt),
+                c.session_handles.suspended_backend(virt),
+                c.object_handles.resolve(VirtualHandle(first_object_handle)),
+                c.object_handles.resolve(VirtualHandle(second_object_handle)),
+            )
+        })
+        .await
     else {
         return Err(CkRv::CRYPTOKI_NOT_INITIALIZED);
     };
@@ -1648,17 +1645,8 @@ pub(super) async fn resolve_session_and_two_objects(
         (None, Some(_)) => return Err(CkRv::FUNCTION_FAILED),
         (None, None) => return Err(CkRv::SESSION_HANDLE_INVALID),
     };
-    // T20 tombstones (both handles are keys on the wrap/unwrap path): a
-    // destroyed handle answers KEY_HANDLE_INVALID locally instead of
-    // forwarding 0; never-existed handles still forward 0.
-    if first_object.is_none() && first_destroyed {
-        return Err(CkRv::KEY_HANDLE_INVALID);
-    }
-    if second_object.is_none() && second_destroyed {
-        return Err(CkRv::KEY_HANDLE_INVALID);
-    }
-    // Forward CK_INVALID_HANDLE to backend when either object is unknown; see
-    // resolve_session_and_key for rationale. Local context/session validation
+    // Forward CK_INVALID_HANDLE to backend when either key is unknown or
+    // destroyed; see resolve_session_and_handle for rationale. Local context/session validation
     // remains explicit; backend-visible object handle priority stays backend-owned.
     let first_backend_object =
         first_object.map_or(CkObjectHandle(0), |h| CkObjectHandle(h.0 as u64));

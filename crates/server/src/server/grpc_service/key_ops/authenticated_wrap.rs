@@ -169,7 +169,7 @@ async fn unwrap_key_authenticated_impl(
     let mut req = request.into_inner();
     let ctx_id = ClientContextId(std::mem::take(&mut req.client_context_id));
 
-    let (session, unwrapping_key) = match super::super::service_utils::resolve_session_and_object(
+    let (session, unwrapping_key) = match super::super::service_utils::resolve_session_and_key(
         ctx,
         &ctx_id,
         req.session_handle,
