@@ -5631,6 +5631,206 @@ async fn mint_gate_denies_derive_key_of_denied_class() {
     assert_eq!(resp.key_handle, 0);
 }
 
+/// A public object of `class` that passes the USE gate, to act as the
+/// unwrapping or KEM key of the call under test.
+async fn mint_operand_key(
+    ctx: &HandlerContext,
+    ctx_id: &ClientContextId,
+    session: u64,
+    mock: &MockBackend,
+    class: CkObjectClass,
+) -> u64 {
+    use pkcs11_proxy_ng_backend::mock::MockAttributeSlot;
+
+    let key = crate::server::grpc_service::object::create_object(
+        ctx,
+        Request::new(pkcs11_proxy_ng_proto::CreateObjectRequest {
+            client_context_id: ctx_id.0.clone(),
+            session_handle: session,
+            template: vec![mint_class_attr(class), mint_public_attr()],
+            template_null: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .object_handle;
+    assert_ne!(key, 0, "setup: the operand key must be allowed");
+    let backend_key = ctx
+        .context_manager
+        .get_context(ctx_id, |c| c.object_handles.resolve(VirtualHandle(key)))
+        .await
+        .unwrap()
+        .unwrap();
+    for (attr, value) in [
+        (CkAttributeType::CLASS, CkAttributeValue::Ulong(class.0)),
+        (CkAttributeType::TOKEN, CkAttributeValue::Bool(false)),
+        (CkAttributeType::UNIQUE_ID, CkAttributeValue::Bytes(b"operand-uid".to_vec().into())),
+    ] {
+        mock.set_attribute(
+            CkObjectHandle(backend_key.0 as u64),
+            attr,
+            MockAttributeSlot::Value(value),
+        );
+    }
+    key
+}
+
+/// Runs every operation that creates a key from wrapped or encapsulated
+/// material and returns `(operation, ck_rv, key handle)` for each.
+async fn import_key_with_every_operation(
+    ctx: &HandlerContext,
+    ctx_id: &ClientContextId,
+    session: u64,
+    key: u64,
+    template: &[pkcs11_proxy_ng_proto::Attribute],
+) -> Vec<(&'static str, u64, u64)> {
+    use crate::server::grpc_service::key_ops;
+
+    let mechanism = || {
+        Some(pkcs11_proxy_ng_proto::Mechanism {
+            mechanism_type: CkMechanismType::RSA_PKCS.0,
+            params: None,
+            parameter_encoding_version: 0,
+        })
+    };
+    let mut results = Vec::new();
+
+    let resp = key_ops::unwrap_key(
+        ctx,
+        Request::new(pkcs11_proxy_ng_proto::UnwrapKeyRequest {
+            client_context_id: ctx_id.0.clone(),
+            session_handle: session,
+            mechanism: mechanism(),
+            unwrapping_key_handle: key,
+            wrapped_key: vec![7; 16],
+            template: template.to_vec(),
+            wrapped_key_null_len: None,
+            template_null: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    results.push(("C_UnwrapKey", resp.ck_rv, resp.key_handle));
+
+    let resp = key_ops::unwrap_key_authenticated(
+        ctx,
+        Request::new(pkcs11_proxy_ng_proto::UnwrapKeyAuthenticatedRequest {
+            client_context_id: ctx_id.0.clone(),
+            session_handle: session,
+            mechanism: mechanism(),
+            unwrapping_key_handle: key,
+            wrapped_key: vec![7; 16],
+            template: template.to_vec(),
+            associated_data: vec![],
+            wrapped_key_null_len: None,
+            associated_data_null_len: None,
+            authenticated_parameters: None,
+            template_null: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    results.push(("C_UnwrapKeyAuthenticated", resp.ck_rv, resp.key_handle));
+
+    let resp = key_ops::encapsulate_key(
+        ctx,
+        Request::new(pkcs11_proxy_ng_proto::EncapsulateKeyRequest {
+            client_context_id: ctx_id.0.clone(),
+            session_handle: session,
+            mechanism: mechanism(),
+            public_key_handle: key,
+            template: template.to_vec(),
+            template_null: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    results.push(("C_EncapsulateKey", resp.ck_rv, resp.key_handle));
+
+    let resp = key_ops::encapsulate_key_exact(
+        ctx,
+        Request::new(pkcs11_proxy_ng_proto::EncapsulateKeyExactRequest {
+            client_context_id: ctx_id.0.clone(),
+            session_handle: session,
+            mechanism: mechanism(),
+            public_key_handle: key,
+            template: template.to_vec(),
+            output_spec: Some(pkcs11_proxy_ng_proto::OutputBufferSpec {
+                buffer_present: true,
+                buffer_len: 1024,
+                length_pointer_null: false,
+            }),
+            exact_output_effects_version: 1,
+            template_null: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .result
+    .expect("exact result");
+    results.push(("C_EncapsulateKey (exact)", resp.ck_rv, resp.object_handle));
+
+    let resp = key_ops::decapsulate_key(
+        ctx,
+        Request::new(pkcs11_proxy_ng_proto::DecapsulateKeyRequest {
+            client_context_id: ctx_id.0.clone(),
+            session_handle: session,
+            mechanism: mechanism(),
+            private_key_handle: key,
+            template: template.to_vec(),
+            ciphertext: vec![9; 16],
+            ciphertext_null_len: None,
+            template_null: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    results.push(("C_DecapsulateKey", resp.ck_rv, resp.key_handle));
+
+    results
+}
+
+#[tokio::test]
+async fn mint_gate_denies_imported_keys_of_denied_class() {
+    // The operand key's class is allowed, so only the class of the key being
+    // created can be refused: declared in the template, or implied.
+    for template in [vec![mint_class_attr(CkObjectClass::SECRET_KEY)], vec![]] {
+        let policy = mint_policy_with_classes(vec!["data".into()]);
+        let (ctx, ctx_id, session, mock) = setup_mint_test(policy).await;
+        let key = mint_operand_key(&ctx, &ctx_id, session, &mock, CkObjectClass::DATA).await;
+
+        let results = import_key_with_every_operation(&ctx, &ctx_id, session, key, &template).await;
+
+        let denied = CkRv::ATTRIBUTE_VALUE_INVALID.0;
+        let expected: Vec<_> = results.iter().map(|(op, _, _)| (*op, denied, 0)).collect();
+        assert_eq!(results, expected, "template: {template:?}");
+        assert_eq!(mock.live_object_count(), 1, "a denied import must create nothing");
+    }
+}
+
+#[tokio::test]
+async fn mint_gate_allows_imported_keys_of_listed_class() {
+    let policy = mint_policy_with_classes(vec!["secret_key".into()]);
+    let (ctx, ctx_id, session, mock) = setup_mint_test(policy).await;
+    let key = mint_operand_key(&ctx, &ctx_id, session, &mock, CkObjectClass::SECRET_KEY).await;
+
+    for (operation, ck_rv, _) in
+        import_key_with_every_operation(&ctx, &ctx_id, session, key, &[]).await
+    {
+        assert_ne!(
+            ck_rv,
+            CkRv::ATTRIBUTE_VALUE_INVALID.0,
+            "{operation}: a listed class must reach the provider"
+        );
+    }
+}
+
 /// Q01 blocking concern: a close-all whose members are all suspended by
 /// in-flight singular closes must not report OK — their fate is owned
 /// elsewhere and unknown here, so the batch answers outcome-ambiguous

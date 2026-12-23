@@ -15,9 +15,9 @@ use std::sync::Arc;
 use tonic::{Request, Response, Status};
 
 use pkcs11_proxy_ng_types::shape_descriptors::Operation;
-use pkcs11_proxy_ng_types::{CkObjectHandle, CkOutputBufferSpec, CkRv};
+use pkcs11_proxy_ng_types::{CkObjectClass, CkObjectHandle, CkOutputBufferSpec, CkRv};
 
-use super::super::authorization::mechanism_permitted;
+use super::super::authorization::{class_mint_permitted, mechanism_permitted};
 use super::super::convert_template_opt;
 use super::super::mechanism_handles::remap_mechanism_handles;
 use super::super::mechanism_input::{
@@ -155,6 +155,24 @@ pub(crate) async fn encapsulate_key(
     {
         return Ok(Response::new(pkcs11_proxy_ng_proto::EncapsulateKeyResponse {
             ck_rv: rv.0,
+            ciphertext: Vec::new(),
+            key_handle: 0,
+        }));
+    }
+
+    // W1-L7-05: mint-time class gate (implied SECRET_KEY when CKA_CLASS is
+    // omitted), before the backend runs.
+    if !class_mint_permitted(
+        ctx,
+        &ctx_id,
+        req.session_handle,
+        template_view,
+        Some(CkObjectClass::SECRET_KEY),
+    )
+    .await
+    {
+        return Ok(Response::new(pkcs11_proxy_ng_proto::EncapsulateKeyResponse {
+            ck_rv: CkRv::ATTRIBUTE_VALUE_INVALID.0,
             ciphertext: Vec::new(),
             key_handle: 0,
         }));
@@ -341,6 +359,23 @@ pub(crate) async fn decapsulate_key(
     {
         return Ok(Response::new(pkcs11_proxy_ng_proto::DecapsulateKeyResponse {
             ck_rv: rv.0,
+            key_handle: 0,
+        }));
+    }
+
+    // W1-L7-05: mint-time class gate (implied SECRET_KEY when CKA_CLASS is
+    // omitted), before the backend runs.
+    if !class_mint_permitted(
+        ctx,
+        &ctx_id,
+        req.session_handle,
+        template_view,
+        Some(CkObjectClass::SECRET_KEY),
+    )
+    .await
+    {
+        return Ok(Response::new(pkcs11_proxy_ng_proto::DecapsulateKeyResponse {
+            ck_rv: CkRv::ATTRIBUTE_VALUE_INVALID.0,
             key_handle: 0,
         }));
     }
@@ -592,6 +627,29 @@ pub(crate) async fn encapsulate_key_exact(
                 apply_returned_len: Some(false),
                 apply_object_handle: Some(false),
                 ck_rv: rv.0,
+                returned_len: 0,
+                value: None,
+                object_handle: 0,
+            }),
+        }));
+    }
+
+    // W1-L7-05: mint-time class gate (implied SECRET_KEY when CKA_CLASS is
+    // omitted), before the backend runs.
+    if !class_mint_permitted(
+        ctx,
+        &ctx_id,
+        req.session_handle,
+        template_view,
+        Some(CkObjectClass::SECRET_KEY),
+    )
+    .await
+    {
+        return Ok(Response::new(pkcs11_proxy_ng_proto::EncapsulateKeyExactResponse {
+            result: Some(pkcs11_proxy_ng_proto::OutputAndHandleResult {
+                apply_returned_len: Some(false),
+                apply_object_handle: Some(false),
+                ck_rv: CkRv::ATTRIBUTE_VALUE_INVALID.0,
                 returned_len: 0,
                 value: None,
                 object_handle: 0,
