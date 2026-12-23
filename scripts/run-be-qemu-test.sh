@@ -16,7 +16,8 @@
 #   4. shim lib + shim integration tests (in-process mock daemons over gRPC,
 #      cross-ABI bridge in both width directions, D6 refusal both ways).
 #   5. server package default set (lib + mock-based integration targets).
-#   6. The ignored C-ABI suite against the cross-built shim cdylib.
+#   6. The ignored C-ABI suite against the cross-built shim cdylib, minus the
+#      test that needs a patched SoftHSM2.
 #
 # Exclusion list (documented, stable):
 #   * backend `native_stop*` / `native_domain*` / `constructor_child*` —
@@ -219,10 +220,12 @@ if [[ "$RUN_MODE" == "docker" ]]; then
         ${BE_EXTRA_DOCKER_ARGS:-} \
         "$IMAGE" \
         cargo test --target "$TARGET" -p pkcs11-proxy-ng \
-            --test shim_c_abi_mechanism_out_test -- --ignored
+            --test shim_c_abi_mechanism_out_test -- --ignored \
+            --skip loaded_shim_writes_back_real_backend_gcm_iv_to_caller_stack
 else
     PKCS11_PROXY_SHIM_LIB="$SHIM_SO" be_cargo test --target "$TARGET" -p pkcs11-proxy-ng \
-        --test shim_c_abi_mechanism_out_test -- --ignored
+        --test shim_c_abi_mechanism_out_test -- --ignored \
+        --skip loaded_shim_writes_back_real_backend_gcm_iv_to_caller_stack
 fi
 
 echo "[be-qemu] ALL GREEN on $TARGET."

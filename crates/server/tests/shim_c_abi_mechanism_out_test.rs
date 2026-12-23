@@ -60,6 +60,12 @@ impl Drop for FinalizeOnDrop {
     }
 }
 
+/// These tests run only when asked for, so a missing shim is a failure.
+fn require_shim_library() -> PathBuf {
+    find_shim_library()
+        .expect("shim library not found; run cargo build -p pkcs11-proxy-ng-shim first")
+}
+
 fn find_shim_library() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PKCS11_PROXY_SHIM_LIB")
         && !path.is_empty()
@@ -105,13 +111,7 @@ impl Drop for EnvRestore {
 #[ignore = "requires a built libpkcs11_proxy_ng_shim.so; run cargo build -p pkcs11-proxy-ng-shim first"]
 async fn loaded_shim_does_not_export_digest_xof_out_of_band_symbols() {
     let _guard = SHIM_C_ABI_LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    let Some(shim_path) = find_shim_library() else {
-        eprintln!(
-            "[shim_c_abi_mechanism_out_test] shim library not found; \
-             run cargo build -p pkcs11-proxy-ng-shim first"
-        );
-        return;
-    };
+    let shim_path = require_shim_library();
 
     unsafe {
         let lib = Library::new(&shim_path).expect("dlopen shim library");
@@ -139,13 +139,7 @@ async fn loaded_shim_does_not_export_digest_xof_out_of_band_symbols() {
 #[ignore = "requires a built libpkcs11_proxy_ng_shim.so; run cargo build -p pkcs11-proxy-ng-shim first"]
 async fn loaded_shim_reinitializes_against_current_endpoint_after_finalize() {
     let _guard = SHIM_C_ABI_LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    let Some(shim_path) = find_shim_library() else {
-        eprintln!(
-            "[shim_c_abi_mechanism_out_test] shim library not found; \
-             run cargo build -p pkcs11-proxy-ng-shim first"
-        );
-        return;
-    };
+    let shim_path = require_shim_library();
 
     unsafe {
         let lib = Library::new(&shim_path).expect("dlopen shim library");
@@ -252,13 +246,7 @@ async fn loaded_shim_reinitializes_against_current_endpoint_after_finalize() {
 #[allow(clippy::unnecessary_cast)] // CK_ULONG is 32 or 64 bits across supported ABIs.
 async fn loaded_shim_preserves_provider_mechanism_info_flags() {
     let _guard = SHIM_C_ABI_LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    let Some(shim_path) = find_shim_library() else {
-        eprintln!(
-            "[shim_c_abi_mechanism_out_test] shim library not found; \
-             run cargo build -p pkcs11-proxy-ng-shim first"
-        );
-        return;
-    };
+    let shim_path = require_shim_library();
 
     const CKM_BATON_KEY_GEN: CK_MECHANISM_TYPE = 0x0000_1030;
     const CKM_CAMELLIA_CTR: CK_MECHANISM_TYPE = 0x0000_0558;
@@ -345,7 +333,7 @@ async fn loaded_shim_preserves_provider_mechanism_info_flags() {
 #[ignore = "requires a built libpkcs11_proxy_ng_shim.so"]
 async fn loaded_shim_finalize_guard_recovers_after_test_panic() {
     let _guard = SHIM_C_ABI_LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    let shim_path = find_shim_library().expect("explicit loaded-shim gate needs a library");
+    let shim_path = require_shim_library();
     let (endpoint, _shutdown) = common_3x::mock_daemon(Arc::new(MockBackend::default_test())).await;
     let _endpoint_guard = EnvRestore::set("PKCS11_PROXY_ENDPOINT", &endpoint);
     unsafe {
@@ -375,13 +363,7 @@ async fn loaded_shim_finalize_guard_recovers_after_test_panic() {
 #[ignore = "requires a built libpkcs11_proxy_ng_shim.so; run cargo build -p pkcs11-proxy-ng-shim first"]
 async fn loaded_shim_rejects_unsafe_official_lengthless_parameter_shapes() {
     let _guard = SHIM_C_ABI_LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    let Some(shim_path) = find_shim_library() else {
-        eprintln!(
-            "[shim_c_abi_mechanism_out_test] shim library not found; \
-             run cargo build -p pkcs11-proxy-ng-shim first"
-        );
-        return;
-    };
+    let shim_path = require_shim_library();
 
     let backend = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![]));
     let (endpoint, _shutdown) = common_3x::mock_daemon(backend).await;
@@ -558,13 +540,7 @@ async fn loaded_shim_rejects_unsafe_official_lengthless_parameter_shapes() {
 #[ignore = "requires a built libpkcs11_proxy_ng_shim.so; run cargo build -p pkcs11-proxy-ng-shim first"]
 async fn loaded_shim_leaves_init_scope_encrypt_params_untouched_after_encrypt() {
     let _guard = SHIM_C_ABI_LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    let Some(shim_path) = find_shim_library() else {
-        eprintln!(
-            "[shim_c_abi_mechanism_out_test] shim library not found; \
-             run cargo build -p pkcs11-proxy-ng-shim first"
-        );
-        return;
-    };
+    let shim_path = require_shim_library();
 
     let encrypt_generated_iv =
         vec![0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xDB];
@@ -760,13 +736,7 @@ async fn loaded_shim_leaves_init_scope_encrypt_params_untouched_after_encrypt() 
 #[ignore = "requires a built libpkcs11_proxy_ng_shim.so; run cargo build -p pkcs11-proxy-ng-shim first"]
 async fn loaded_shim_writes_wrap_delayed_iv_to_live_caller_stack() {
     let _guard = SHIM_C_ABI_LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    let Some(shim_path) = find_shim_library() else {
-        eprintln!(
-            "[shim_c_abi_mechanism_out_test] shim library not found; \
-             run cargo build -p pkcs11-proxy-ng-shim first"
-        );
-        return;
-    };
+    let shim_path = require_shim_library();
 
     let wrap_generated_iv =
         vec![0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xEB];
@@ -917,13 +887,7 @@ async fn loaded_shim_writes_wrap_delayed_iv_to_live_caller_stack() {
 #[ignore = "requires a built libpkcs11_proxy_ng_shim.so; run cargo build -p pkcs11-proxy-ng-shim first"]
 async fn loaded_shim_writes_derive_handles_to_live_caller_stack() {
     let _guard = SHIM_C_ABI_LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    let Some(shim_path) = find_shim_library() else {
-        eprintln!(
-            "[shim_c_abi_mechanism_out_test] shim library not found; \
-             run cargo build -p pkcs11-proxy-ng-shim first"
-        );
-        return;
-    };
+    let shim_path = require_shim_library();
 
     const CKM_SP800_108_COUNTER_KDF: CK_MECHANISM_TYPE = 0x0000_03AC;
     const CKM_SHA256_HMAC: CK_SP800_108_PRF_TYPE = 0x0000_0251;
@@ -1157,13 +1121,7 @@ async fn loaded_shim_writes_derive_handles_to_live_caller_stack() {
 #[ignore = "requires a built libpkcs11_proxy_ng_shim.so; run cargo build -p pkcs11-proxy-ng-shim first"]
 async fn loaded_shim_message_begin_next_round_trips_c_stack_params() {
     let _guard = SHIM_C_ABI_LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    let Some(shim_path) = find_shim_library() else {
-        eprintln!(
-            "[shim_c_abi_mechanism_out_test] shim library not found; \
-             run cargo build -p pkcs11-proxy-ng-shim first"
-        );
-        return;
-    };
+    let shim_path = require_shim_library();
 
     const CKM_SYNTHETIC_MESSAGE: CK_MECHANISM_TYPE = CKM_AES_GCM;
 
@@ -1747,13 +1705,7 @@ async fn loaded_shim_message_begin_next_round_trips_c_stack_params() {
 #[ignore = "requires a built libpkcs11_proxy_ng_shim.so; run cargo build -p pkcs11-proxy-ng-shim first"]
 async fn loaded_shim_sign_verify_message_preserves_empty_parameter_classes_once_per_call() {
     let _guard = SHIM_C_ABI_LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    let Some(shim_path) = find_shim_library() else {
-        eprintln!(
-            "[shim_c_abi_mechanism_out_test] shim library not found; \
-             run cargo build -p pkcs11-proxy-ng-shim first"
-        );
-        return;
-    };
+    let shim_path = require_shim_library();
 
     let backend =
         Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CkMechanismType(CKM_AES_GCM as u64)]));
@@ -2067,21 +2019,11 @@ async fn loaded_shim_writes_back_real_backend_gcm_iv_to_caller_stack() -> Result
     // fails on any single-bit difference, so a successful round-trip proves
     // the shim forwarded the exact native bytes without reconstruction).
     let _guard = SHIM_C_ABI_LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    let Some(shim_path) = find_shim_library() else {
-        eprintln!(
-            "[shim_c_abi_mechanism_out_test] shim library not found; \
-             run cargo build -p pkcs11-proxy-ng-shim first"
-        );
-        return Ok(());
-    };
-    let Some(sim_lib) = std::env::var_os("SOFTHSM2_GCM_IV_SIM_LIB") else {
-        eprintln!(
-            "[shim_c_abi_mechanism_out_test] SOFTHSM2_GCM_IV_SIM_LIB not set; \
-             this test needs the patched SoftHSM2 GCM-IV simulator (see \
-             mechanism_out_gcm_iv_test.rs header for build instructions)"
-        );
-        return Ok(());
-    };
+    let shim_path = require_shim_library();
+    // Build instructions: header of mechanism_out_gcm_iv_test.rs.
+    let sim_lib = std::env::var_os("SOFTHSM2_GCM_IV_SIM_LIB").ok_or_else(|| {
+        support::fail_explicit_skip(support::SkipReason::EnvNotSet("SOFTHSM2_GCM_IV_SIM_LIB"))
+    })?;
 
     let fixture = ProviderFixture::soft_hsm_with_module(Some(PathBuf::from(sim_lib))).await?;
     let daemon = DaemonHarness::start(&fixture).await?;
