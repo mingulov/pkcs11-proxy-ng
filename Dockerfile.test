@@ -132,6 +132,9 @@ RUN for crate in types proto backend audit client shim; do \
 # No debug info and no incremental state: nothing here debugs the binaries, and
 # both multiply the image size, which hosted runners do not have room for.
 ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+# This image has every provider and tool the matrix uses, so a test that would
+# skip for want of one must fail instead.
+ENV PKCS11_PROXY_FAIL_ON_SKIP=1
 
 # Pre-compile dependencies (cached layer — only re-runs when Cargo.toml changes).
 # W1-L17-19: failures fail the image with output — masking them here (the

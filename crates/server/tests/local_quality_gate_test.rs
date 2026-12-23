@@ -167,13 +167,15 @@ const IGNORED_TEST_TAXONOMY: &[IgnoredTestLane] = &[
         ],
         requirements: &[
             "Built shim shared library from cargo build -p pkcs11-proxy-ng-shim or PKCS11_PROXY_SHIM_LIB",
+            "patched SoftHSM2 via SOFTHSM2_GCM_IV_SIM_LIB for the real-backend GCM IV test",
         ],
     },
     IgnoredTestLane {
         file: "crates/server/tests/noncontract_begin_health_test.rs",
         reason: "Native-oracle legacy Begin completion-health coverage",
         commands: &[
-            "cargo test -p pkcs11-proxy-ng --test noncontract_begin_health_test -- --ignored --test-threads=1",
+            "cargo test -p pkcs11-proxy-ng --test noncontract_begin_health_test -- --ignored --exact noncontract_begin_native_health_and_legacy_compatibility",
+            "cargo test -p pkcs11-proxy-ng --test noncontract_begin_health_test -- --ignored --exact missing_begin_reports_no_native_health",
         ],
         requirements: &[
             "Normal and missing-message-begin oracle builds via PKCS11_PROXY_EXACT_ORACLE_LIB and PKCS11_PROXY_MISSING_BEGIN_ORACLE_LIB",
