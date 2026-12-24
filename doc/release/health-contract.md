@@ -142,7 +142,7 @@ failed-probe window during a rollout restart — alert on persistent
 
 - A Prometheus endpoint (`GET /metrics`, text exposition v0.0.4)
   on an opt-in Unix-domain socket (`resilience.metrics_socket`):
-  ten counters and one gauge, no latencies, no histograms.
+  twelve counters and four gauges, no latencies, no histograms.
   Counters: `pkcs11_proxy_find_objects_total`,
   `pkcs11_proxy_find_objects_over_threshold_total`,
   `pkcs11_proxy_get_attribute_value_total`,
@@ -152,9 +152,23 @@ failed-probe window during a rollout restart — alert on persistent
   `pkcs11_proxy_session_quota_rejected_total`,
   `pkcs11_proxy_login_budget_tripped_total`,
   `pkcs11_proxy_attr_coalesce_hits_total`,
-  `pkcs11_proxy_attr_coalesce_misses_total`.
-  Gauge: `pkcs11_proxy_find_result_size_max` (largest single
-  `C_FindObjects` result observed).
+  `pkcs11_proxy_attr_coalesce_misses_total`,
+  `pkcs11_proxy_backend_timeouts_total` (backend calls that outlived
+  `proxy.request_timeout_secs`),
+  `pkcs11_proxy_breaker_trips_total` (calls refused with
+  `CKR_HOST_MEMORY` because the global
+  `proxy.max_concurrent_backend_calls` budget was full).
+  Gauges: `pkcs11_proxy_find_result_size_max` (largest single
+  `C_FindObjects` result observed),
+  `pkcs11_proxy_backend_stuck_calls` (timed-out calls still running in
+  the backend), `pkcs11_proxy_backend_in_flight` (calls holding a slot
+  of the global budget, stuck ones included),
+  `pkcs11_proxy_breaker_open` (1 while that budget is full; the breaker
+  has no latch, so it returns to 0 as soon as a slot frees).
+  Per-connection and per-context budget refusals are not breaker trips
+  and are not counted here. The grace period of a
+  `CKF_DONT_BLOCK` slot wait is outside the guarded calls and moves none
+  of these series.
 - Every audit record carries a per-call `latency_us` field. That is
   raw per-record material for offline analysis, not an aggregated
   metric and not an SLO input. System records

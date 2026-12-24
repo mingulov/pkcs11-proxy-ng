@@ -235,6 +235,16 @@ pub fn stuck_backend_calls() -> usize {
     STUCK_CALLS.load(Ordering::Relaxed)
 }
 
+/// Whether the global circuit breaker is refusing new calls right now.
+pub(crate) fn backend_breaker_open() -> bool {
+    breaker_open(backend_in_flight(), max_concurrent_backend_calls())
+}
+
+/// Pure: the breaker has no latch, it refuses exactly while the budget is full.
+fn breaker_open(in_flight: usize, max_calls: usize) -> bool {
+    in_flight >= max_calls
+}
+
 pub(super) async fn spawn_task<T, F>(operation: F) -> Result<T, Status>
 where
     T: Send + 'static,
@@ -990,6 +1000,7 @@ where
         // downstream traffic should be diverted — count as a failure
         // for the health gate. Caller-visible CKR_HOST_MEMORY (W1-L3-01):
         // the daemon cannot accept more work; the backend was untouched.
+        crate::server::resilience::record_breaker_trip();
         report_backend_outcome(false);
         return Ok(Err(CkRv::HOST_MEMORY));
     };
@@ -1048,6 +1059,7 @@ where
         Ok(result) => result,
         Err(_elapsed) => {
             let stuck = accounting.timeout();
+            crate::server::resilience::record_backend_timeout();
             tracing::warn!(
                 timeout_secs = timeout.as_secs(),
                 in_flight = counter.load(Ordering::Relaxed),
@@ -2534,6 +2546,14 @@ mod tests {
         let _count = backend_in_flight();
     }
 
+    #[test]
+    fn breaker_is_open_exactly_while_the_budget_is_full() {
+        assert!(!breaker_open(0, 1));
+        assert!(!breaker_open(199, 200));
+        assert!(breaker_open(200, 200));
+        assert!(breaker_open(201, 200));
+    }
+
     #[tokio::test]
     async fn stuck_backend_call_holds_breaker_slot_until_completion() {
         // A call that outlives its timeout must KEEP its in-flight slot
@@ -2580,6 +2600,66 @@ mod tests {
             0,
             "slot must free once the stuck call finally returns"
         );
+    }
+
+    /// Current value of one series on the metrics page.
+    fn metric(name: &str) -> u64 {
+        use crate::server::resilience::{render_prometheus, snapshot};
+        let text = render_prometheus(&snapshot());
+        text.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
+            .unwrap_or_else(|| panic!("series {name} missing from:\n{text}"))
+    }
+
+    /// Timeouts and breaker trips must be visible on `/metrics`, not only
+    /// in the log. The totals are process-global, so concurrent tests can
+    /// only push them further: assert growth, not an exact delta.
+    #[tokio::test]
+    async fn timeout_and_breaker_trip_are_exported_as_counters() {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        static GAUGE: AtomicUsize = AtomicUsize::new(0);
+        let (unstick_tx, unstick_rx) = std::sync::mpsc::channel::<()>();
+        let timeouts = metric("pkcs11_proxy_backend_timeouts_total");
+        let trips = metric("pkcs11_proxy_breaker_trips_total");
+
+        let timed_out = spawn_backend_with_counters(
+            &COUNTER,
+            &GAUGE,
+            Duration::from_millis(50),
+            1,
+            move || {
+                let _ = unstick_rx.recv();
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(timed_out.expect("no transport error"), Err(CkRv::FUNCTION_FAILED));
+        assert!(metric("pkcs11_proxy_backend_timeouts_total") > timeouts);
+
+        // The parked call still holds the only slot, so this one trips.
+        let refused =
+            spawn_backend_with_counters(&COUNTER, &GAUGE, Duration::from_secs(60), 1, || Ok(()))
+                .await;
+        assert_eq!(refused.expect("no transport error"), Err(CkRv::HOST_MEMORY));
+        assert!(metric("pkcs11_proxy_breaker_trips_total") > trips);
+        unstick_tx.send(()).expect("receiver alive");
+    }
+
+    /// The stuck gauge on `/metrics` is the daemon's own stuck-call count.
+    /// Uses the global counters, so only a lower bound is stable.
+    #[tokio::test]
+    async fn parked_call_shows_on_the_stuck_and_in_flight_gauges() {
+        let (unstick_tx, unstick_rx) = std::sync::mpsc::channel::<()>();
+        let timed_out = spawn_backend_with_timeout(Duration::from_millis(50), move || {
+            let _ = unstick_rx.recv();
+            Ok(())
+        })
+        .await;
+        assert_eq!(timed_out.expect("no transport error"), Err(CkRv::FUNCTION_FAILED));
+        assert!(metric("pkcs11_proxy_backend_stuck_calls") >= 1);
+        assert!(metric("pkcs11_proxy_backend_in_flight") >= 1);
+        assert!(metric("pkcs11_proxy_breaker_open") <= 1);
+        unstick_tx.send(()).expect("receiver alive");
     }
 
     #[tokio::test]
