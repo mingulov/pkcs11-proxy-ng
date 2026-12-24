@@ -70,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the requested version. Before, it returned `CKR_OK` and a NULL interface, which
   crashed OpenSSL with `pkcs11-provider` when the token was SoftHSM2 or another
   PKCS#11 2.40 provider.
+- `CKM_TLS_KEY_AND_MAC_DERIVE` and `CKM_TLS_MASTER_KEY_DERIVE_DH` now work. Before,
+  every call with parameters returned `CKR_MECHANISM_PARAM_INVALID`.
 - The metrics socket now reads the whole request before it answers. A client that
   sent the request in several writes could get a 404 or a broken connection.
 

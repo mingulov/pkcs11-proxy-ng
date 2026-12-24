@@ -1662,6 +1662,9 @@ mod tests {
         }
         assert_eq!(reg.param_shape(0x0375), Some("ssl3_master_key_derive")); // TLS_MASTER_KEY_DERIVE
         assert!(reg.check_operation(0x0375, true).is_ok());
+        // TLS 1.0 and 1.1 take the SSL 3.0 structures for all their derivations.
+        assert_eq!(reg.param_shape(0x0377), Some("ssl3_master_key_derive")); // TLS_MASTER_KEY_DERIVE_DH
+        assert_eq!(reg.param_shape(0x0376), Some("ssl3_key_mat")); // TLS_KEY_AND_MAC_DERIVE
 
         // ECB_ENCRYPT_DATA takes CK_KEY_DERIVATION_STRING_DATA.
         for mech in [
