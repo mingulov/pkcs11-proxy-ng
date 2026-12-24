@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-25
+
 ### Added
 
 - `/metrics` now exports backend call timeouts and circuit-breaker trips as
@@ -34,9 +36,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   passed a changed state to the provider. A client could end the daemon this way and
   choose the address that it jumps to. All earlier versions are affected. The state is
   now encrypted and authenticated, which makes it 28 bytes longer. It can be restored
-  only unchanged, by the client that saved it, until that client calls `C_Finalize` or
-  the daemon ends. Anything else gets `CKR_SAVED_STATE_INVALID`. A client also can no
-  longer use a state made elsewhere for a mechanism that its grant denies.
+  only unchanged, by the client that saved it and on the same token, until that client
+  calls `C_Finalize` or the daemon ends. Anything else gets `CKR_SAVED_STATE_INVALID`.
+  A client also can no longer use a state made elsewhere for a mechanism that its grant
+  denies.
+- NSS ignores the size of the buffers in `C_GetAttributeValue` and writes the whole
+  value; version 5.27.1 of the Cosmian library does too. Through the proxy that overwrote
+  the memory of the daemon with data that the client can choose, for example a long label
+  read into a small buffer. All earlier versions are affected. The daemon now keeps enough
+  unused address space behind these buffers: at least 64 MiB, and more if `CKA_VALUE` is
+  longer. The space takes memory only if a provider writes there.
+- Templates inside attributes (`CKA_WRAP_TEMPLATE` and relatives) contain pointers. The
+  daemon accepted them as plain bytes too, so a modified client could make SoftHSM2 read
+  any address of the daemon and return the content. `CKA_ENCAPSULATE_TEMPLATE` and
+  `CKA_DECAPSULATE_TEMPLATE` were always sent this way: with Kryoptic, an ordinary
+  application that uses them ended the daemon. All earlier versions are affected. The
+  daemon now refuses such bytes, and the two attributes work. They need a shim of
+  this version; with an older one they fail with `CKR_ATTRIBUTE_VALUE_INVALID`.
+- `classes` and `objects` grants hold when another program replaces a key on the
+  token. Before, a client that stayed logged in could use the new key through its
+  old handle if the provider gave both the same number, as openCryptoki does. The
+  daemon now checks the class and `CKA_UNIQUE_ID` of a token object at every use.
+- Generating a one-time password (`C_SignInit` with `CKM_HOTP`, `CKM_SECURID` or
+  `CKM_ACTI`) now fails with `CKR_MECHANISM_INVALID`. The result is a structure with
+  pointers. The proxy returned them unchanged, so the client received memory addresses
+  of the daemon instead of the password.
 
 ### Fixed
 
@@ -50,10 +74,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   client could end the daemon for all clients. The daemon now keeps 1 KB of spare
   room behind the buffers for keys, random numbers and the results of cryptographic
   operations, and logs the first overrun as a warning.
-- One client could make the daemon run out of memory by declaring large output
-  buffers for small results: 512 MiB for each call. The daemon now uses only as much
-  memory as the provider writes. `C_GenerateRandom` for more than 64 MiB, which no
-  response can carry, is refused before the provider is called.
+- One client could make the daemon run out of memory by declaring large buffers for
+  small results or attributes: 512 MiB for each call. The daemon now uses only as much
+  memory as the provider writes, also when its memory is locked: on Linux 4.4 and later
+  it locks pages when they are first used. Random numbers, mechanism parameters and
+  other data that go back as a whole are limited to 64 MiB, the most that a response
+  can carry. Many parallel calls with large results can still use much memory.
 - Calls over TCP no longer stop for about 40 ms now and then. The daemon did not
   set `TCP_NODELAY`, so small responses waited for the client's delayed
   acknowledgment. `C_Initialize` over TCP on one machine took 43 ms instead of 2 ms.
@@ -61,17 +87,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer hangs in `C_GetFunctionList` or `C_Initialize`. A forked child also no
   longer keeps what the shim remembered about the parent's sessions.
 - Script tests no longer fail on a busy machine because of short time limits.
-
-### Security
-
-- `classes` and `objects` grants hold when another program replaces a key on the
-  token. Before, a client that stayed logged in could use the new key through its
-  old handle if the provider gave both the same number, as openCryptoki does. The
-  daemon now checks the class and `CKA_UNIQUE_ID` of a token object at every use.
-- Generating a one-time password (`C_SignInit` with `CKM_HOTP`, `CKM_SECURID` or
-  `CKM_ACTI`) now fails with `CKR_MECHANISM_INVALID`. The result is a structure with
-  pointers. The proxy returned them unchanged, so the client received memory addresses
-  of the daemon instead of the password.
 
 ## [0.3.3] - 2026-12-24
 

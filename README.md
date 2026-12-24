@@ -9,14 +9,14 @@ connected to the token or HSM, preserving the backend's results within the
 app ──dlopen──▶ libpkcs11_proxy_ng_shim.so ──gRPC/TLS──▶ pkcs11-proxy-ng (daemon) ──FFI──▶ backend .so (HSM/token)
 ```
 
-> **Current source version: `v<!-- SYNC-VERSION -->0.3.3<!-- /SYNC-VERSION -->`.**
+> **Current source version: `v<!-- SYNC-VERSION -->0.3.4<!-- /SYNC-VERSION -->`.**
 >
 > [GitHub Releases](https://github.com/mingulov/pkcs11-proxy-ng/releases) lists
 > the published versions. If you run a v0.3.0 or v0.3.1 daemon, upgrade it: with
 > the default configuration, applications lose their sessions and login after
 > about 20 idle seconds. The
 > [v0.3.2 notes](./doc/release/v0.3.2-release-notes.md) have the details and a
-> workaround. The [v0.3.3 notes](./doc/release/v0.3.3-release-notes.md) say what
+> workaround. The [v0.3.4 notes](./doc/release/v0.3.4-release-notes.md) say what
 > to check before you upgrade. Support claims are unchanged from v0.3.0.
 See
 [GitHub Releases](https://github.com/mingulov/pkcs11-proxy-ng/releases) for
@@ -120,7 +120,7 @@ passive CLI diagnostics, the generated support-matrix table, release
 attestation/recovery tooling, and experimental platform legs. `v0.3.1`
 changes only the release process on top of that (see the
 [v0.3.1 notes](./doc/release/v0.3.1-release-notes.md) for scope and limits),
-and `v0.3.2` and `v0.3.3` fix the defects found in a full audit. The planned matrix
+and `v0.3.2` to `v0.3.4` fix the defects found in a full audit. The planned matrix
 qualification did not land, so support claims are unchanged from v0.3.0.
 
 ## Documentation
