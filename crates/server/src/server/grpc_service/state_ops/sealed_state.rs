@@ -5,7 +5,7 @@
 //! that read them would learn where the daemon keeps things, and a client that changed
 //! them could take the daemon over. So the state leaves the daemon encrypted and
 //! authenticated. It can be restored only unchanged, by the client context that saved
-//! it, and until the daemon ends.
+//! it, on the token that it comes from, and until the daemon ends.
 
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -18,7 +18,8 @@ use pkcs11_proxy_ng_types::{
 };
 use zeroize::Zeroizing;
 
-use crate::server::context_manager::ClientContextId;
+use crate::server::context_manager::{ClientContextId, ContextManager};
+use crate::server::handle_map::VirtualHandle;
 
 const TAG_LEN: usize = 16;
 /// How much longer the sealed state is than the state of the provider.
@@ -31,11 +32,32 @@ static KEY: LazyLock<Option<LessSafeKey>> = LazyLock::new(|| {
     UnboundKey::new(&AES_256_GCM, &*key).ok().map(LessSafeKey::new)
 });
 
+/// Who may restore a state, and on which token. Mechanism grants belong to a token, so a
+/// state must not get past the grants of another one.
+#[derive(Clone)]
+pub(in crate::server::grpc_service) struct Owner(Vec<u8>);
+
+impl Owner {
+    /// `None` if the session is gone.
+    pub(in crate::server::grpc_service) async fn of_session(
+        contexts: &ContextManager,
+        client: &ClientContextId,
+        session: u64,
+    ) -> Option<Self> {
+        let slot = contexts.slot_for_session(client, VirtualHandle(session)).await?;
+        Some(Self::new(client, slot.0.0))
+    }
+
+    pub(super) fn new(client: &ClientContextId, slot: u64) -> Self {
+        Self([&slot.to_le_bytes(), client.0.as_bytes()].concat())
+    }
+}
+
 fn key() -> CkResult<&'static LessSafeKey> {
     KEY.as_ref().ok_or(CkRv::FUNCTION_FAILED)
 }
 
-pub(super) fn seal(state: &SecretBytes, owner: &ClientContextId) -> CkResult<SecretBytes> {
+pub(super) fn seal(state: &SecretBytes, owner: &Owner) -> CkResult<SecretBytes> {
     // The key lives as long as this counter, so no nonce is used twice.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut nonce = [0u8; NONCE_LEN];
@@ -47,7 +69,7 @@ pub(super) fn seal(state: &SecretBytes, owner: &ClientContextId) -> CkResult<Sec
     let tag = key()?
         .seal_in_place_separate_tag(
             Nonce::assume_unique_for_key(nonce),
-            Aad::from(owner.0.as_bytes()),
+            Aad::from(&owner.0),
             &mut sealed[NONCE_LEN..],
         )
         .map_err(|_| CkRv::FUNCTION_FAILED)?;
@@ -56,15 +78,11 @@ pub(super) fn seal(state: &SecretBytes, owner: &ClientContextId) -> CkResult<Sec
 }
 
 /// `CKR_SAVED_STATE_INVALID` unless `sealed` is an unchanged state of this owner.
-pub(super) fn open(sealed: &[u8], owner: &ClientContextId) -> CkResult<SecretBytes> {
+pub(super) fn open(sealed: &[u8], owner: &Owner) -> CkResult<SecretBytes> {
     let (nonce, body) = sealed.split_first_chunk().ok_or(CkRv::SAVED_STATE_INVALID)?;
     let mut body = Zeroizing::new(body.to_vec());
     let state = key()?
-        .open_in_place(
-            Nonce::assume_unique_for_key(*nonce),
-            Aad::from(owner.0.as_bytes()),
-            &mut body,
-        )
+        .open_in_place(Nonce::assume_unique_for_key(*nonce), Aad::from(&owner.0), &mut body)
         .map_err(|_| CkRv::SAVED_STATE_INVALID)?;
     Ok(SecretBytes::copy_from_slice(state))
 }
@@ -74,7 +92,7 @@ pub(in crate::server::grpc_service) fn get_exact(
     backend: &dyn Pkcs11Backend,
     session: CkSessionHandle,
     spec: &CkOutputBufferSpec,
-    owner: &ClientContextId,
+    owner: &Owner,
 ) -> CkResult<CkOutputBufferResult> {
     if spec.length_pointer_null {
         let mut result = backend.get_operation_state_exact(session, spec)?;
@@ -123,8 +141,8 @@ mod tests {
     use pkcs11_proxy_ng_types::shape_descriptors::Operation;
     use pkcs11_proxy_ng_types::{CkMechanism, CkMechanismType, CkSessionFlags, CkSlotId};
 
-    fn owner(name: &str) -> ClientContextId {
-        ClientContextId(name.into())
+    fn owner(name: &str) -> Owner {
+        Owner::new(&ClientContextId(name.into()), 1)
     }
 
     #[test]
@@ -136,6 +154,8 @@ mod tests {
         assert!(!sealed.windows(7).any(|part| part == b"pointer"));
         assert_eq!(open(&sealed, &owner("a")), Ok(state.clone()));
         assert_eq!(open(&sealed, &owner("b")), Err(CkRv::SAVED_STATE_INVALID));
+        let other_token = Owner::new(&ClientContextId("a".into()), 2);
+        assert_eq!(open(&sealed, &other_token), Err(CkRv::SAVED_STATE_INVALID));
         for position in 0..sealed.len() {
             let mut changed = sealed.clone();
             changed[position] ^= 1;

@@ -987,7 +987,8 @@ mutually untrusted clients.
 ### Memory lock and swap
 
 At startup the daemon attempts `mlockall(MCL_CURRENT | MCL_FUTURE)` so
-PIN/key pages cannot swap; denial (typically missing `CAP_IPC_LOCK`
+PIN/key pages cannot swap. On Linux 4.4 and later it adds `MCL_ONFAULT`: pages
+are locked when they are first used. Denial (typically missing `CAP_IPC_LOCK`
 or a restrictive `RLIMIT_MEMLOCK`) and non-Unix platforms log a loud
 warning with remediation and the daemon still starts. A limit that is
 merely too low (rather than outright denied) is worse: `mlockall`
@@ -1031,7 +1032,8 @@ set `per_principal_max_sessions` where tenants are untrusted.
 ### Memory lock and swap residual (accepted residual)
 
 At startup the daemon attempts `mlockall(MCL_CURRENT | MCL_FUTURE)` so
-PIN/key pages cannot swap; denial (typically missing `CAP_IPC_LOCK`
+PIN/key pages cannot swap. On Linux 4.4 and later it adds `MCL_ONFAULT`: pages
+are locked when they are first used. Denial (typically missing `CAP_IPC_LOCK`
 or a restrictive `RLIMIT_MEMLOCK`) and non-Unix platforms log a loud
 warning with remediation and the daemon still starts. The shim has no
 process-wide lock. Without the lock, daemon pages can reach swap

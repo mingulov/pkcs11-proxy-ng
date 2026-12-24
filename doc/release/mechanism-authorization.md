@@ -24,7 +24,7 @@ Cancellation with a NULL mechanism keeps its existing path. Update, final,
 single-part continuation, and combined operations use an already initialized
 operation; they do not request a new mechanism grant. `SetOperationState`
 does not infer policy from the state, but accepts only a state that the daemon
-gave to the same client context. That client was allowed to start the operation.
+gave to the same client context on the same token. That client was allowed to start the operation.
 
 The `mechanism_authorization_test` suite checks two mTLS identities with
 opposite grants, virtual-to-backend slot mapping, denial outputs,

@@ -110,7 +110,14 @@ enum MemoryLockOutcome {
 #[cfg(unix)]
 fn lock_process_memory() -> MemoryLockOutcome {
     use nix::sys::mman::{MlockAllFlags, mlockall};
-    match mlockall(MlockAllFlags::MCL_CURRENT | MlockAllFlags::MCL_FUTURE) {
+    let all = MlockAllFlags::MCL_CURRENT | MlockAllFlags::MCL_FUTURE;
+    // Lock pages when they are first used. Otherwise every buffer takes its full size at
+    // once, and a client may declare a huge one. Kernels before 4.4 do not know the flag.
+    #[cfg(target_os = "linux")]
+    if mlockall(all | MlockAllFlags::from_bits_retain(nix::libc::MCL_ONFAULT)).is_ok() {
+        return MemoryLockOutcome::Locked;
+    }
+    match mlockall(all) {
         Ok(()) => MemoryLockOutcome::Locked,
         Err(errno) => MemoryLockOutcome::Denied(errno.to_string()),
     }
