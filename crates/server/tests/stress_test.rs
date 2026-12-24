@@ -40,10 +40,44 @@ const CKF_SERIAL: CkSessionFlags = CkSessionFlags::SERIAL_SESSION;
 /// baseline. Concurrency *within* a test is unaffected.
 static LEAK_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Open file-descriptor count for this process (Linux only).
+/// The different sockets and files this process has open (Linux only). The epoll
+/// and event descriptors of a tokio runtime all have the same names, so a runtime
+/// of another test adds nothing.
+#[cfg(target_os = "linux")]
+fn open_files() -> std::collections::HashSet<std::path::PathBuf> {
+    let entries = std::fs::read_dir("/proc/self/fd").expect("/proc is mounted");
+    entries.filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok()).collect()
+}
+
 #[cfg(target_os = "linux")]
 fn open_fd_count() -> usize {
-    std::fs::read_dir("/proc/self/fd").map(|entries| entries.count()).unwrap_or(0)
+    open_files().len()
+}
+
+/// Tests that wait for [`LEAK_GUARD`] already hold a runtime, and its
+/// descriptors must not look like a leak of the running test.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn fd_count_sees_connections_but_not_other_runtimes() {
+    let _leak_guard = LEAK_GUARD.lock().await;
+    let baseline = open_files();
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let (up, started) = std::sync::mpsc::channel();
+    let waiting_test = std::thread::spawn(move || {
+        let _runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        up.send(()).unwrap();
+        let _ = stopped.recv();
+    });
+    started.recv().unwrap();
+    let with_runtime = open_files();
+    let _leaked = [(); 2].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let with_leak = open_files();
+    drop(stop);
+    waiting_test.join().unwrap();
+
+    // Sockets of the previous test may close meanwhile, so look only at new ones.
+    assert_eq!(with_runtime.difference(&baseline).count(), 0);
+    assert_eq!(with_leak.difference(&with_runtime).count(), 2);
 }
 
 /// Resource baseline captured before a workload.
