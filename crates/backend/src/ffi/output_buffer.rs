@@ -164,7 +164,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     fn resident() -> usize {
         let status = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
         let line = status.lines().find(|line| line.starts_with("Rss:")).unwrap();
@@ -172,7 +172,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    // The buffers need more addresses than a 32-bit process has.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     fn a_huge_attribute_buffer_with_a_small_value_uses_little_memory() {
         use crate::ffi::ffi_conversion::FfiAttributeQueries;
         use pkcs11_proxy_ng_types::{CkAttributeQuery, CkAttributeType};
@@ -196,7 +197,8 @@ mod tests {
 
     /// Eight clients that declare 512 MiB for a digest must not use 4 GB.
     #[test]
-    #[cfg(target_os = "linux")]
+    // The buffers need more addresses than a 32-bit process has.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     fn a_huge_buffer_with_a_small_result_uses_little_memory() {
         let before = resident();
         let mut buffers: Vec<_> =
