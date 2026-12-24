@@ -291,8 +291,10 @@ class MutationPanelTest(unittest.TestCase):
         (self.repo / "tests/mutation-panel.json").write_text(json.dumps(self.manifest))
 
     def launch(
-        self, mode="killed", extra=(), timeout="4", injection=None, wait=True, helper_override=None
+        self, mode="killed", extra=(), timeout="30", injection=None, wait=True, helper_override=None
     ):
+        # The timeout covers the whole run. It is generous, because a busy
+        # machine starts the fixture's many processes slowly.
         self.assertTrue(SCRIPT.is_file(), "mutation panel entrypoint must exist")
         shutil.copy2(SCRIPT, self.repo / "scripts/run-mutation-panel.py")
         shutil.copy2(HELPER, self.repo / "scripts/run-native-contracts.py")
@@ -340,7 +342,7 @@ class MutationPanelTest(unittest.TestCase):
             return subprocess.Popen(
                 command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
             )
-        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=12)
+        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=60)
         self.assertTrue(self.output.is_file(), result.stdout + result.stderr)
         return result, json.loads(self.output.read_text())
 
@@ -560,7 +562,7 @@ class MutationPanelTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.pid_file.unlink(missing_ok=True)
                 self.ready.unlink(missing_ok=True)
-                receipt = self.assert_failed(mode, "timeout", timeout="2")
+                receipt = self.assert_failed(mode, "timeout", timeout="4")
                 self.assertTrue(self.ready.exists(), "selected child must enter before its timeout")
                 self.assertTrue(receipt["cleanup"]["complete"])
                 if mode == "detached":

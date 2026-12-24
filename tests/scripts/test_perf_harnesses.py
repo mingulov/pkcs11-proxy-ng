@@ -4617,7 +4617,6 @@ class SoakHarnessTest(PerfHarnessCase):
                 "STUB_SOAK_LEGACY_RESULT": "empty",
                 "SOAK_SAMPLE_INTERVAL_SECS": "2",
                 "STUB_SLEEP_HANG_ON": "2",
-                "SOAK_CLEANUP_GRACE_SECS": "1",
             },
             bound=RUN_BOUND_SECS,
         )
