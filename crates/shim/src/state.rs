@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;
 
 use cryptoki_sys::{CK_SESSION_HANDLE, CK_SLOT_ID};
 use pkcs11_proxy_ng_client::Pkcs11Client;
 use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
 use pkcs11_proxy_ng_types::{CkRv, MechanismRegistry};
+
+use crate::per_process::PerProcess;
 
 /// The shim's tokio runtime. Its only operation is [`ShimRuntime::block_on`],
 /// so no socket I/O can run without the SIGPIPE protection.
@@ -39,11 +41,13 @@ static RUNTIME_PID: AtomicU32 = AtomicU32::new(0);
 /// Pid whose lifecycle flags (`INITIALIZED`, `CLIENT_RECONNECT_REQUIRED`)
 /// are live (0 = unclaimed). Claimed by [`reclaim_after_fork`].
 static SHIM_PID: AtomicU32 = AtomicU32::new(0);
-static CLIENT: OnceLock<tokio::sync::Mutex<Pkcs11Client>> = OnceLock::new();
+static CLIENT: PerProcess<OnceLock<tokio::sync::Mutex<Pkcs11Client>>> = PerProcess::new();
 /// Guards the one-time CLIENT initialization so that concurrent callers
 /// wait rather than racing to connect, and so that a failed init is
 /// retried on the next `C_Initialize` rather than being cached forever.
-static CLIENT_INIT: Mutex<()> = Mutex::new(());
+/// Held while connecting, which can take many seconds: [`PerProcess`] keeps a
+/// child that is forked meanwhile from waiting for it forever.
+static CLIENT_INIT: PerProcess<Mutex<()>> = PerProcess::new();
 /// `C_Finalize` ends the PKCS#11 application context.  A later
 /// `C_Initialize` must re-read connection configuration instead of reusing a
 /// channel that may point at an old daemon.
@@ -254,17 +258,17 @@ fn claim_pid_slot(slot: &AtomicU32, pid: u32) -> bool {
 
 /// Reset fork-unsafe lifecycle flags when the process forked since the
 /// shim state was claimed. After this, the child's `C_Initialize` runs
-/// the full path (fresh runtime via [`runtime`], reconnected channel
-/// via the reconnect flag) instead of inheriting the parent's dead
-/// I/O driver and sockets. No-op fast path: one atomic load when the
-/// pid already matches.
+/// the full path (fresh runtime via [`runtime`], new connection) instead of
+/// inheriting the parent's dead I/O driver and sockets. No-op fast path:
+/// one atomic load when the pid already matches.
 ///
-/// Residual (T2run-fix1 prod M2, flagged 2026-09-19): the child keeps the
-/// parent's SESSION_SLOTS/message-state entries (`c_initialize` never
-/// clears them; only `c_finalize` does), so a recycled server-side handle
-/// could collide with a stale entry. Narrow (needs open parent sessions
-/// at fork + handle collision + slot mismatch), pre-existing class, within
-/// this file's documented liveness bar — accepted, not fixed.
+/// The connection, the session maps and the locks held during a call to the
+/// daemon are [`PerProcess`], so the child starts without them. It does inherit
+/// the interface tables and the mechanism registry. Their locks, and the
+/// `OnceLock`s, are held only for work in memory, never during I/O. A fork in
+/// that very moment can still block the child. Only a
+/// `pthread_atfork` handler could rule that out, and it would make every
+/// `fork()` of the application wait for the shim.
 fn reclaim_after_fork() {
     let pid = std::process::id();
     if claim_pid_slot(&SHIM_PID, pid) {
@@ -300,7 +304,7 @@ pub fn mark_client_reconnect_required() {
 
 pub type SessionSlotMap = Mutex<HashMap<CK_SESSION_HANDLE, CK_SLOT_ID>>;
 
-static SESSION_SLOTS: LazyLock<SessionSlotMap> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static SESSION_SLOTS: PerProcess<SessionSlotMap> = PerProcess::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum MessageOperation {
@@ -317,8 +321,7 @@ pub(crate) struct MessageOperationState {
 
 type MessageOperationStateMap =
     Mutex<HashMap<(CK_SESSION_HANDLE, MessageOperation), Arc<Mutex<MessageOperationState>>>>;
-static MESSAGE_OPERATION_STATES: LazyLock<MessageOperationStateMap> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static MESSAGE_OPERATION_STATES: PerProcess<MessageOperationStateMap> = PerProcess::new();
 
 /// Return the stable per-session/per-operation guard object without retaining
 /// the global map lock. Callers lock this object across parsing, RPC and
@@ -380,8 +383,8 @@ fn forget_session_slot(h_session: CK_SESSION_HANDLE) {
 /// `evict_slot_session_caches`, and `clear_all_caches`. Single-map
 /// readers take only their own lock. No path takes this map before
 /// `SESSION_SLOTS`, so the order is deadlock-free.
-static SUSPECT_AFTER_BATCH_FAILURE: LazyLock<Mutex<HashSet<CK_SESSION_HANDLE>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+static SUSPECT_AFTER_BATCH_FAILURE: PerProcess<Mutex<HashSet<CK_SESSION_HANDLE>>> =
+    PerProcess::new();
 
 /// Mark every session remembered on `slot_id` suspect (see the map
 /// above). Called only when a close-all batch fails with retained
@@ -650,8 +653,8 @@ pub(crate) fn resolve_endpoint_from_env() -> Result<String, String> {
 /// Uses `CLIENT_INIT` mutex so that concurrent callers serialize, and a
 /// failed init is retried on the next call (not cached).
 pub fn ensure_client_connected() -> Result<(), CkRv> {
-    // Reclaim first so a forked child takes the reconnect path below
-    // (fresh channel) instead of the fast path (dead sockets).
+    // Reclaim first: a forked child has no connection and must not see the
+    // parent's flags.
     reclaim_after_fork();
     // Fast path: already connected.
     if CLIENT.get().is_some() && !CLIENT_RECONNECT_REQUIRED.load(Ordering::Acquire) {
