@@ -2272,6 +2272,8 @@ async fn loaded_shim_writes_back_real_backend_gcm_iv_to_caller_stack() -> Result
         assert_eq!(c_finalize(std::ptr::null_mut()), CKR_OK as CK_RV, "C_Finalize");
     }
 
-    daemon.shutdown().await?;
+    // Not `daemon.shutdown()`: it waits until all clients disconnect, and the
+    // shim keeps its connection for as long as the process lives.
+    drop(daemon);
     Ok(())
 }

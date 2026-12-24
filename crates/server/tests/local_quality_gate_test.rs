@@ -148,12 +148,13 @@ const IGNORED_TEST_TAXONOMY: &[IgnoredTestLane] = &[
     IgnoredTestLane {
         file: "crates/server/tests/mechanism_out_gcm_iv_test.rs",
         reason: "AES-GCM generated-IV output using patched SoftHSM2",
-        commands: &["SOFTHSM2_GCM_IV_SIM_LIB=/path/to/patched/libsofthsm2.so \
-             cargo test -p pkcs11-proxy-ng --test mechanism_out_gcm_iv_test \
-             -- --ignored --test-threads=1"],
+        commands: &[
+            "cargo test -p pkcs11-proxy-ng --test mechanism_out_gcm_iv_test -- --ignored --exact aes_gcm_aws_convention_iv_round_trip",
+            "cargo test -p pkcs11-proxy-ng --test mechanism_out_gcm_iv_test -- --ignored --exact aes_gcm_strict_convention_iv_round_trip",
+        ],
         requirements: &[
-            "Patched libsofthsm2.so built from [pkcs11-check](https://github.com/mingulov/pkcs11-check) \
-             `docker/softhsm2/patches/`; set SOFTHSM2_GCM_IV_SIM_LIB to its path",
+            "Patched libsofthsm2.so built by `scripts/build-softhsm2-generated-iv.sh`; \
+             set SOFTHSM2_GCM_IV_SIM_LIB to its path",
             "softhsm2-util",
         ],
     },

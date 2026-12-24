@@ -50,6 +50,7 @@ contract evidence.
 | --- | --- |
 | `test-provider-backends.sh` | `test-matrix.sh`: provider-backed tests |
 | `test-nss-fixtures.sh` | `test-matrix.sh`: NSS fixture modes |
+| `build-softhsm2-generated-iv.sh` | `nightly.yml`: SoftHSM2 that generates AES-GCM IVs |
 | `test-consumers.sh` | `test-matrix.sh`: external consumers |
 | `test-shim-parameterized.sh` | `test-matrix.sh`: parameterized shim calls |
 | `collect-debug-bundle.sh`, `collect_debug_bundle.py` | `test-matrix.sh` failure diagnostics; also operator-invoked |
