@@ -1,0 +1,14 @@
+[listener.local]
+path = "/run/pkcs11-proxy-ng/daemon.sock"
+
+[backend]
+module = "/dev/null"
+initialize_args = "secret-value"
+
+[proxy]
+lease_seconds = 60
+max_message_bytes = 1048576
+
+[[auth.policy]]
+identity = "uid=1000"
+tokens = ["label:token-a"]

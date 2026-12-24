@@ -255,25 +255,29 @@ cargo install cargo-fuzz --locked
 The nightly pipeline runs three complementary dynamic gates; all reproduce
 locally with the tooling above.
 
-**Fuzz smoke** (`fuzz/`): five libFuzzer harnesses over untrusted-input
+**Fuzz smoke** (`fuzz/`): eight libFuzzer harnesses over untrusted-input
 edges — `fuzz_width` (cross-ABI `CK_ULONG` translation),
 `fuzz_registry` (registry TOML load + queries),
 `fuzz_attribute` (attribute proto edge incl. the D8 nesting refusal),
 `fuzz_mechanism` (hostile-wire `Mechanism` decode + `CkMechanism`
-round-trip over all 79 param shapes), and `fuzz_protected_decode`
-(pre-decode wire scanner). Each asserts totality (typed errors, never a
+round-trip over all 79 param shapes), `fuzz_protected_decode`
+(pre-decode wire scanner), `fuzz_mechanism_ffi` (decoded mechanism to native
+memory, read and written as a provider would), `fuzz_daemon_config` (daemon
+TOML load + validation), and `fuzz_shim_response` (daemon replies as the
+client and the shim's C ABI read them, against an in-process daemon). Each asserts totality (typed errors, never a
 panic) plus edge-specific round-trip invariants. Every target ships
 checked-in seeds (`fuzz/seeds/<target>/`); the parser-shaped targets
 add libFuzzer dictionaries (`fuzz/dict/*.dict`).
 
 ```bash
 cargo +nightly fuzz build
-for t in fuzz_width fuzz_registry fuzz_attribute fuzz_protected_decode fuzz_mechanism; do
+for t in $(cargo +nightly fuzz list); do
   mkdir -p fuzz/corpus/$t
   cp fuzz/seeds/$t/* fuzz/corpus/$t/
 done
 cargo +nightly fuzz run fuzz_width -- -max_total_time=90
 cargo +nightly fuzz run fuzz_registry -- -max_total_time=90 -dict=fuzz/dict/registry.dict
+cargo +nightly fuzz run fuzz_shim_response -- -max_total_time=90 -malloc_limit_mb=128
 ```
 
 Crashes land in `fuzz/artifacts/<target>/` (git-ignored); reproduce one
@@ -326,9 +330,11 @@ stay covered by fuzzing instead.
 lower it to fit a change — add tests instead.
 
 **Known limits** (recorded for the step-20 audit; scope as of this
-tree): fuzzing covers the types + proto crates only — the five `fuzz/`
-targets link just those two crates, so daemon, client, shim-dispatch,
-and backend-FFI paths are outside the fuzz corpus; nightly runs a
+tree): fuzzing covers the wire and TOML decoders, the native mechanism
+conversion, and one forged reply per shim call; the daemon's request
+handlers and native provider outputs are outside the fuzz corpus.
+`fuzz_mechanism_ffi` skips legacy SKIPJACK and KEA values whose declared
+length exceeds the buffer (see `has_known_overlong_length`). Nightly runs a
 90 s/target smoke, with longer campaigns on demand. Kani covers the
 types crate only (31 harnesses over bounded models); registry-query
 and proto proofs were attempted and removed as CBMC-intractable (see

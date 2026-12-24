@@ -1440,6 +1440,7 @@ dependencies = [
  "pkcs11-proxy-ng-proto",
  "pkcs11-proxy-ng-types",
  "proptest",
+ "prost",
  "tracing",
  "windows-sys 0.61.2",
  "zeroize",

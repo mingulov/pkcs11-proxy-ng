@@ -130,6 +130,22 @@ fn example_fips_parses() {
     assert_example_parses("fips");
 }
 
+/// The `fuzz_daemon_config` seeds must start the fuzzer on both sides of
+/// validation: past it, and at a refusal that is not a syntax error.
+#[test]
+fn fuzz_seeds_reach_validation() {
+    let load = |name: &str| {
+        let seed = submodule_root().join("fuzz/seeds/fuzz_daemon_config").join(name);
+        let raw = std::fs::read_to_string(&seed).unwrap_or_else(|e| panic!("{name}: {e}"));
+        pkcs11_proxy_ng::config::DaemonConfig::load(write_temp(&raw).path())
+    };
+    for name in ["unix-peer-policy", "tcp-insecure"] {
+        load(name).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+    let refusal = load("tcp-insecure-refused").expect_err("open TCP needs an opt-in").to_string();
+    assert!(refusal.contains("allow_insecure_tcp"), "{refusal}");
+}
+
 /// Load a shipped sample with only filesystem paths redirected to
 /// test doubles (backend module, TLS files, Unix socket, mechanism
 /// registry path). Auth posture, policy, quotas, and guardrails load
