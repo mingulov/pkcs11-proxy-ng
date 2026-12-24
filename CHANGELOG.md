@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-24
+
+v0.3.3 closes gaps in authorization policies, keeps objects of different slots
+apart, and fixes crashes of applications that use the shim. The remote listener
+now needs TLS 1.3. Upgrade both the daemon and the shim. See the
+[release notes](doc/release/v0.3.3-release-notes.md).
+
 ### Added
 
 - Renew TLS certificates without a restart. On SIGHUP the daemon now also
@@ -23,6 +30,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `objects` and `classes` grants now hold after a login ended. Before, an old
+  object handle kept its approval after `C_Logout`, or after the last session
+  closed. Providers that use handle numbers again, such as openCryptoki, can give
+  the number to another object, and the client could then use a key that its grant
+  denies. The same was possible with a template that sets `CKA_TOKEN` twice to
+  different values, when a creation or a search overlapped a logout or the close of
+  a session, and when a search returned a key whose creation had been cancelled.
+  Versions 0.2.0 to 0.3.2 are affected.
+- An `objects` grant lets a client use the objects it created itself. That now
+  ends with the login. Afterwards only the listed objects can be used.
+- When one thread closed a session while another opened one, and the provider gave
+  both the same number, the daemon could free mechanism parameters that the
+  provider still used. It could also refuse calls on the new session.
 - Object-class grants (`auth.policy.tokens.classes`) now also apply to keys made
   by unwrap, authenticated unwrap, encapsulate and decapsulate. Before, an
   identity that was not allowed secret or private keys could still store one on
@@ -32,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `C_SetOperationState` now applies object-class grants to its keys. A key that
   a grant denies now returns `CKR_KEY_HANDLE_INVALID`. Before, a key denied by an
   `objects` grant was left out, as if the state needed no key.
+- Generating domain parameters now needs a grant for the class
+  `domain_parameters`, also when the template does not name the class.
 - The same check, for every operation, now covers a `CKA_CLASS` that a modified
   client sends in another encoding or more than once.
 - One `C_DeriveKey` call can create several keys (SP 800-108). The checks for
@@ -40,21 +62,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modified client can send.
 - An identity with a class grant must name `CKA_CLASS` when it unwraps, derives,
   encapsulates or decapsulates a key, because the key used for that can set
-  another class.
+  another class. For SP 800-108 this includes the template of every additional key.
 - A modified client can no longer make a provider read past the end of a buffer
   in the daemon with SKIPJACK private-wrap or KEA parameters. A length that is
   larger than the data sent with it now returns `CKR_MECHANISM_PARAM_INVALID`.
 
 ### Fixed
 
+- Policies with a `classes` grant now work with providers that have no
+  `CKA_UNIQUE_ID`, such as SoftHSM2 and NSS. Before, no key could be used there,
+  not even by identities without any limit. Only an `objects` grant needs that
+  attribute.
+- `mechanisms` grants now know the names of the TLS 1.0 key derivation and DSA
+  parameter generation mechanisms. Before, these needed the number.
 - Calls that use a destroyed object or key now return the provider's own error
   code. Before, the proxy always answered `CKR_KEY_HANDLE_INVALID` or
-  `CKR_OBJECT_HANDLE_INVALID`, where many providers use another code.
+  `CKR_OBJECT_HANDLE_INVALID`, where many providers use another code. Keys inside
+  mechanism parameters and in `C_SetOperationState` still get the proxy's code.
 - Objects of different slots no longer get mixed up when the provider gives them
   the same number, as NSS does. Before, destroying an object in one slot also
   invalidated the handle of the unrelated object in the other slot. A handle also
   reached the other slot's object when it was used there, even if that object
-  belonged to another client.
+  belonged to another client. A handle now works only with sessions of its own
+  slot. SoftHSM2 also accepts it with sessions of other slots; through the proxy
+  that now returns the error for an unknown handle.
+- A new object no longer loses its handle when the provider gives it the number of
+  an older session object, for example after `C_Logout`, and the older session
+  closes later. The same goes for an object that got the number of one that was
+  created and destroyed while it was being made.
 - Destroying an object no longer invalidates the object of a creation that
   started later and got the same handle from the provider.
 - When two calls destroy the same object at once, the second one now waits for
@@ -65,7 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to another object.
 - The shim no longer lets SIGPIPE end the application when the daemon closes the
   connection, for example on a restart. Applications that ignore or handle the
-  signal were not affected. The fix is in the shim, on Linux and macOS.
+  signal were not affected, and neither was macOS. The fix is in the shim.
 - `C_GetInterface` now returns `CKR_ARGUMENTS_BAD` when the provider does not have
   the requested version. Before, it returned `CKR_OK` and a NULL interface, which
   crashed OpenSSL with `pkcs11-provider` when the token was SoftHSM2 or another
