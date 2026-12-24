@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use pkcs11_proxy_ng_audit::EventClass;
-use pkcs11_proxy_ng_types::SecretBytes;
 use pkcs11_proxy_ng_types::shape_descriptors::Operation;
+use pkcs11_proxy_ng_types::{CkMechanismType, SecretBytes};
 use tonic::{Request, Response, Status};
 
 use super::super::authorization::mechanism_permitted;
@@ -87,6 +87,17 @@ pub(crate) async fn sign_init(
     // S2 §6: operator exclusion precedes authorization.
     if let Err(rv) = check_operator_exclusion(&registry, mechanism.mechanism_type) {
         return Ok(Response::new(pkcs11_proxy_ng_proto::SignInitResponse { ck_rv: rv.0 }));
+    }
+
+    // The signature would be a CK_OTP_SIGNATURE_INFO: a structure with pointers into
+    // the daemon's memory. Verifying takes only the password and works.
+    if matches!(
+        mechanism.mechanism_type,
+        CkMechanismType::SECURID | CkMechanismType::HOTP | CkMechanismType::ACTI
+    ) {
+        return Ok(Response::new(pkcs11_proxy_ng_proto::SignInitResponse {
+            ck_rv: pkcs11_proxy_ng_types::CkRv::MECHANISM_INVALID.0,
+        }));
     }
 
     // Mechanism policy gate (G3-PR3 Task 3).
@@ -462,7 +473,13 @@ mod tests {
     }
 
     async fn make_ctx() -> (HandlerContext, ClientContextId, u64) {
-        let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CkMechanismType::RSA_PKCS]));
+        make_ctx_with(vec![CkMechanismType::RSA_PKCS]).await
+    }
+
+    async fn make_ctx_with(
+        mechanisms: Vec<CkMechanismType>,
+    ) -> (HandlerContext, ClientContextId, u64) {
+        let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], mechanisms));
         let backend: Arc<dyn Pkcs11Backend> = mock;
         let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(300), 0));
         ctx_mgr.register_slot(crate::server::slot_map::BackendSlotId(CkSlotId(0))).await;
@@ -634,6 +651,29 @@ mod tests {
         let mut ctx = HandlerContext::for_test(&ctx_mgr, &backend);
         ctx.token_policy = Arc::new(policy);
         (ctx, ctx_id, session_vh.0)
+    }
+
+    /// The signature of a one-time password mechanism is a structure with pointers.
+    /// They would name the daemon's memory, so the client must not get them.
+    #[tokio::test]
+    async fn one_time_passwords_are_refused_before_the_provider_is_called() {
+        let otp = [CkMechanismType::SECURID, CkMechanismType::HOTP, CkMechanismType::ACTI];
+        let offered = [&otp[..], &[CkMechanismType::RSA_PKCS]].concat();
+        let (ctx, ctx_id, session) = make_ctx_with(offered).await;
+        let init = async |mechanism: CkMechanismType| {
+            let mechanism = CkMechanism { mechanism_type: mechanism, params: None };
+            let req = pkcs11_proxy_ng_proto::SignInitRequest {
+                client_context_id: ctx_id.0.clone(),
+                session_handle: session,
+                mechanism: Some((&mechanism).try_into().unwrap()),
+                key_handle: 0,
+            };
+            CkRv(super::sign_init(&ctx, Request::new(req)).await.unwrap().into_inner().ck_rv)
+        };
+        for mechanism in otp {
+            assert_eq!(init(mechanism).await, CkRv::MECHANISM_INVALID, "{mechanism:?}");
+        }
+        assert_ne!(init(CkMechanismType::RSA_PKCS).await, CkRv::MECHANISM_INVALID);
     }
 
     /// W1-C1-13 (cross-op pin): same dual defect as the encrypt_init pin —
