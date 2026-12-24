@@ -619,6 +619,73 @@ mod tests {
         assert!(!reg.is_parameterless(CKM_GOSTR3410_DERIVE));
     }
 
+    /// Tested providers offer these. Without an entry, HOTP and SHA-512/t failed with
+    /// parameters, and `filtered` discovery hid all of them.
+    #[test]
+    fn embedded_default_knows_what_the_tested_providers_offer() {
+        let filtered = "discovery_mode = \"filtered\"";
+        let reg = MechanismRegistry::load_with_override_str(Some(filtered)).unwrap();
+        // CKM_SECURID, CKM_HOTP, CKM_ACTI: CK_OTP_PARAMS
+        for mechanism in [0x0282, 0x0291, 0x02A0] {
+            assert_eq!(reg.param_shape(mechanism), Some("otp"));
+            assert_eq!(reg.check_operation(mechanism, true), Ok(()));
+        }
+        // CKM_SHA512_T: CK_MAC_GENERAL_PARAMS with the digest length in bits
+        assert_eq!(reg.param_shape(0x0050), Some("mac_general"));
+
+        let parameterless = [
+            0x0280, // CKM_SECURID_KEY_GEN
+            0x0290, // CKM_HOTP_KEY_GEN
+            0x02A1, // CKM_ACTI_KEY_GEN
+            0x0048, // CKM_SHA512_224
+            0x0049, // CKM_SHA512_224_HMAC
+            0x004B, // CKM_SHA512_224_KEY_DERIVATION
+            0x004C, // CKM_SHA512_256
+            0x004D, // CKM_SHA512_256_HMAC
+            0x004F, // CKM_SHA512_256_KEY_DERIVATION
+            0x4003, // CKM_SHA_1_KEY_GEN
+            0x4004, // CKM_SHA224_KEY_GEN
+            0x4005, // CKM_SHA256_KEY_GEN
+            0x4006, // CKM_SHA384_KEY_GEN
+            0x4007, // CKM_SHA512_KEY_GEN
+            0x4008, // CKM_SHA512_224_KEY_GEN
+            0x4009, // CKM_SHA512_256_KEY_GEN
+            0x400A, // CKM_SHA512_T_KEY_GEN
+            0x02B8, // CKM_SHA3_224_KEY_GEN
+            0x02B3, // CKM_SHA3_256_KEY_GEN
+            0x02C3, // CKM_SHA3_384_KEY_GEN
+            0x02D3, // CKM_SHA3_512_KEY_GEN
+            0x400C, // CKM_BLAKE2B_160
+            0x400D, // CKM_BLAKE2B_160_HMAC
+            0x400F, // CKM_BLAKE2B_160_KEY_DERIVE
+            0x4010, // CKM_BLAKE2B_160_KEY_GEN
+            0x4011, // CKM_BLAKE2B_256
+            0x4012, // CKM_BLAKE2B_256_HMAC
+            0x4014, // CKM_BLAKE2B_256_KEY_DERIVE
+            0x4015, // CKM_BLAKE2B_256_KEY_GEN
+            0x4016, // CKM_BLAKE2B_384
+            0x4017, // CKM_BLAKE2B_384_HMAC
+            0x4019, // CKM_BLAKE2B_384_KEY_DERIVE
+            0x401A, // CKM_BLAKE2B_384_KEY_GEN
+            0x401B, // CKM_BLAKE2B_512
+            0x401C, // CKM_BLAKE2B_512_HMAC
+            0x401E, // CKM_BLAKE2B_512_KEY_DERIVE
+            0x401F, // CKM_BLAKE2B_512_KEY_GEN
+            0x1072, // CKM_AES_XTS_KEY_GEN
+            0x108D, // CKM_AES_XCBC_MAC_96
+            0x1210, // CKM_GOSTR3411
+            0x1211, // CKM_GOSTR3411_HMAC
+            0x1227, // CKM_POLY1305_KEY_GEN
+            0x1228, // CKM_POLY1305
+            0x402D, // CKM_SALSA20_KEY_GEN
+            0x403A, // CKM_PUB_KEY_FROM_PRIV_KEY
+        ];
+        assert_eq!(reg.filter_mechanisms(&parameterless), parameterless);
+        for mechanism in parameterless {
+            assert!(reg.is_parameterless(mechanism), "{mechanism:#06x}");
+        }
+    }
+
     #[test]
     fn embedded_default_registry_does_not_assign_project_local_placeholder_ids() {
         let reg = MechanismRegistry::load_with_override_str(None).unwrap();
@@ -1890,7 +1957,7 @@ mod tests {
         let mut names: Vec<&str> = reg.param_shapes_view().values().map(|s| s.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 56, "embedded registry shape count pin");
+        assert_eq!(names.len(), 57, "embedded registry shape count pin");
         for name in names {
             assert!(
                 ShapeResolver::descriptor(name).is_some(),
@@ -1927,7 +1994,6 @@ mod tests {
                 "kip",                   // reader-only
                 "kmac",                  // reader-only
                 "mu_gen",                // reader-only
-                "otp",                   // reader-only
                 "parameterless",         // synthetic marker
                 "skipjack_private_wrap", // reader-only
                 "skipjack_relayx",       // reader-only

@@ -273,6 +273,61 @@ parameterless = [
     0x003D,  # CKM_HASH_SLH_DSA_SHA3_512
     0x003E,  # CKM_HASH_SLH_DSA_SHAKE128
     0x003F,  # CKM_HASH_SLH_DSA_SHAKE256
+
+    # One-time password keys
+    0x0280,  # CKM_SECURID_KEY_GEN
+    0x0290,  # CKM_HOTP_KEY_GEN
+    0x02A1,  # CKM_ACTI_KEY_GEN
+
+    # Truncated SHA-512
+    0x0048,  # CKM_SHA512_224
+    0x0049,  # CKM_SHA512_224_HMAC
+    0x004B,  # CKM_SHA512_224_KEY_DERIVATION
+    0x004C,  # CKM_SHA512_256
+    0x004D,  # CKM_SHA512_256_HMAC
+    0x004F,  # CKM_SHA512_256_KEY_DERIVATION
+
+    # HMAC keys
+    0x4003,  # CKM_SHA_1_KEY_GEN
+    0x4004,  # CKM_SHA224_KEY_GEN
+    0x4005,  # CKM_SHA256_KEY_GEN
+    0x4006,  # CKM_SHA384_KEY_GEN
+    0x4007,  # CKM_SHA512_KEY_GEN
+    0x4008,  # CKM_SHA512_224_KEY_GEN
+    0x4009,  # CKM_SHA512_256_KEY_GEN
+    0x400A,  # CKM_SHA512_T_KEY_GEN
+    0x02B8,  # CKM_SHA3_224_KEY_GEN
+    0x02B3,  # CKM_SHA3_256_KEY_GEN
+    0x02C3,  # CKM_SHA3_384_KEY_GEN
+    0x02D3,  # CKM_SHA3_512_KEY_GEN
+
+    # BLAKE2b
+    0x400C,  # CKM_BLAKE2B_160
+    0x400D,  # CKM_BLAKE2B_160_HMAC
+    0x400F,  # CKM_BLAKE2B_160_KEY_DERIVE
+    0x4010,  # CKM_BLAKE2B_160_KEY_GEN
+    0x4011,  # CKM_BLAKE2B_256
+    0x4012,  # CKM_BLAKE2B_256_HMAC
+    0x4014,  # CKM_BLAKE2B_256_KEY_DERIVE
+    0x4015,  # CKM_BLAKE2B_256_KEY_GEN
+    0x4016,  # CKM_BLAKE2B_384
+    0x4017,  # CKM_BLAKE2B_384_HMAC
+    0x4019,  # CKM_BLAKE2B_384_KEY_DERIVE
+    0x401A,  # CKM_BLAKE2B_384_KEY_GEN
+    0x401B,  # CKM_BLAKE2B_512
+    0x401C,  # CKM_BLAKE2B_512_HMAC
+    0x401E,  # CKM_BLAKE2B_512_KEY_DERIVE
+    0x401F,  # CKM_BLAKE2B_512_KEY_GEN
+
+    # Others that a tested provider offers
+    0x1072,  # CKM_AES_XTS_KEY_GEN
+    0x108D,  # CKM_AES_XCBC_MAC_96
+    0x1210,  # CKM_GOSTR3411
+    0x1211,  # CKM_GOSTR3411_HMAC
+    0x1227,  # CKM_POLY1305_KEY_GEN
+    0x1228,  # CKM_POLY1305
+    0x402D,  # CKM_SALSA20_KEY_GEN
+    0x403A,  # CKM_PUB_KEY_FROM_PRIV_KEY
 ]
 
 # ─── Parameterized mechanism shapes ─────────────────────────────────────────
@@ -520,6 +575,8 @@ mechanisms = [
     0x4013,  # CKM_BLAKE2B_256_HMAC_GENERAL
     0x4018,  # CKM_BLAKE2B_384_HMAC_GENERAL
     0x401D,  # CKM_BLAKE2B_512_HMAC_GENERAL
+    # The digest length t in bits.
+    0x0050,  # CKM_SHA512_T
 ]
 
 # Object handle parameter: CK_OBJECT_HANDLE (single handle value)
@@ -879,4 +936,13 @@ shape = "wtls_key_mat"
 mechanisms = [
     0x03D4,  # CKM_WTLS_SERVER_KEY_AND_MAC_DERIVE
     0x03D5,  # CKM_WTLS_CLIENT_KEY_AND_MAC_DERIVE
+]
+
+# One-time passwords: CK_OTP_PARAMS (array of type and value)
+[[params]]
+shape = "otp"
+mechanisms = [
+    0x0282,  # CKM_SECURID
+    0x0291,  # CKM_HOTP
+    0x02A0,  # CKM_ACTI
 ]
