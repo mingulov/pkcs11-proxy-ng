@@ -18,13 +18,12 @@ use super::super::mechanism_input::{
     sanitize_mechanism_input, validate_mechanism_transport,
 };
 use super::super::service_utils::{
-    LateMintedObjects, ObjectMintCompletionOwner, ensure_private_mint_allowed,
-    ensure_private_use_allowed, gate_object_handle, parse_mechanism,
-    register_session_object_handle, register_session_object_pair, resolve_session,
-    resolve_session_and_key, spawn_backend, template_declares_private_object,
-    template_declares_token_object,
+    LateMintedObjects, NewKey, ObjectMintCompletionOwner, ensure_private_mint_allowed,
+    ensure_private_use_allowed, gate_object_handle, parse_mechanism, register_created_object,
+    register_created_pair, resolve_session, resolve_session_and_key, spawn_backend,
+    template_declares_private_object, template_declares_token_object,
 };
-use crate::server::context_manager::{ClientContextId, ContextManager};
+use crate::server::context_manager::ClientContextId;
 use crate::server::grpc_service::audit_events::emit_auth_event;
 use crate::server::handle_map::{BackendHandle, Moment, VirtualHandle};
 
@@ -287,21 +286,23 @@ async fn generate_key_pair_impl(
 
     match result {
         Ok((public_key, private_key)) => {
-            let virtual_handles = register_session_object_pair(
-                ctx_mgr,
-                &ctx_id,
-                virtual_session,
-                CkObjectHandle(public_key.0 as u64),
-                public_is_token,
-                public_is_private,
-                CkObjectHandle(private_key.0 as u64),
-                private_is_token,
-                private_is_private,
-                completion_owner.armed_at(),
-            )
-            .await;
+            let keys = [
+                NewKey {
+                    object: CkObjectHandle(public_key.0 as u64),
+                    is_token: public_is_token,
+                    is_private: public_is_private,
+                },
+                NewKey {
+                    object: CkObjectHandle(private_key.0 as u64),
+                    is_token: private_is_token,
+                    is_private: private_is_private,
+                },
+            ];
+            let started = completion_owner.armed_at();
+            let virtual_handles =
+                register_created_pair(ctx, &ctx_id, virtual_session, session, keys, started).await;
             match virtual_handles {
-                Some((public_key_handle, private_key_handle)) => {
+                Some([public_key_handle, private_key_handle]) => {
                     completion_owner.disarm();
                     Ok(Response::new(pkcs11_proxy_ng_proto::GenerateKeyPairResponse {
                         ck_rv: CkRv::OK.0,
@@ -544,13 +545,14 @@ async fn generate_key_impl(
 
     match result {
         Ok((object, mechanism_out_params)) => {
-            let key_handle = register_session_object_handle(
-                ctx_mgr,
+            let key_handle = register_created_object(
+                ctx,
                 &ctx_id,
                 virtual_session,
+                session,
                 CkObjectHandle(object.0 as u64),
                 is_token,
-                Some(is_private),
+                is_private,
                 completion_owner.armed_at(),
             )
             .await;
@@ -854,13 +856,14 @@ async fn derive_key_impl(
             let key_handle = if derive_result.rv.is_ok() {
                 match derive_result.key_handle {
                     Some(object) => {
-                        register_session_object_handle(
-                            ctx_mgr,
+                        register_created_object(
+                            ctx,
                             &ctx_id,
                             virtual_session,
+                            session,
                             object,
                             is_token,
-                            Some(is_private),
+                            is_private,
                             completion_owner.armed_at(),
                         )
                         .await
@@ -886,17 +889,19 @@ async fn derive_key_impl(
                 && let Some(ref mut params) = derive_result.mechanism_out
             {
                 virtualize_sp800_108_additional_handles(
-                    ctx_mgr,
+                    ctx,
                     &ctx_id,
                     virtual_session,
+                    session,
                     params,
                     completion_owner.armed_at(),
                 )
                 .await;
                 virtualize_key_mat_out_handles(
-                    ctx_mgr,
+                    ctx,
                     &ctx_id,
                     virtual_session,
+                    session,
                     is_token,
                     params,
                     completion_owner.armed_at(),
@@ -1182,18 +1187,20 @@ fn additional_derived_key_templates(params: Option<&CkMechanismParams>) -> Vec<&
 }
 
 async fn virtualize_sp800_108_additional_handles(
-    ctx_mgr: &Arc<ContextManager>,
+    ctx: &HandlerContext,
     ctx_id: &ClientContextId,
     virtual_session: VirtualHandle,
+    session: CkSessionHandle,
     params: &mut CkMechanismParams,
     started: Moment,
 ) {
     match params {
         CkMechanismParams::Sp800108Kdf(params) => {
             virtualize_derived_key_handles(
-                ctx_mgr,
+                ctx,
                 ctx_id,
                 virtual_session,
+                session,
                 params
                     .additional_derived_keys_presence
                     .as_present_mut()
@@ -1205,9 +1212,10 @@ async fn virtualize_sp800_108_additional_handles(
         }
         CkMechanismParams::Sp800108FeedbackKdf(params) => {
             virtualize_derived_key_handles(
-                ctx_mgr,
+                ctx,
                 ctx_id,
                 virtual_session,
+                session,
                 params
                     .additional_derived_keys_presence
                     .as_present_mut()
@@ -1222,9 +1230,10 @@ async fn virtualize_sp800_108_additional_handles(
 }
 
 async fn virtualize_derived_key_handles(
-    ctx_mgr: &Arc<ContextManager>,
+    ctx: &HandlerContext,
     ctx_id: &ClientContextId,
     virtual_session: VirtualHandle,
+    session: CkSessionHandle,
     derived_keys: &mut [Sp800108DerivedKey],
     started: Moment,
 ) {
@@ -1236,10 +1245,11 @@ async fn virtualize_derived_key_handles(
             // the owner session closes instead of lingering as a stale
             // mapping that over-refuses with CKR_USER_NOT_LOGGED_IN.
             derived_key.key_handle = CkObjectHandle(
-                register_session_object_handle(
-                    ctx_mgr,
+                register_created_object(
+                    ctx,
                     ctx_id,
                     virtual_session,
+                    session,
                     derived_key.key_handle,
                     template_declares_token_object(
                         derived_key
@@ -1248,7 +1258,7 @@ async fn virtualize_derived_key_handles(
                             .map(Vec::as_slice)
                             .unwrap_or(&[]),
                     ),
-                    Some(true),
+                    true,
                     started,
                 )
                 .await,
@@ -1263,9 +1273,10 @@ async fn virtualize_derived_key_handles(
 /// [`virtualize_sp800_108_additional_handles`]; `Ssl3KeyMatParams` covers the
 /// TLS12 layout as well.
 async fn virtualize_key_mat_out_handles(
-    ctx_mgr: &Arc<ContextManager>,
+    ctx: &HandlerContext,
     ctx_id: &ClientContextId,
     virtual_session: VirtualHandle,
+    session: CkSessionHandle,
     is_token_object: bool,
     params: &mut CkMechanismParams,
     started: Moment,
@@ -1288,13 +1299,14 @@ async fn virtualize_key_mat_out_handles(
             // derived key) and bind to the derive session (B2): a session
             // output's mapping and privacy bit evict on owner-session close.
             **handle = CkObjectHandle(
-                register_session_object_handle(
-                    ctx_mgr,
+                register_created_object(
+                    ctx,
                     ctx_id,
                     virtual_session,
+                    session,
                     **handle,
                     is_token_object,
-                    Some(true),
+                    true,
                     started,
                 )
                 .await,
@@ -1308,6 +1320,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::server::context_manager::ContextManager;
     use crate::server::grpc_service::HandlerContext;
     use crate::server::grpc_service::service_utils::resolve_session_and_object;
     use crate::server::handle_map::BackendHandle;
@@ -1600,6 +1613,7 @@ mod tests {
         };
 
         let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(60), 16));
+        let ctx = make_ctx(&ctx_mgr);
         let ctx_id = ctx_mgr.create_context(None).await.unwrap();
         let virtual_session = ctx_mgr
             .get_context(&ctx_id, |c| {
@@ -1630,9 +1644,10 @@ mod tests {
             returned_key_material_is_null: false,
         });
         virtualize_key_mat_out_handles(
-            &ctx_mgr,
+            &ctx,
             &ctx_id,
             virtual_session,
+            CkSessionHandle(1),
             false,
             &mut ssl3,
             Moment::now(),
@@ -1672,9 +1687,10 @@ mod tests {
             returned_key_material_is_null: false,
         });
         virtualize_key_mat_out_handles(
-            &ctx_mgr,
+            &ctx,
             &ctx_id,
             virtual_session,
+            CkSessionHandle(1),
             false,
             &mut wtls,
             Moment::now(),
@@ -1698,9 +1714,10 @@ mod tests {
             additional_derived_keys_presence: PointerArray::present(Vec::new()),
         });
         virtualize_key_mat_out_handles(
-            &ctx_mgr,
+            &ctx,
             &ctx_id,
             virtual_session,
+            CkSessionHandle(1),
             false,
             &mut other,
             Moment::now(),
@@ -1751,9 +1768,10 @@ mod tests {
             returned_key_material_is_null: false,
         });
         virtualize_key_mat_out_handles(
-            &ctx_mgr,
+            &ctx,
             &ctx_id,
             virtual_session,
+            CkSessionHandle(1),
             false,
             &mut ssl3,
             Moment::now(),
@@ -1773,9 +1791,10 @@ mod tests {
             }]),
         });
         virtualize_sp800_108_additional_handles(
-            &ctx_mgr,
+            &ctx,
             &ctx_id,
             virtual_session,
+            CkSessionHandle(1),
             &mut kdf,
             Moment::now(),
         )
@@ -1886,9 +1905,10 @@ mod tests {
             ]),
         });
         virtualize_sp800_108_additional_handles(
-            &ctx_mgr,
+            &ctx,
             &ctx_id,
             virtual_session,
+            CkSessionHandle(1),
             &mut kdf,
             Moment::now(),
         )
@@ -1917,9 +1937,10 @@ mod tests {
             returned_key_material_is_null: false,
         });
         virtualize_key_mat_out_handles(
-            &ctx_mgr,
+            &ctx,
             &ctx_id,
             virtual_session,
+            CkSessionHandle(1),
             false,
             &mut ssl3,
             Moment::now(),
@@ -2151,6 +2172,7 @@ mod tests {
     /// late derived key; the base key survives.
     #[tokio::test]
     async fn derive_key_cancel_after_entry_leaves_no_orphan() {
+        use crate::server::grpc_service::service_utils::register_session_object_handle;
         use pkcs11_proxy_ng_types::HkdfParams;
 
         let (mock, backend, ctx_mgr, ctx_id, session_vh) = generation_settlement_fixture().await;

@@ -21,7 +21,7 @@ use super::super::mechanism_input::{
 };
 use super::super::service_utils::{
     LateMintedObjects, ObjectMintCompletionOwner, check_sanitize, ensure_private_mint_allowed,
-    input_from_wire, parse_mechanism, register_session_object_handle, resolve_session_and_key,
+    input_from_wire, parse_mechanism, register_created_object, resolve_session_and_key,
     spawn_backend, template_declares_private_object, template_declares_token_object,
 };
 use crate::server::context_manager::ClientContextId;
@@ -299,13 +299,14 @@ async fn unwrap_key_impl(
 
     match result {
         Ok(object) => {
-            let key_handle = register_session_object_handle(
-                ctx_mgr,
+            let key_handle = register_created_object(
+                ctx,
                 &ctx_id,
                 virtual_session,
+                session,
                 CkObjectHandle(object.0 as u64),
                 is_token,
-                Some(is_private),
+                is_private,
                 completion_owner.armed_at(),
             )
             .await;
@@ -549,7 +550,7 @@ mod tests {
                     class: Some(CkObjectClass::SECRET_KEY),
                     is_token: false,
                 },
-                ctx_mgr.begin_metadata_read(),
+                Moment::now(),
             )
             .await;
 

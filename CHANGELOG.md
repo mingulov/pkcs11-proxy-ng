@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Several grants for one token no longer lift each other's limits. One grant must
+  allow both the class and the `CKA_UNIQUE_ID` of an object. Before, a grant with
+  only `classes` and one with only `objects` together allowed everything. Check
+  policies that have several grants for one token.
+
+### Security
+
+- `classes` and `objects` grants hold when another program replaces a key on the
+  token. Before, a client that stayed logged in could use the new key through its
+  old handle if the provider gave both the same number, as openCryptoki does. The
+  daemon now checks the class and `CKA_UNIQUE_ID` of a token object at every use.
+
 ## [0.3.3] - 2026-12-24
 
 v0.3.3 closes gaps in authorization policies, keeps objects of different slots

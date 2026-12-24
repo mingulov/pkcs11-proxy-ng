@@ -8,7 +8,7 @@ use super::super::HandlerContext;
 use super::super::convert_template_opt;
 use super::super::service_utils::{
     LateMintedObjects, ObjectMintCompletionOwner, backend_object_token_state, backend_timeout,
-    ck_rv_only, ensure_private_mint_allowed, object_is_private, register_session_object_handle,
+    ck_rv_only, ensure_private_mint_allowed, object_is_private, register_created_object,
     resolve_session, resolve_session_and_object, spawn_backend, template_declares_private_object,
     template_declares_token_object, template_has_private_attr,
 };
@@ -108,13 +108,14 @@ pub(super) async fn create_object(
 
     match result {
         Ok(object) => {
-            let object_handle = register_session_object_handle(
-                &ctx.context_manager,
+            let object_handle = register_created_object(
+                ctx,
                 &ctx_id,
                 virtual_session,
+                session,
                 object,
                 is_token_object,
-                Some(is_private),
+                is_private,
                 completion_owner.armed_at(),
             )
             .await;
@@ -273,13 +274,14 @@ pub(super) async fn copy_object(
                 .await
                 .or(token_override)
                 .unwrap_or(false);
-            let new_object_handle = register_session_object_handle(
-                &ctx.context_manager,
+            let new_object_handle = register_created_object(
+                ctx,
                 &ctx_id,
                 virtual_session,
+                session,
                 new_object,
                 is_token,
-                Some(new_is_private),
+                new_is_private,
                 completion_owner.armed_at(),
             )
             .await;
@@ -382,7 +384,7 @@ mod tests {
     use pkcs11_proxy_ng_types::*;
 
     use crate::server::context_manager::{
-        CachedAttr, ClientContextId, ContextManager, ObjectDestroyStart, ObjectMetadata,
+        CachedAttr, ClientContextId, ContextManager, ObjectDestroyStart,
     };
     use crate::server::grpc_service::HandlerContext;
     use crate::server::handle_map::{BackendHandle, BackendObject, Moment};
@@ -454,8 +456,7 @@ mod tests {
     }
 
     /// W1-L13-18: a successful C_DestroyObject revokes the daemon-wide authz
-    /// generation (the freed backend handle may be recycled by another
-    /// context's create) and evicts the destroyed handle's token entry.
+    /// generation.
     #[tokio::test]
     async fn destroy_object_revokes_authz_generation() {
         let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CkMechanismType::RSA_PKCS]));
@@ -483,25 +484,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Seed token-metadata entries for the object and an unrelated handle.
-        for vh in [obj_vh.0, 999] {
-            ctx_mgr
-                .cache_object_metadata(
-                    &ctx_id,
-                    vh,
-                    ObjectMetadata {
-                        unique_id: Some(b"tok-uid".to_vec().into()),
-                        class: Some(CkObjectClass::SECRET_KEY),
-                        is_token: true,
-                    },
-                    ctx_mgr.begin_metadata_read(),
-                )
-                .await;
-        }
-        assert!(
-            ctx_mgr.object_metadata(&ctx_id, obj_vh.0).await.is_some(),
-            "token entry must be cached before destroy"
-        );
         let generation_before = ctx_mgr.authz_generation();
 
         let ctx = HandlerContext::for_test(&ctx_mgr, &backend);
@@ -522,10 +504,6 @@ mod tests {
             ctx_mgr.authz_generation(),
             generation_before + 1,
             "successful destroy must revoke the authz generation"
-        );
-        assert!(
-            ctx_mgr.object_metadata(&ctx_id, 999).await.is_none(),
-            "revocation must invalidate unrelated cached token entries"
         );
     }
 
@@ -683,7 +661,7 @@ mod tests {
     /// evicted handle — not the stale mapping's `CKR_USER_NOT_LOGGED_IN`.
     #[tokio::test]
     async fn destroy_object_after_owner_session_close_reports_handle_invalid() {
-        use super::register_session_object_handle;
+        use crate::server::grpc_service::service_utils::register_session_object_handle;
 
         let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CkMechanismType::RSA_PKCS]));
         let backend: Arc<dyn Pkcs11Backend> = mock.clone();
@@ -1217,7 +1195,7 @@ mod tests {
         };
 
         is_now(CkObjectClass::SECRET_KEY, false);
-        let read = ctx_mgr.begin_metadata_read();
+        let read = Moment::now();
         let facts =
             crate::server::grpc_service::authorization::fetch_object_metadata(&ctx, search, native)
                 .await

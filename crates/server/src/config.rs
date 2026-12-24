@@ -1372,7 +1372,7 @@ impl DaemonConfig {
             self.listener.local.as_ref().is_some_and(|l| !l.auth.is_authenticated())
                 || self.listener.remote.as_ref().is_some_and(|r| !r.auth.is_authenticated());
         // M3: a per-object `objects` grant on an auth="none" listener is silently
-        // inert — `allows_object_use` returns true for Unauthenticated, so the
+        // inert — `allows_object` returns true for Unauthenticated, so the
         // per-object restriction is bypassed entirely. Refuse to start to prevent
         // false security.
         //
@@ -1392,7 +1392,7 @@ impl DaemonConfig {
                             return Err(format!(
                                 "auth.policy[{index}]: per-object `objects` grant with an \
                                  auth=\"none\" listener is silently inert — unauthenticated \
-                                 peers bypass per-object authz (allows_object_use returns \
+                                 peers bypass per-object authz (allows_object returns \
                                  true for Unauthenticated). Use an authenticated listener \
                                  (peer_cred / mtls) or remove the `objects` restriction."
                             ));

@@ -15,6 +15,29 @@ fn visible_tokens<'a>(
     tokens.iter().filter(|(label, serial)| policy.allows(identity, label, serial)).collect()
 }
 
+/// The limits of a grant, asked one at a time.
+trait SingleLimit {
+    fn allows_class(&self, who: &AuthenticatedIdentity, l: &str, s: &str, c: CkObjectClass)
+    -> bool;
+    fn allows_object_use(&self, who: &AuthenticatedIdentity, l: &str, s: &str, id: &[u8]) -> bool;
+}
+
+impl SingleLimit for TokenPolicy {
+    fn allows_class(
+        &self,
+        who: &AuthenticatedIdentity,
+        l: &str,
+        s: &str,
+        c: CkObjectClass,
+    ) -> bool {
+        self.allows_object(who, l, s, Some(c), GrantedObject::Created)
+    }
+
+    fn allows_object_use(&self, who: &AuthenticatedIdentity, l: &str, s: &str, id: &[u8]) -> bool {
+        self.allows_object(who, l, s, None, GrantedObject::Id(id))
+    }
+}
+
 // Helper: make a `TokenAccess::Specific` from bare `TokenSelector`s (back-compat form).
 fn specific(selectors: Vec<TokenSelector>) -> TokenAccess {
     TokenAccess::Specific(selectors.into_iter().map(TokenGrant::simple).collect())
@@ -2059,7 +2082,7 @@ fn sustained_unique_legacy_peers_keep_warned_set_bounded() {
 /// An object without a `CKA_UNIQUE_ID` is off limits only for identities whose
 /// grants list objects.
 #[test]
-fn allows_every_object_unless_the_matching_grants_list_objects() {
+fn an_object_without_an_id_is_allowed_unless_the_grants_list_objects() {
     use crate::config::{
         AuthConfig, ExtractPolicyConfig, GrantSpec, ObjectAclSpec, PolicyEntry, RichGrantConfig,
         TokenAccessSpec,
@@ -2089,9 +2112,64 @@ fn allows_every_object_unless_the_matching_grants_list_objects() {
         .collect(),
     })
     .unwrap();
-    for (uid, every_object, every_class) in [(1, false, true), (2, true, false), (3, true, true)] {
+    let secret = Some(CkObjectClass::SECRET_KEY);
+    for (uid, secret_key, everything) in [(1, false, false), (2, true, false), (3, true, true)] {
         let identity = AuthenticatedIdentity::PeerCred { uid };
-        assert_eq!(policy.allows_every_object(&identity, "Prod", "1"), every_object, "uid={uid}");
-        assert_eq!(policy.allows_every_class(&identity, "Prod", "1"), every_class, "uid={uid}");
+        let no_id = GrantedObject::Unidentified;
+        let allowed = policy.allows_object(&identity, "Prod", "1", secret, no_id);
+        assert_eq!(allowed, secret_key, "uid={uid}");
+        assert_eq!(policy.allows_every_object(&identity, "Prod", "1"), everything, "uid={uid}");
     }
+}
+
+/// Each grant stands for itself: the object must fit all limits of one grant. Two
+/// grants with different limits must not add up to a grant without limits.
+#[test]
+fn limits_of_several_grants_do_not_lift_each_other() {
+    use crate::config::{
+        AuthConfig, ExtractPolicyConfig, GrantSpec, ObjectAclSpec, PolicyEntry, RichGrantConfig,
+        TokenAccessSpec,
+    };
+    use crate::server::context_manager::ObjectMetadata;
+    let grant = |classes: Option<&str>, object: Option<&str>| {
+        GrantSpec::Rich(RichGrantConfig {
+            token: "label:Prod".into(),
+            classes: classes.map(|class| vec![class.to_string()]),
+            mechanisms: None,
+            extract: ExtractPolicyConfig::Allow,
+            objects: object.map(|id| vec![ObjectAclSpec::Bare(id.into())]),
+        })
+    };
+    let policy = |grants| {
+        TokenPolicy::from_config(&AuthConfig {
+            allow_all_authenticated: false,
+            anonymous_principal: None,
+            policy: vec![PolicyEntry {
+                identity: "uid=1".into(),
+                tokens: TokenAccessSpec::Specific(grants),
+            }],
+        })
+        .unwrap()
+    };
+    let principal = (AuthenticatedIdentity::PeerCred { uid: 1 }, "Prod".into(), "1".into());
+    let allowed = |policy: &TokenPolicy, class, id: u8, created| {
+        let id = Some(vec![id].into());
+        let object = ObjectMetadata { unique_id: id, class: Some(class), is_token: true };
+        crate::server::grpc_service::object_permitted_for_test(policy, &principal, &object, created)
+    };
+    let (public, secret) = (CkObjectClass::PUBLIC_KEY, CkObjectClass::SECRET_KEY);
+
+    let two = policy(vec![grant(Some("public_key"), None), grant(None, Some("a1"))]);
+    assert!(allowed(&two, public, 0xff, false), "the first grant");
+    assert!(allowed(&two, secret, 0xa1, false), "the second grant");
+    assert!(!allowed(&two, secret, 0xff, false), "neither grant allows this object");
+    assert!(allowed(&two, secret, 0xff, true), "created under the second grant");
+
+    let pairs = [grant(Some("public_key"), Some("a1")), grant(Some("secret_key"), Some("b2"))];
+    let pairs = policy(pairs.into());
+    assert!(allowed(&pairs, public, 0xa1, false));
+    assert!(!allowed(&pairs, public, 0xb2, false), "class and object come from two grants");
+
+    let open = policy(vec![grant(Some("public_key"), Some("a1")), grant(None, None)]);
+    assert!(allowed(&open, secret, 0xff, false), "a grant without limits allows everything");
 }

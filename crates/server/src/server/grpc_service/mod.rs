@@ -1530,3 +1530,6 @@ impl_proxy_service!(
         key_ops::encapsulate_key_exact
     ),
 );
+
+#[cfg(test)]
+pub(crate) use authorization::object_permitted as object_permitted_for_test;
