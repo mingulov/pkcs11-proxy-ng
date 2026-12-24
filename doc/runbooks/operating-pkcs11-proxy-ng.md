@@ -559,7 +559,15 @@ kubectl -n "<ns>" logs "deploy/<daemon>" | jq -c 'select(.fields.message=="mecha
 
 # Force a daemon registry reload without restarting:
 kubectl -n "<ns>" exec "deploy/<daemon>" -- kill -HUP 1
+
+# Which version does the running daemon have? (plus the TLS flags, if any)
+pkcs11-proxy-ng-cli --endpoint "<endpoint>" get-info | grep '^Daemon version'
 ```
+
+`get-info` initializes a client context, so it needs the same credentials as
+any other client, and a context slot under `proxy.max_contexts`. The daemon
+does not tell its version to the `health` or `diagnostics` probes. A daemon
+older than 0.3.4 is shown as `unknown (older than 0.3.4)`.
 
 ## 8a. Environment variable overrides
 

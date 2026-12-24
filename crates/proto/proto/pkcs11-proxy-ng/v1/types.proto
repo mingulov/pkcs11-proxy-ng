@@ -403,6 +403,10 @@ message GetInfoRequest {
 message GetInfoResponse {
   uint64 ck_rv = 1;
   CryptokiInfo info = 2;
+  // Release version of the daemon that answered. Sent only together with
+  // `info`, i.e. to a client that holds a context. Absent from daemons older
+  // than 0.3.4.
+  optional string daemon_version = 3;
 }
 
 message GetSlotListRequest {

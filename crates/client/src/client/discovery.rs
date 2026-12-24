@@ -4,12 +4,18 @@ use super::Pkcs11Client;
 
 impl Pkcs11Client {
     pub async fn get_info(&mut self) -> CkResult<CkInfo> {
+        Ok(self.get_info_with_daemon_version().await?.0)
+    }
+
+    /// `get_info` plus the release version of the answering daemon; `None`
+    /// from daemons older than 0.3.4, which do not send it.
+    pub async fn get_info_with_daemon_version(&mut self) -> CkResult<(CkInfo, Option<String>)> {
         let ctx = self.context_id()?;
         let req = pkcs11_proxy_ng_proto::GetInfoRequest { client_context_id: ctx };
         let resp = pkcs11_unary_call!(self.grpc.get_info(req), false);
         // Absent info = uninterpretable daemon payload (W1-L3-06).
         let info = resp.info.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        CkInfo::try_from(&info)
+        Ok((CkInfo::try_from(&info)?, resp.daemon_version))
     }
 
     pub async fn get_slot_list(&mut self, token_present: bool) -> CkResult<Vec<CkSlotId>> {
