@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A provider that writes past the end of an output buffer no longer brings the daemon
+  down. openCryptoki does this when it rejects a corrupted AES-KWP ciphertext, so one
+  client could end the daemon for all clients. The daemon now keeps 1 KB of spare
+  room behind each output buffer and logs the first overrun as a warning.
 - Calls over TCP no longer stop for about 40 ms now and then. The daemon did not
   set `TCP_NODELAY`, so small responses waited for the client's delayed
   acknowledgment. `C_Initialize` over TCP on one machine took 43 ms instead of 2 ms.

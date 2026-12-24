@@ -1,6 +1,8 @@
 #[cfg(test)]
 use super::validated_mechanism_for_tests;
-use super::{FfiBackend, call_3x_fn, ffi_conversion::mechanism_to_ffi};
+use super::{
+    FfiBackend, call_3x_fn, ffi_conversion::mechanism_to_ffi, output_buffer::OutputBuffer,
+};
 use pkcs11_proxy_ng_types::*;
 
 impl FfiBackend {
@@ -107,7 +109,7 @@ impl FfiBackend {
         // Second call: allocate buffer and get ciphertext + key handle (capped to prevent OOM).
         let capped_len = (ciphertext_len as u64).min(super::call_helpers::MAX_OUTPUT_BUFFER_BYTES);
         ciphertext_len = capped_len as cryptoki_sys::CK_ULONG;
-        let mut ciphertext = vec![0u8; capped_len as usize];
+        let mut ciphertext = OutputBuffer::new(capped_len as usize)?;
         Self::call_unit(&admission, Some(function), |function| unsafe {
             function(
                 h_session,
@@ -120,7 +122,7 @@ impl FfiBackend {
                 &mut key_handle,
             )
         })?;
-        ciphertext.truncate(ciphertext_len as usize);
+        let ciphertext = ciphertext.into_vec(ciphertext_len as usize);
         self.record_object_lifetime_fresh_in(
             &mint,
             &mut self.object_lifetimes.lock_entries(),

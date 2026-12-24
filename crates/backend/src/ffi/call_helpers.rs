@@ -2,6 +2,7 @@ use super::{
     FfiBackend, OperationFamily,
     ffi_conversion::{mechanism_to_ffi, narrow_wire_ulong},
     native_domain::OrdinaryGuard,
+    output_buffer::{OutputBuffer, SPARE_BYTES},
 };
 use crate::traits::CkDeriveKeyOutputResult;
 use pkcs11_proxy_ng_types::*;
@@ -154,23 +155,26 @@ impl FfiBackend {
 
         let capped_count =
             (count as u64).min(MAX_OUTPUT_BUFFER_BYTES / std::mem::size_of::<T>() as u64) as usize;
-        let mut values = vec![T::default(); capped_count];
+        // Room for a provider that writes past the end, see `output_buffer`.
+        let spare = SPARE_BYTES.div_ceil(std::mem::size_of::<T>());
+        let mut values = vec![T::default(); capped_count + spare];
+        let mut size = capped_count;
         count = capped_count as cryptoki_sys::CK_ULONG;
         let rv = call(values.as_mut_ptr(), &mut count);
-        if rv == CkRv::BUFFER_TOO_SMALL.0 as cryptoki_sys::CK_RV && (count as usize) > values.len()
-        {
+        if rv == CkRv::BUFFER_TOO_SMALL.0 as cryptoki_sys::CK_RV && (count as usize) > size {
             // Backend needs more space than the size query indicated — retry
             // (still capped to prevent OOM).
             let retry_count = (count as u64)
                 .min(MAX_OUTPUT_BUFFER_BYTES / std::mem::size_of::<T>() as u64)
                 as usize;
-            values.resize(retry_count, T::default());
+            values.resize(retry_count + spare, T::default());
+            size = retry_count;
             count = retry_count as cryptoki_sys::CK_ULONG;
             Self::ck_result(call(values.as_mut_ptr(), &mut count))?;
         } else {
             Self::ck_result(rv)?;
         }
-        values.truncate(count as usize);
+        values.truncate(size.min(count as usize));
         Ok(values)
     }
 
@@ -610,9 +614,7 @@ impl FfiBackend {
         } else {
             0
         };
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(capacity).map_err(|_| CkRv::HOST_MEMORY)?;
-        bytes.resize(capacity, 0);
+        let mut bytes = OutputBuffer::new(capacity)?;
         let output = if spec.buffer_present { bytes.as_mut_ptr() } else { std::ptr::null_mut() };
         let length_pointer =
             if spec.length_pointer_null { std::ptr::null_mut() } else { &mut length };
@@ -628,8 +630,7 @@ impl FfiBackend {
             && spec.buffer_present
             && (length as u64) <= capacity as u64
         {
-            bytes.truncate(length as usize);
-            Some(bytes)
+            Some(bytes.into_vec(length as usize))
         } else {
             None
         };
