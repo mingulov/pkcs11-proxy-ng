@@ -12,6 +12,10 @@ use pkcs11_proxy_ng_types::*;
 /// two-call helpers retain their separate legacy allocation policy.
 pub(super) const MAX_OUTPUT_BUFFER_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Limit for buffers that go back to the client as a whole. No response can carry more:
+/// 64 MiB is the largest `proxy.max_message_bytes`.
+pub(super) const MAX_RETURNED_BYTES: usize = 64 * 1024 * 1024;
+
 /// Legacy convenience-helper cap. Public exact paths must use checked rejection,
 /// never this helper. Backend-only structured-sign helpers remain a follow-up.
 pub(super) fn capped_output_len(buffer_len: u64) -> usize {
@@ -853,7 +857,7 @@ impl FfiBackend {
         } else {
             0
         };
-        if param_buf_len as u64 > MAX_OUTPUT_BUFFER_BYTES {
+        if param_buf_len > MAX_RETURNED_BYTES {
             return Err(CkRv::ARGUMENTS_BAD);
         }
         let mut param_buf = vec![0u8; param_buf_len];

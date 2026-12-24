@@ -82,21 +82,53 @@ impl FfiBackend {
         object: CkObjectHandle,
         template: &mut [CkAttribute],
     ) -> CkResult<()> {
-        let admission = self.lifecycle_domain.admit_ordinary()?;
-        let mut ffi_attrs = FfiAttrs::from_slice(template)?;
-        let h_session = Self::session_handle(session)?;
-        let h_object = Self::object_handle(object)?;
-        let _session_fence = self.session_fences.enter(&admission, session)?;
-        let ck_attrs_len = Self::ulong_len(ffi_attrs.attrs.len())?;
+        let ulong = std::mem::size_of::<cryptoki_sys::CK_ULONG>();
+        let queries: Vec<_> = template
+            .iter()
+            .map(|attr| {
+                let len = match &attr.value {
+                    // This call does not carry nested templates.
+                    None | Some(CkAttributeValue::NestedTemplate(_)) => 0,
+                    Some(CkAttributeValue::Bool(_)) => 1,
+                    Some(CkAttributeValue::Ulong(_)) => ulong,
+                    Some(CkAttributeValue::Bytes(bytes)) => bytes.len(),
+                    Some(CkAttributeValue::String(value)) => value.len(),
+                };
+                CkAttributeQuery {
+                    attr_type: attr.attr_type,
+                    buffer_present: len != 0,
+                    buffer_len: len as u64,
+                    nested: None,
+                }
+            })
+            .collect();
+        let (rv, results) = self.ffi_get_attribute_value_exact(session, object, Some(&queries))?;
+        for (attr, result) in template.iter_mut().zip(results) {
+            attr.value = result.value.map(CkAttributeValue::Bytes);
+        }
+        if rv == CkRv::OK { Ok(()) } else { Err(rv) }
+    }
+
+    /// The length of `CKA_VALUE`, or 0 if the provider does not tell.
+    fn value_length(
+        &self,
+        admission: &native_domain::OrdinaryGuard,
+        session: cryptoki_sys::CK_SESSION_HANDLE,
+        object: cryptoki_sys::CK_OBJECT_HANDLE,
+    ) -> CkResult<usize> {
+        let mut attr = cryptoki_sys::CK_ATTRIBUTE {
+            type_: cryptoki_sys::CKA_VALUE,
+            pValue: std::ptr::null_mut(),
+            ulValueLen: 0,
+        };
         let rv = Self::call_raw(
-            &admission,
+            admission,
             unsafe { (*self.func_list).C_GetAttributeValue },
-            |function| unsafe {
-                function(h_session, h_object, ffi_attrs.attrs.as_mut_ptr(), ck_attrs_len)
-            },
+            |function| unsafe { function(session, object, &mut attr, 1) },
         )?;
-        update_template_from_ffi(template, &ffi_attrs.attrs);
-        Self::ck_result(rv)
+        let known = rv == cryptoki_sys::CKR_OK
+            && attr.ulValueLen != cryptoki_sys::CK_UNAVAILABLE_INFORMATION;
+        Ok(if known { attr.ulValueLen as usize } else { 0 })
     }
 
     /// Exact attribute read with faithful overall-RV pass-through (W1-L3-09).
@@ -121,10 +153,15 @@ impl FfiBackend {
         // Some(&[]) as a non-NULL pointer with zero count. Backends such
         // as kryoptic distinguish the two (ARGUMENTS_BAD vs OK).
         let queries_slice = queries.unwrap_or(&[]);
-        let mut ffi_queries = FfiAttributeQueries::from_queries(queries_slice)?;
         let h_session = Self::session_handle(session)?;
         let h_object = Self::object_handle(object)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
+        let reads_value = queries_slice
+            .iter()
+            .any(|query| query.attr_type == CkAttributeType::VALUE && query.buffer_present);
+        let longest =
+            if reads_value { self.value_length(&admission, h_session, h_object)? } else { 0 };
+        let mut ffi_queries = FfiAttributeQueries::with_longest_value(queries_slice, longest)?;
         let ck_queries_len = Self::ulong_len(ffi_queries.attrs.len())?;
         let template_ptr =
             if queries.is_none() { std::ptr::null_mut() } else { ffi_queries.attrs.as_mut_ptr() };
@@ -1482,7 +1519,8 @@ mod faithful_overall_rv_tests {
     // truth), with observed lengths untouched.
     use super::FfiBackend;
     use pkcs11_proxy_ng_types::{
-        CkAttributeQuery, CkAttributeType, CkObjectHandle, CkRv, CkSessionHandle,
+        CkAttribute, CkAttributeQuery, CkAttributeType, CkAttributeValue, CkObjectHandle, CkRv,
+        CkSessionHandle,
     };
 
     /// Lenient backend: writes the required length into the length cell and
@@ -1539,6 +1577,47 @@ mod faithful_overall_rv_tests {
         );
         backend.lifecycle_domain.open_for_tests();
         (backend, base)
+    }
+
+    unsafe extern "C" fn ignores_the_length(
+        _session: cryptoki_sys::CK_SESSION_HANDLE,
+        _object: cryptoki_sys::CK_OBJECT_HANDLE,
+        attrs: cryptoki_sys::CK_ATTRIBUTE_PTR,
+        count: cryptoki_sys::CK_ULONG,
+    ) -> cryptoki_sys::CK_RV {
+        for i in 0..count as usize {
+            // SAFETY: the caller provides `count` entries. Writing 64 KiB is the bug.
+            unsafe {
+                let attr = &mut *attrs.add(i);
+                if !{ attr.pValue }.is_null() {
+                    std::ptr::write_bytes(attr.pValue.cast::<u8>(), 0x41, 1 << 16);
+                }
+                attr.ulValueLen = 1 << 16;
+            }
+        }
+        cryptoki_sys::CKR_OK
+    }
+
+    /// Before, this wrote 64 KiB over the memory of the daemon.
+    #[test]
+    fn a_value_larger_than_the_buffer_is_contained_in_both_calls() {
+        let (backend, _table) = backend_with(Some(ignores_the_length));
+        let (session, object) = (CkSessionHandle(1), CkObjectHandle(1));
+        let (rv, results) =
+            backend.ffi_get_attribute_value_exact(session, object, Some(&two_queries())).unwrap();
+        assert_eq!(rv, CkRv::OK, "the answer of the provider is passed on");
+        assert!(results.iter().all(|r| r.value.is_none() && r.returned_len == 1 << 16));
+        assert!(results.iter().all(|r| r.ck_rv == Some(CkRv::BUFFER_TOO_SMALL)));
+
+        let bytes = |len: usize| Some(CkAttributeValue::Bytes(vec![0; len].into()));
+        let mut template = [
+            CkAttribute { attr_type: CkAttributeType::LABEL, value: bytes(1) },
+            CkAttribute { attr_type: CkAttributeType::ID, value: bytes(1 << 16) },
+            CkAttribute { attr_type: CkAttributeType::CLASS, value: None },
+        ];
+        backend.ffi_get_attribute_value(session, object, &mut template).unwrap();
+        assert!(template[0].value.is_none() && template[2].value.is_none());
+        assert_eq!(template[1].value, Some(CkAttributeValue::Bytes(vec![0x41; 1 << 16].into())));
     }
 
     fn two_queries() -> Vec<CkAttributeQuery> {

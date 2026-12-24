@@ -3843,12 +3843,12 @@ fn array_header<T>(presence: &PointerArray<T>) -> CkResult<(bool, cryptoki_sys::
     }
 }
 
-/// Refuse a caller-declared size above the per-call output ceiling before
-/// reserving it. A fallible reservation is not enough on its own: under
+/// Refuse a caller-declared size above what a response can carry before
+/// reserving it: the whole buffer goes back to the client. A fallible reservation is not enough on its own: under
 /// Linux overcommit it succeeds for sizes near RAM plus swap, and the
 /// zero-fill that follows gets the daemon OOM-killed.
 fn check_caller_sized_allocation(bytes: usize) -> CkResult<()> {
-    if bytes as u64 > crate::ffi::call_helpers::MAX_OUTPUT_BUFFER_BYTES {
+    if bytes > crate::ffi::call_helpers::MAX_RETURNED_BYTES {
         return Err(CkRv::HOST_MEMORY);
     }
     Ok(())

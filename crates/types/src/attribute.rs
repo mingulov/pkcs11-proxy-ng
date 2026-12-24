@@ -48,6 +48,8 @@ impl CkAttributeType {
     pub const WRAP_TEMPLATE: Self = Self(Self::ARRAY_ATTRIBUTE_FLAG | 0x00000211);
     pub const UNWRAP_TEMPLATE: Self = Self(Self::ARRAY_ATTRIBUTE_FLAG | 0x00000212);
     pub const DERIVE_TEMPLATE: Self = Self(Self::ARRAY_ATTRIBUTE_FLAG | 0x00000213);
+    pub const ENCAPSULATE_TEMPLATE: Self = Self(0x0000062A);
+    pub const DECAPSULATE_TEMPLATE: Self = Self(0x0000062B);
     pub const ALLOWED_MECHANISMS: Self = Self(Self::ARRAY_ATTRIBUTE_FLAG | 0x00000600);
 
     // Additional scalar `CK_ULONG` / `CK_ULONG`-typedef attributes for the
@@ -121,8 +123,10 @@ impl CkAttributeType {
     }
 
     /// Returns true if this attribute's value is a nested `CK_ATTRIBUTE[]`
-    /// template: `CKA_WRAP_TEMPLATE`, `CKA_UNWRAP_TEMPLATE`, or
-    /// `CKA_DERIVE_TEMPLATE`.
+    /// template: `CKA_WRAP_TEMPLATE`, `CKA_UNWRAP_TEMPLATE`, `CKA_DERIVE_TEMPLATE`,
+    /// `CKA_ENCAPSULATE_TEMPLATE` or `CKA_DECAPSULATE_TEMPLATE`.
+    ///
+    /// Such a value contains pointers, so it must never cross as plain bytes.
     ///
     /// Distinct from [`is_array_attribute`](Self::is_array_attribute): other
     /// array-flagged attributes such as `CKA_ALLOWED_MECHANISMS` carry
@@ -131,6 +135,11 @@ impl CkAttributeType {
     /// template.
     pub fn is_attribute_template(self) -> bool {
         matches!(self, Self::WRAP_TEMPLATE | Self::UNWRAP_TEMPLATE | Self::DERIVE_TEMPLATE)
+            // The headers of version 3.2 leave out the array flag here.
+            || matches!(
+                Self(self.0 & !Self::ARRAY_ATTRIBUTE_FLAG),
+                Self::ENCAPSULATE_TEMPLATE | Self::DECAPSULATE_TEMPLATE
+            )
     }
 
     /// Returns true if this attribute type has a boolean value.
@@ -495,6 +504,16 @@ mod law_tests {
         if t.is_allocation_size() {
             assert!(t.is_ulong(), "allocation-size id {:#x} must be ulong", t.0);
             assert!(!t.is_bool() && !t.is_ulong_array() && !t.is_attribute_template());
+        }
+    }
+
+    #[test]
+    fn all_templates_are_known() {
+        for raw in [0x4000_0211, 0x4000_0212, 0x4000_0213, 0x62A, 0x62B, 0x4000_062A, 0x4000_062B] {
+            assert!(CkAttributeType(raw).is_attribute_template(), "{raw:#x}");
+        }
+        for raw in [0x211, 0x4000_0600, 0x629, 0x62C, 0x8000_062A] {
+            assert!(!CkAttributeType(raw).is_attribute_template(), "{raw:#x}");
         }
     }
 

@@ -115,6 +115,9 @@ config_dir_required = true
 config_dir_note = "Requires configDir= in CK_C_INITIALIZE_ARGS or NSS_INIT_* env"
 db_format = "sql"  # cert9.db / key4.db (sql: prefix)
 fork_unsafe = true
+get_attribute_value_note = """
+C_GetAttributeValue ignores ulValueLen and writes the whole value, also into a \
+smaller buffer. The daemon contains this since 0.3.4; before, it damaged its memory."""
 
 [providers.nss_softokn.skip]
 aes_keygen = "CKM_AES_KEY_GEN may not be available in all NSS builds"
