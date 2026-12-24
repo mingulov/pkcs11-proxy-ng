@@ -1,4 +1,4 @@
-//! A key operation with a destroyed or unknown key must return what the provider
+//! A call with a destroyed or unknown object must return what the provider
 //! returns for it.
 
 mod support;
@@ -38,7 +38,7 @@ fn aes_key(value: Option<&[u8]>) -> Vec<CkAttribute> {
 }
 
 #[tokio::test]
-async fn key_operations_return_the_providers_error_for_a_missing_key() {
+async fn calls_return_the_providers_error_for_a_missing_object() {
     if !softhsm2_present() {
         record_skip!(SkipReason::ProviderMissing("SoftHSM2"));
         return;
@@ -85,5 +85,10 @@ async fn key_operations_return_the_providers_error_for_a_missing_key() {
         assert_eq!(rv, Err(CkRv::UNWRAPPING_KEY_HANDLE_INVALID), "C_UnwrapKey {key:?}");
         let rv = client.derive_key(session, &derive, key, Some(&new_key)).await.map(drop);
         assert_eq!(rv, Err(CkRv::OBJECT_HANDLE_INVALID), "C_DeriveKey {key:?}");
+        // SoftHSM2 checks the template pointer first.
+        let rv = client.copy_object(session, key, None).await.map(drop);
+        assert_eq!(rv, Err(CkRv::ARGUMENTS_BAD), "C_CopyObject {key:?}");
+        let rv = client.destroy_object(session, key).await;
+        assert_eq!(rv, Err(CkRv::OBJECT_HANDLE_INVALID), "C_DestroyObject {key:?}");
     }
 }

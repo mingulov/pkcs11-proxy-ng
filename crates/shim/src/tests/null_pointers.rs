@@ -1684,12 +1684,9 @@ mod issue3031_null_e2e {
 // At a48b60b the daemon attached its zero-filled buffer as the attribute
 // "value" regardless of RV and the shim wrote it, so a 0x82 error zeroed
 // the caller's 64-byte canary. Full-stack pin: RV 0x82, length intact,
-// every canary byte untouched. This leg exercises the daemon's
-// resolve/tombstone rejection (no backend contact); the backend-`Err`
-// arm is pinned server-side by `exact_backend_error_*`. Controlled
-// fixture: PKCS#11 permits host-memory modification on failure
-// (OASIS §5/§5.7.5), so this pins the proxy's no-value writeback,
-// not a universal provider guarantee.
+// every canary byte untouched. Controlled fixture: PKCS#11 permits
+// host-memory modification on failure (OASIS §5/§5.7.5), so this pins the
+// proxy's no-value writeback, not a universal provider guarantee.
 // ---------------------------------------------------------------------------
 
 #[cfg(not(miri))] // needs a running daemon (sockets); covered natively
@@ -1791,16 +1788,10 @@ mod issue26_read_after_destroy {
         let mut canary = [0xA5u8; 64];
         let mut attr =
             CK_ATTRIBUTE { type_: CKA_VALUE, pValue: canary.as_mut_ptr().cast(), ulValueLen: 64 };
-        let exact_calls_before = daemon.backend.attr_get_exact_call_count();
         let rv = unsafe { dispatch::general::c_get_attribute_value(session, key, &mut attr, 1) };
         assert_eq!(rv, CKR_OBJECT_HANDLE_INVALID as CK_RV, "read-after-destroy RV");
         assert_eq!(canary, [0xA5u8; 64], "canary must survive the 0x82 error");
         assert_eq!(attr.ulValueLen as usize, 64, "length stays 64 (preset, never clobbered)");
-        assert_eq!(
-            daemon.backend.attr_get_exact_call_count(),
-            exact_calls_before,
-            "resolve/tombstone rejection must not contact the backend"
-        );
     }
 }
 

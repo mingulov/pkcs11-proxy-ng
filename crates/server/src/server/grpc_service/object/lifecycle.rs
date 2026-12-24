@@ -344,15 +344,13 @@ pub(super) async fn destroy_object(
     // created-set entry, the recorded privacy bit, and all cached attribute
     // entries so a recycled virtual handle cannot alias stale data, inherit
     // created-status or privacy, or serve stale coalesced attributes for the
-    // now-destroyed object (B2, G3, G3-PR3 Task 2, R2 I1, D6(1)), and record a
-    // destroy tombstone so later uses answer the handle-invalid family locally
-    // (T20). The eviction broadcasts to EVERY context (review F-02): the
-    // destroyed backend object is gone globally, so a mapping left in another
-    // context would alias the next object the provider mints under the recycled
-    // number (cross-context ABA). It also revokes the daemon-wide authz
-    // generation (W1-L13-18): the freed backend handle may be recycled by
-    // another context's create, which must invalidate every context's cached
-    // token-object metadata.
+    // now-destroyed object (B2, G3, G3-PR3 Task 2, R2 I1, D6(1)). The eviction
+    // broadcasts to EVERY context (review F-02): the destroyed backend object is
+    // gone globally, so a mapping left in another context would alias the next
+    // object the provider mints under the recycled number (cross-context ABA).
+    // It also revokes the daemon-wide authz generation (W1-L13-18): the freed
+    // backend handle may be recycled by another context's create, which must
+    // invalidate every context's cached token-object metadata.
     let backend = ctx.backend.clone();
     let result = spawn_backend(move || {
         let result = backend.destroy_object(session, object);
@@ -752,7 +750,7 @@ mod tests {
         );
     }
 
-    /// T20 tombstone fixture: one mock session/object pair with both
+    /// One mock session/object pair with both
     /// handles registered in a fresh context.
     async fn setup_destroy_fixture() -> (
         Arc<ContextManager>,
@@ -1037,9 +1035,6 @@ mod tests {
         .expect("the handle of a destroyed object must be retired");
     }
 
-    /// T20 tombstones: copy-after-destroy answers OBJECT_HANDLE_INVALID
-    /// locally instead of forwarding 0 (bouncyhsm answers copy-of-0 with
-    /// DEVICE_ERROR, copy-of-destroyed with OBJECT_HANDLE_INVALID).
     #[tokio::test]
     async fn destroy_then_copy_reports_object_handle_invalid() {
         let (ctx_mgr, backend, ctx_id, session_vh, obj_vh) = setup_destroy_fixture().await;
@@ -1074,12 +1069,11 @@ mod tests {
         assert_eq!(
             copy.ck_rv,
             CkRv::OBJECT_HANDLE_INVALID.0,
-            "copy-after-destroy must report OBJECT_HANDLE_INVALID, not forward 0"
+            "copy-after-destroy must report OBJECT_HANDLE_INVALID"
         );
         assert_eq!(copy.new_object_handle, 0, "failed copy must not mint a handle");
     }
 
-    /// T20 tombstones: double destroy answers OBJECT_HANDLE_INVALID.
     #[tokio::test]
     async fn double_destroy_reports_object_handle_invalid() {
         let (ctx_mgr, backend, ctx_id, session_vh, obj_vh) = setup_destroy_fixture().await;
@@ -1116,12 +1110,10 @@ mod tests {
         );
     }
 
-    /// A destroyed handle is refused here for object calls and forwarded as 0
-    /// for key calls. One that never existed is always forwarded as 0.
     #[tokio::test]
-    async fn destroyed_and_unknown_handles_resolve_by_kind_of_call() {
+    async fn destroyed_and_unknown_handles_are_forwarded_as_zero() {
         use super::super::super::service_utils::{
-            resolve_session_and_key, resolve_session_and_object, resolve_session_and_two_objects,
+            resolve_session_and_object, resolve_session_and_two_objects,
         };
 
         let (ctx_mgr, backend, ctx_id, session_vh, obj_vh) = setup_destroy_fixture().await;
@@ -1140,28 +1132,16 @@ mod tests {
         .into_inner();
         assert_eq!(destroy.ck_rv, CkRv::OK.0, "destroy must succeed");
 
-        assert_eq!(
-            resolve_session_and_object(&ctx, &ctx_id, session_vh, obj_vh).await,
-            Err(CkRv::OBJECT_HANDLE_INVALID),
-            "object-flavored resolve of a destroyed handle must refuse locally"
-        );
-        // A key: the provider answers, as for a handle that never existed.
         let zero = CkObjectHandle(0);
-        let (_, key) = resolve_session_and_key(&ctx, &ctx_id, session_vh, obj_vh).await.unwrap();
-        assert_eq!(key, zero);
-        let (_, first, second) =
-            resolve_session_and_two_objects(&ctx, &ctx_id, session_vh, obj_vh, obj_vh)
-                .await
-                .unwrap();
-        assert_eq!((first, second), (zero, zero));
-        // Never-existed handle: still forwarded as 0 for the backend verdict.
-        let (_, backend_object) =
-            resolve_session_and_object(&ctx, &ctx_id, session_vh, 9999).await.unwrap();
-        assert_eq!(
-            backend_object,
-            CkObjectHandle(0),
-            "never-existed handles must keep the forward-0 semantic"
-        );
+        for handle in [obj_vh, 9999] {
+            let (_, object) =
+                resolve_session_and_object(&ctx, &ctx_id, session_vh, handle).await.unwrap();
+            let (_, first, second) =
+                resolve_session_and_two_objects(&ctx, &ctx_id, session_vh, handle, handle)
+                    .await
+                    .unwrap();
+            assert_eq!((object, first, second), (zero, zero, zero), "{handle}");
+        }
     }
 
     #[tokio::test]
