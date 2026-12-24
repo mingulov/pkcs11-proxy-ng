@@ -7,7 +7,19 @@ use cryptoki_sys::{CK_SESSION_HANDLE, CK_SLOT_ID};
 use pkcs11_proxy_ng_client::Pkcs11Client;
 use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
 use pkcs11_proxy_ng_types::{CkRv, MechanismRegistry};
-use tokio::runtime::Runtime;
+
+/// The shim's tokio runtime. Its only operation is [`ShimRuntime::block_on`],
+/// so no socket I/O can run without the SIGPIPE protection.
+pub struct ShimRuntime(tokio::runtime::Runtime);
+
+impl ShimRuntime {
+    pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+        // Apple systems need no guard: tokio's sockets have SO_NOSIGPIPE there.
+        #[cfg(all(unix, not(target_vendor = "apple")))]
+        let _guard = crate::sigpipe::SigpipeGuard::new();
+        self.0.block_on(future)
+    }
+}
 
 /// Fork-aware tokio runtime cell (T2run: macOS run-6). A `OnceLock`
 /// runtime is inherited across `fork()` with a dead I/O driver (the
@@ -21,7 +33,7 @@ use tokio::runtime::Runtime;
 /// locked-by-a-dead-thread after a fork inside a build. Races are
 /// benign — every racer builds a valid runtime for the current pid
 /// and uses its own; the losers' runtimes leak but stay valid.
-static RUNTIME_PTR: AtomicPtr<Runtime> = AtomicPtr::new(std::ptr::null_mut());
+static RUNTIME_PTR: AtomicPtr<ShimRuntime> = AtomicPtr::new(std::ptr::null_mut());
 /// Pid the current `RUNTIME_PTR` was built for (0 = unbuilt).
 static RUNTIME_PID: AtomicU32 = AtomicU32::new(0);
 /// Pid whose lifecycle flags (`INITIALIZED`, `CLIENT_RECONNECT_REQUIRED`)
@@ -491,7 +503,7 @@ pub(crate) fn evict_slot_session_caches(slot_id: CK_SLOT_ID) {
     }
 }
 
-pub fn runtime() -> &'static Runtime {
+pub fn runtime() -> &'static ShimRuntime {
     // F3: a CURRENT-THREAD runtime, not the multi-thread default of
     // `Runtime::new()`. This shim is loaded into arbitrary host applications as
     // a `cdylib`, and PKCS#11 applications commonly `fork()`. A multi-thread
@@ -513,18 +525,18 @@ pub fn runtime() -> &'static Runtime {
     let pid = std::process::id();
     let ptr = RUNTIME_PTR.load(Ordering::Acquire);
     if !ptr.is_null() && RUNTIME_PID.load(Ordering::Acquire) == pid {
-        // SAFETY: the pointer is either null or a leaked `Box<Runtime>`
+        // SAFETY: the pointer is either null or a leaked `Box<ShimRuntime>`
         // that is never mutated or freed; sharing it is sound, and the
         // pid tag proves it was built for this process.
         return unsafe { &*ptr };
     }
-    let fresh = Box::leak(Box::new(
+    let fresh = Box::leak(Box::new(ShimRuntime(
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("Failed to create tokio runtime"),
-    ));
-    RUNTIME_PTR.store(fresh as *mut Runtime, Ordering::Release);
+    )));
+    RUNTIME_PTR.store(fresh as *mut ShimRuntime, Ordering::Release);
     RUNTIME_PID.store(pid, Ordering::Release);
     fresh
 }

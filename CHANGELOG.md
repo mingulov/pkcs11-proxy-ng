@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A destroy that finishes after its request timed out or was cancelled now
   retires the handle. Before, the dead handle stayed in use and could later refer
   to another object.
+- The shim no longer lets SIGPIPE end the application when the daemon closes the
+  connection, for example on a restart. Applications that ignore or handle the
+  signal were not affected. The fix is in the shim, on Linux and macOS.
 
 ## [0.3.2] - 2026-12-24
 

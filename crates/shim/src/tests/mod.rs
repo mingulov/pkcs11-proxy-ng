@@ -69,6 +69,9 @@ mod regression;
 mod resource_limits;
 #[cfg(not(miri))] // live oracle daemon; covered natively
 mod retained_oracle_live;
+#[cfg(unix)]
+#[cfg(not(miri))] // signals, sockets and a child process; covered natively
+mod sigpipe;
 #[cfg(not(miri))] // real SoftHSM2 provider + daemon; covered natively
 mod softhsm_gcm;
 #[cfg(not(miri))] // threaded interleave hammer; covered natively
