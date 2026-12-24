@@ -1,6 +1,6 @@
 use super::connection_state::ConnectionRegistry;
 pub use super::connection_state::{ConnectionState, tcp_peer_key};
-use super::handle_map::{BackendHandle, HandleMap, Moment, VirtualHandle};
+use super::handle_map::{BackendHandle, BackendObject, HandleMap, Moment, VirtualHandle};
 use super::slot_map::{BackendSlotId, SlotMap, VirtualSlotId};
 use dashmap::DashMap;
 use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
@@ -111,7 +111,7 @@ struct RunningDestroy {
 /// [`Self::succeeded`] leaves all mappings as they are.
 pub(crate) struct ObjectDestroy {
     manager: Arc<ContextManager>,
-    object: BackendHandle,
+    object: BackendObject,
     _ended: watch::Sender<()>,
 }
 
@@ -282,7 +282,8 @@ pub struct LogicalClientInstance {
     pub last_active: Instant,
     pub session_handles: HandleMap, // virtual session → backend session
     pub session_slots: HashMap<VirtualHandle, BackendSlotId>, // session → slot ownership (ADR-0002 §7)
-    pub object_handles: HandleMap,                            // virtual object → backend object
+    /// Virtual object → backend object. [`Self::object_in_session`] resolves them.
+    pub object_handles: HandleMap<BackendObject>,
     /// Per-virtual-object cached `ObjectMetadata` (G3). **Only session objects
     /// (`CKA_TOKEN=false`) are cached here** — their lifetime is tied to the
     /// owning session, so per-handle eviction suffices. Token objects live in
@@ -534,6 +535,55 @@ impl LogicalClientInstance {
         virt
     }
 
+    /// The backend handle of `object`, for use in `session`. `None` if the object
+    /// is unknown, or belongs to another slot: there the number can name an
+    /// object that this client has nothing to do with.
+    pub fn object_in_session(
+        &self,
+        session: VirtualHandle,
+        object: VirtualHandle,
+    ) -> Option<BackendHandle> {
+        let slot = self.session_slots.get(&session)?;
+        let object = self.object_handles.resolve(object)?;
+        (object.slot == *slot).then_some(object.handle)
+    }
+
+    /// The virtual handle of an object that `session` can see, if it has one.
+    pub fn known_object(
+        &self,
+        session: VirtualHandle,
+        handle: BackendHandle,
+    ) -> Option<VirtualHandle> {
+        let slot = *self.session_slots.get(&session)?;
+        self.object_handles.resolve_backend(BackendObject { slot, handle })
+    }
+
+    /// The virtual handle of an object that a call on `session` returned. It
+    /// stands for nothing if the session was closed meanwhile.
+    pub fn register_object(
+        &mut self,
+        session: VirtualHandle,
+        handle: BackendHandle,
+    ) -> VirtualHandle {
+        match self.session_slots.get(&session) {
+            Some(&slot) => self.object_handles.insert(BackendObject { slot, handle }),
+            None => self.object_handles.unmapped(),
+        }
+    }
+
+    /// Map an object of the slot that this client has sessions on, or of slot 0.
+    #[cfg(test)]
+    pub fn map_test_object(&mut self, handle: BackendHandle) -> VirtualHandle {
+        let slot = self.session_slots.values().next().copied();
+        let slot = slot.unwrap_or(BackendSlotId(pkcs11_proxy_ng_types::CkSlotId(0)));
+        self.object_handles.insert(BackendObject { slot, handle })
+    }
+
+    #[cfg(test)]
+    pub fn mapped_handle(&self, object: VirtualHandle) -> Option<BackendHandle> {
+        self.object_handles.resolve(object).map(|object| object.handle)
+    }
+
     /// Remove sessions for a specific slot. Returns backend handles to close.
     pub fn remove_sessions_for_slot(&mut self, slot: BackendSlotId) -> Vec<BackendHandle> {
         let to_remove: Vec<VirtualHandle> =
@@ -735,7 +785,7 @@ pub struct ContextManager {
     authz_generation: AtomicU64,
     /// Running destroys, at most one per backend object. Locked before
     /// `contexts`.
-    destroys: std::sync::Mutex<HashMap<BackendHandle, RunningDestroy>>,
+    destroys: std::sync::Mutex<HashMap<BackendObject, RunningDestroy>>,
     /// Outstanding per-principal session-quota reservations (W1-L6-04):
     /// opens that passed the quota check but have not registered yet.
     /// The quota check-and-reserve is atomic under this mutex, so
@@ -1048,17 +1098,17 @@ impl ContextManager {
         self: &Arc<Self>,
         client: &ClientContextId,
         handle: VirtualHandle,
-        object: BackendHandle,
+        expected: BackendHandle,
     ) -> ObjectDestroyStart {
         let mut destroys = self.lock_destroys();
+        let target = self.contexts.get(client).and_then(|ctx| {
+            let object = ctx.object_handles.resolve(handle).filter(|o| o.handle == expected)?;
+            Some((object, ctx.object_handles.registered_at(handle)?))
+        });
+        let Some((object, target_known)) = target else { return ObjectDestroyStart::Stale };
         if let Some(running) = destroys.get(&object) {
             return ObjectDestroyStart::Busy(running.ended.clone());
         }
-        let target_known = self.contexts.get(client).and_then(|ctx| {
-            let handles = &ctx.object_handles;
-            (handles.resolve(handle) == Some(object)).then(|| handles.registered_at(handle))?
-        });
-        let Some(target_known) = target_known else { return ObjectDestroyStart::Stale };
         let (sender, ended) = watch::channel(());
         destroys.insert(object, RunningDestroy { target_known, reused: false, ended });
         ObjectDestroyStart::Started(ObjectDestroy {
@@ -1068,8 +1118,8 @@ impl ContextManager {
         })
     }
 
-    /// The provider returned `object` as a new object, from a call made after
-    /// `started`. Call this before registering it.
+    /// The provider returned `handle` as a new object, from a call made on
+    /// `session` after `started`. Call this before registering it.
     ///
     /// If a destroy of that handle is in flight, the new object is either the one
     /// it destroys, found by another client before this call returned, or a later
@@ -1077,7 +1127,17 @@ impl ContextManager {
     /// knew the handle before this creation started. Then the mappings that
     /// exist now are dead: evict them here, and keep the destroy from evicting
     /// the new one.
-    pub(crate) fn note_object_minted(&self, object: BackendHandle, started: Moment) {
+    pub(crate) fn note_object_minted(
+        &self,
+        client: &ClientContextId,
+        session: VirtualHandle,
+        handle: BackendHandle,
+        started: Moment,
+    ) {
+        let slot =
+            self.contexts.get(client).and_then(|ctx| ctx.session_slots.get(&session).copied());
+        let Some(slot) = slot else { return };
+        let object = BackendObject { slot, handle };
         let mut destroys = self.lock_destroys();
         if let Some(destroy) = destroys.get_mut(&object)
             && destroy.target_known < started
@@ -1087,7 +1147,7 @@ impl ContextManager {
         }
     }
 
-    fn lock_destroys(&self) -> std::sync::MutexGuard<'_, HashMap<BackendHandle, RunningDestroy>> {
+    fn lock_destroys(&self) -> std::sync::MutexGuard<'_, HashMap<BackendObject, RunningDestroy>> {
         self.destroys.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -1103,7 +1163,7 @@ impl ContextManager {
     /// covered too (idempotent). Synchronous DashMap sweep — no context
     /// guards are held across entries, and no activity/lease state is
     /// touched (a maintenance sweep is not client activity).
-    pub fn evict_backend_object_everywhere(&self, backend_object: BackendHandle) {
+    pub fn evict_backend_object_everywhere(&self, backend_object: BackendObject) {
         for mut entry in self.contexts.iter_mut() {
             let ctx = entry.value_mut();
             let Some(virtual_object) = ctx.object_handles.resolve_backend(backend_object) else {
@@ -1457,11 +1517,11 @@ impl ContextManager {
     pub async fn mint_recorded_private(
         &self,
         ctx_id: &ClientContextId,
+        session: VirtualHandle,
         backend_object: CkObjectHandle,
     ) -> Option<bool> {
         self.get_context(ctx_id, |ctx| {
-            ctx.object_handles
-                .resolve_backend(BackendHandle(backend_object.0))
+            ctx.known_object(session, BackendHandle(backend_object.0))
                 .and_then(|virtual_object| ctx.object_private.get(&virtual_object).copied())
         })
         .await

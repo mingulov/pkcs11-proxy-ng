@@ -221,7 +221,7 @@ async fn resolve_uid_for_extract(
         .get_context(ctx_id, |c| {
             (
                 c.session_handles.resolve(VirtualHandle(virtual_session)),
-                c.object_handles.resolve(VirtualHandle(virtual_object)),
+                c.object_in_session(VirtualHandle(virtual_session), VirtualHandle(virtual_object)),
             )
         })
         .await?;
@@ -883,7 +883,7 @@ mod tests {
 
         // Register the object virtual handle.
         let object_vh = ctx_mgr
-            .get_context(&ctx_id, |ctx| ctx.object_handles.insert(BackendHandle(backend_object.0)))
+            .get_context(&ctx_id, |ctx| ctx.map_test_object(BackendHandle(backend_object.0)))
             .await
             .unwrap();
 

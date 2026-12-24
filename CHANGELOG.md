@@ -47,8 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Calls that use a destroyed object or key now return the provider's own error
   code. Before, the proxy always answered `CKR_KEY_HANDLE_INVALID` or
   `CKR_OBJECT_HANDLE_INVALID`, where many providers use another code.
-- Destroying an object no longer invalidates a new object that another call is
-  creating at the same moment, when the provider gives it the same handle.
+- Objects of different slots no longer get mixed up when the provider gives them
+  the same number, as NSS does. Before, destroying an object in one slot also
+  invalidated the handle of the unrelated object in the other slot. A handle also
+  reached the other slot's object when it was used there, even if that object
+  belonged to another client.
+- Destroying an object no longer invalidates the object of a creation that
+  started later and got the same handle from the provider.
 - When two calls destroy the same object at once, the second one now waits for
   the first and then finds the object gone. Before, it could destroy a new object
   of another client that had got the same handle.

@@ -1,9 +1,20 @@
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::slot_map::BackendSlotId;
 
 /// Opaque backend handle (never exposed to clients).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BackendHandle(pub u64);
+
+/// An object of the provider. Object handles are only unique within a slot: NSS,
+/// for example, counts from 1 in each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BackendObject {
+    pub slot: BackendSlotId,
+    pub handle: BackendHandle,
+}
 
 /// Virtual handle visible to the client (ADR-0002 §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -23,22 +34,23 @@ impl Moment {
 }
 
 /// Bidirectional mapping between virtual handles (client-facing) and
-/// backend handles (real PKCS#11 module). Scoped per logical client instance.
-pub struct HandleMap {
+/// what they stand for in the backend (real PKCS#11 module). Scoped per logical
+/// client instance.
+pub struct HandleMap<B = BackendHandle> {
     next_id: u64,
-    virtual_to_backend: HashMap<VirtualHandle, BackendHandle>,
-    backend_to_virtual: HashMap<BackendHandle, VirtualHandle>,
-    suspended_virtual_to_backend: HashMap<VirtualHandle, BackendHandle>,
+    virtual_to_backend: HashMap<VirtualHandle, B>,
+    backend_to_virtual: HashMap<B, VirtualHandle>,
+    suspended_virtual_to_backend: HashMap<VirtualHandle, B>,
     registered: HashMap<VirtualHandle, Moment>,
 }
 
-impl Default for HandleMap {
+impl<B: Copy + Eq + Hash> Default for HandleMap<B> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl HandleMap {
+impl<B: Copy + Eq + Hash> HandleMap<B> {
     pub fn new() -> Self {
         Self {
             next_id: 1,
@@ -49,21 +61,27 @@ impl HandleMap {
         }
     }
 
-    pub fn insert(&mut self, backend: BackendHandle) -> VirtualHandle {
+    pub fn insert(&mut self, backend: B) -> VirtualHandle {
         // Return existing virtual handle if this backend handle is already mapped
         // (idempotent, like SlotMap::register).
         if let Some(&existing) = self.backend_to_virtual.get(&backend) {
             return existing;
         }
-        let virt = VirtualHandle(self.next_id);
-        self.next_id += 1;
+        let virt = self.unmapped();
         self.virtual_to_backend.insert(virt, backend);
         self.backend_to_virtual.insert(backend, virt);
         self.registered.insert(virt, Moment::now());
         virt
     }
 
-    pub fn resolve(&self, virt: VirtualHandle) -> Option<BackendHandle> {
+    /// A new virtual handle that stands for nothing.
+    pub fn unmapped(&mut self) -> VirtualHandle {
+        let virt = VirtualHandle(self.next_id);
+        self.next_id += 1;
+        virt
+    }
+
+    pub fn resolve(&self, virt: VirtualHandle) -> Option<B> {
         self.virtual_to_backend.get(&virt).copied()
     }
 
@@ -72,11 +90,11 @@ impl HandleMap {
         self.registered.get(&virt).copied()
     }
 
-    pub fn resolve_backend(&self, backend: BackendHandle) -> Option<VirtualHandle> {
+    pub fn resolve_backend(&self, backend: B) -> Option<VirtualHandle> {
         self.backend_to_virtual.get(&backend).copied()
     }
 
-    pub fn remove(&mut self, virt: VirtualHandle) -> Option<BackendHandle> {
+    pub fn remove(&mut self, virt: VirtualHandle) -> Option<B> {
         self.registered.remove(&virt);
         let backend = self
             .virtual_to_backend
@@ -97,7 +115,7 @@ impl HandleMap {
     /// Make `virt` temporarily unresolvable while retaining the expected raw
     /// handle for close completion and teardown.  Detaching the reverse entry
     /// allows a provider-recycled raw handle to receive a fresh virtual id.
-    pub fn suspend(&mut self, virt: VirtualHandle) -> Option<BackendHandle> {
+    pub fn suspend(&mut self, virt: VirtualHandle) -> Option<B> {
         let backend = self.virtual_to_backend.remove(&virt)?;
         if self.backend_to_virtual.get(&backend) == Some(&virt) {
             self.backend_to_virtual.remove(&backend);
@@ -106,7 +124,7 @@ impl HandleMap {
         Some(backend)
     }
 
-    pub fn suspended_backend(&self, virt: VirtualHandle) -> Option<BackendHandle> {
+    pub fn suspended_backend(&self, virt: VirtualHandle) -> Option<B> {
         self.suspended_virtual_to_backend.get(&virt).copied()
     }
 
@@ -122,11 +140,7 @@ impl HandleMap {
     /// Reactivate exactly the suspended mapping when the raw handle has not
     /// meanwhile been rebound.  A stale close completion cannot steal an ABA
     /// binding from a newer virtual handle.
-    pub fn reactivate_suspended(
-        &mut self,
-        virt: VirtualHandle,
-        expected_backend: BackendHandle,
-    ) -> bool {
+    pub fn reactivate_suspended(&mut self, virt: VirtualHandle, expected_backend: B) -> bool {
         if self.suspended_backend(virt) != Some(expected_backend) {
             return false;
         }
@@ -152,8 +166,8 @@ impl HandleMap {
 
     /// All raw handles retained by active or suspended entries, deduplicated
     /// for context teardown when an ABA-recycled value appears in both maps.
-    pub fn backend_handles(&self) -> impl Iterator<Item = BackendHandle> + '_ {
-        let handles: HashSet<BackendHandle> = self
+    pub fn backend_handles(&self) -> impl Iterator<Item = B> + '_ {
+        let handles: HashSet<B> = self
             .virtual_to_backend
             .values()
             .chain(self.suspended_virtual_to_backend.values())
@@ -166,7 +180,7 @@ impl HandleMap {
     /// suspended). Used for the teardown refcount check (D9): a departing
     /// context's backend session is closed only when no live context still
     /// references it.
-    pub fn references_backend(&self, backend: BackendHandle) -> bool {
+    pub fn references_backend(&self, backend: B) -> bool {
         self.backend_to_virtual.contains_key(&backend)
             || self.suspended_virtual_to_backend.values().any(|b| *b == backend)
     }
@@ -244,19 +258,19 @@ mod tests {
 
     #[test]
     fn resolve_unknown_virtual_returns_none() {
-        let map = HandleMap::new();
+        let map = HandleMap::<BackendHandle>::new();
         assert_eq!(map.resolve(VirtualHandle(999)), None);
     }
 
     #[test]
     fn resolve_unknown_backend_returns_none() {
-        let map = HandleMap::new();
+        let map = HandleMap::<BackendHandle>::new();
         assert_eq!(map.resolve_backend(BackendHandle(999)), None);
     }
 
     #[test]
     fn remove_unknown_handle_returns_none() {
-        let mut map = HandleMap::new();
+        let mut map = HandleMap::<BackendHandle>::new();
         assert_eq!(map.remove(VirtualHandle(999)), None);
     }
 

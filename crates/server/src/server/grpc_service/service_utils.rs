@@ -734,9 +734,10 @@ impl LateMintSettlement for LateMintedObjects {
 ///   outcome settles nothing — no handle exists, and no blind
 ///   state-changing call runs on an unknown result.
 ///
-/// The late handle is solely owned: it settles here only when no
-/// mapping was published, and nobody else can name a handle that was
-/// never returned or registered. For object payloads the settlement
+/// The late handle settles here only when no mapping was published for
+/// it. Nobody else can name a late session. A late token object can
+/// have been found by another client, whose handle then stays mapped
+/// (see `context_maps_backend_object`). For object payloads the settlement
 /// destroys through the originating session, bound to the session
 /// incarnation captured at arm time: the FFI backend's incarnation-
 /// checked fence entry (and the mock's simulation of it) admits the
@@ -1534,7 +1535,7 @@ pub(super) async fn resolve_session_and_object(
             (
                 c.session_handles.resolve(virt),
                 c.session_handles.suspended_backend(virt),
-                c.object_handles.resolve(VirtualHandle(object_handle)),
+                c.object_in_session(virt, VirtualHandle(object_handle)),
             )
         })
         .await
@@ -1600,8 +1601,8 @@ pub(super) async fn resolve_session_and_two_objects(
             (
                 c.session_handles.resolve(virt),
                 c.session_handles.suspended_backend(virt),
-                c.object_handles.resolve(VirtualHandle(first_object_handle)),
-                c.object_handles.resolve(VirtualHandle(second_object_handle)),
+                c.object_in_session(virt, VirtualHandle(first_object_handle)),
+                c.object_in_session(virt, VirtualHandle(second_object_handle)),
             )
         })
         .await
@@ -1869,6 +1870,7 @@ async fn backend_object_is_private(
 pub(super) async fn backend_object_known_public(
     ctx: &HandlerContext,
     ctx_id: &ClientContextId,
+    session: VirtualHandle,
     backend_session: CkSessionHandle,
     backend_object: CkObjectHandle,
 ) -> bool {
@@ -1886,7 +1888,7 @@ pub(super) async fn backend_object_known_public(
             // it only when this context minted the object as public;
             // recorded-private, unrecorded, and foreign objects keep
             // the fail-closed carve-out below.
-            if ctx.context_manager.mint_recorded_private(ctx_id, backend_object).await
+            if ctx.context_manager.mint_recorded_private(ctx_id, session, backend_object).await
                 == Some(false)
             {
                 return true;
@@ -2010,16 +2012,13 @@ async fn backend_object_has_other_class(
 /// context — minted here, or admitted by an earlier vetted find. Such
 /// handles skip the token probe (their visibility was already decided).
 ///
-/// Residual (T2run-fix1 prod M3, flagged 2026-09-19; narrowed by review
-/// F-02): handle-recycling ABA. The daemon-mediated leg is CLOSED —
-/// `C_DestroyObject` broadcasts eviction to every context
-/// (`ContextManager::evict_backend_object_everywhere`, pinned by
-/// `destroy_object_evicts_mapping_in_other_contexts`), so a mapping can
-/// only go stale when the provider deletes an object OUT-OF-BAND (behind
-/// the daemon's back — a second application sharing the token, outside
-/// the single-client scope) and recycles its handle number. The
-/// mint-recorded privacy bit cannot outlive its mapping either
-/// (`mint_recorded_private` resolves through the live map; unmapped
+/// Residual: handle-recycling ABA. `C_DestroyObject` evicts the object's
+/// mappings in every context (`destroy_object_evicts_mapping_in_other_contexts`),
+/// so a mapping can go stale when the provider deletes an object out-of-band
+/// (another application sharing the token) and recycles its handle number, or
+/// when a create or find result is registered after a destroy that another
+/// client completed meanwhile. The mint-recorded privacy bit cannot outlive its
+/// mapping (`mint_recorded_private` resolves through the live map; unmapped
 /// reads fail closed to `None`).
 ///
 /// Two related legs stay open for the later multi-client version (v0.4
@@ -2035,12 +2034,11 @@ async fn backend_object_has_other_class(
 pub(super) async fn context_maps_backend_object(
     ctx_mgr: &Arc<ContextManager>,
     ctx_id: &ClientContextId,
+    session: VirtualHandle,
     backend_object: CkObjectHandle,
 ) -> bool {
     ctx_mgr
-        .get_context(ctx_id, |c| {
-            c.object_handles.resolve_backend(BackendHandle(backend_object.0)).is_some()
-        })
+        .get_context(ctx_id, |c| c.known_object(session, BackendHandle(backend_object.0)).is_some())
         .await
         .unwrap_or(false)
 }
@@ -2054,10 +2052,11 @@ pub(super) async fn context_maps_backend_object(
 pub(super) async fn find_result_visible_to_context(
     ctx: &HandlerContext,
     ctx_id: &ClientContextId,
+    session: VirtualHandle,
     backend_session: CkSessionHandle,
     backend_object: CkObjectHandle,
 ) -> bool {
-    if context_maps_backend_object(&ctx.context_manager, ctx_id, backend_object).await {
+    if context_maps_backend_object(&ctx.context_manager, ctx_id, session, backend_object).await {
         return true;
     }
     backend_object_known_token(ctx, backend_session, backend_object).await
@@ -2179,10 +2178,10 @@ pub(super) async fn register_session_object_handle(
     is_private: Option<bool>,
     started: Moment,
 ) -> u64 {
-    ctx_mgr.note_object_minted(BackendHandle(backend_handle.0), started);
+    ctx_mgr.note_object_minted(ctx_id, session, BackendHandle(backend_handle.0), started);
     ctx_mgr
         .get_context(ctx_id, |ctx| {
-            let virtual_object = ctx.object_handles.insert(BackendHandle(backend_handle.0));
+            let virtual_object = ctx.register_object(session, BackendHandle(backend_handle.0));
             if !is_token_object {
                 ctx.record_session_object(session, virtual_object);
             }
@@ -2220,12 +2219,12 @@ pub(super) async fn register_session_object_pair(
     second_is_private: bool,
     started: Moment,
 ) -> Option<(u64, u64)> {
-    ctx_mgr.note_object_minted(BackendHandle(first_backend_handle.0), started);
-    ctx_mgr.note_object_minted(BackendHandle(second_backend_handle.0), started);
+    ctx_mgr.note_object_minted(ctx_id, session, BackendHandle(first_backend_handle.0), started);
+    ctx_mgr.note_object_minted(ctx_id, session, BackendHandle(second_backend_handle.0), started);
     ctx_mgr
         .get_context(ctx_id, |ctx| {
-            let first = ctx.object_handles.insert(BackendHandle(first_backend_handle.0));
-            let second = ctx.object_handles.insert(BackendHandle(second_backend_handle.0));
+            let first = ctx.register_object(session, BackendHandle(first_backend_handle.0));
+            let second = ctx.register_object(session, BackendHandle(second_backend_handle.0));
             if !first_is_token {
                 ctx.record_session_object(session, first);
             }
@@ -2256,13 +2255,14 @@ pub(super) async fn register_session_handle(
 pub(super) async fn register_object_handles(
     ctx_mgr: &Arc<ContextManager>,
     ctx_id: &ClientContextId,
+    session: VirtualHandle,
     backend_handles: &[CkObjectHandle],
 ) -> Option<Vec<u64>> {
     ctx_mgr
         .get_context(ctx_id, |ctx| {
             backend_handles
                 .iter()
-                .map(|handle| ctx.object_handles.insert(BackendHandle(handle.0)).0)
+                .map(|handle| ctx.register_object(session, BackendHandle(handle.0)).0)
                 .collect()
         })
         .await
@@ -2985,7 +2985,7 @@ mod tests {
                     BackendHandle(123),
                     crate::server::slot_map::BackendSlotId(CkSlotId(7)),
                 );
-                let object = c.object_handles.insert(BackendHandle(456));
+                let object = c.map_test_object(BackendHandle(456));
                 (session, object)
             })
             .await
@@ -3012,7 +3012,7 @@ mod tests {
                     BackendHandle(123),
                     crate::server::slot_map::BackendSlotId(CkSlotId(7)),
                 );
-                let object = c.object_handles.insert(BackendHandle(456));
+                let object = c.map_test_object(BackendHandle(456));
                 (session, object)
             })
             .await
@@ -3157,7 +3157,7 @@ mod tests {
                     BackendHandle(backend_session.0),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                let vo = c.object_handles.insert(BackendHandle(backend_object.0));
+                let vo = c.map_test_object(BackendHandle(backend_object.0));
                 (vs, vo)
             })
             .await
@@ -3195,7 +3195,7 @@ mod tests {
                     BackendHandle(77),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                let vo = c.object_handles.insert(BackendHandle(42));
+                let vo = c.map_test_object(BackendHandle(42));
                 (vs, vo)
             })
             .await
@@ -3224,7 +3224,7 @@ mod tests {
                     BackendHandle(77),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                let vo = c.object_handles.insert(BackendHandle(42));
+                let vo = c.map_test_object(BackendHandle(42));
                 (vs, vo)
             })
             .await
@@ -3444,7 +3444,7 @@ mod tests {
                     BackendHandle(77),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                let vo = c.object_handles.insert(BackendHandle(42));
+                let vo = c.map_test_object(BackendHandle(42));
                 (vs, vo)
             })
             .await
@@ -3509,7 +3509,7 @@ mod tests {
                     BackendHandle(backend_session.0),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                let vo = c.object_handles.insert(BackendHandle(backend_object.0));
+                let vo = c.map_test_object(BackendHandle(backend_object.0));
                 // Record the known-public bit (as mint registration would) so
                 // logged-out USE skips the backend privacy probe.
                 c.object_private.insert(vo, false);
@@ -3742,7 +3742,7 @@ mod tests {
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
                 // B registers the handle as a find result (NOT via register_session_object_handle).
-                let vo_b = c.object_handles.insert(BackendHandle(backend_object.0));
+                let vo_b = c.map_test_object(BackendHandle(backend_object.0));
                 (vs_b.0, vo_b.0)
             })
             .await

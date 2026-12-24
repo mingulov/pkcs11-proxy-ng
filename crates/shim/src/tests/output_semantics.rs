@@ -380,7 +380,7 @@ pub(super) fn backend_object_handle(
             .await
             .flatten()
             .expect("backend object handle");
-        CkObjectHandle(backend_handle.0)
+        CkObjectHandle(backend_handle.handle.0)
     })
 }
 

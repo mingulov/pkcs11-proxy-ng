@@ -48,6 +48,7 @@ ignored() {
 ignored pkcs11-proxy-ng --test integration_test
 ignored pkcs11-proxy-ng --test provider_matrix_test -- nss_
 ignored pkcs11-proxy-ng --test nss_mechanism_coverage_test
+ignored pkcs11-proxy-ng --test nss_object_slots_test
 ignored pkcs11-proxy-ng --test nss_tls_mkd_mechanism_out_test
 ignored pkcs11-proxy-ng-shim --test stress_registry
 

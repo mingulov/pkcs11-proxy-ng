@@ -383,7 +383,7 @@ mod tests {
         CachedAttr, ClientContextId, ContextManager, ObjectMetadata,
     };
     use crate::server::grpc_service::HandlerContext;
-    use crate::server::handle_map::{BackendHandle, Moment};
+    use crate::server::handle_map::{BackendHandle, BackendObject, Moment};
 
     /// I1: a successful C_DestroyObject must evict all attr_cache entries for the
     /// destroyed virtual object handle so the coalescer cannot serve stale cached
@@ -411,7 +411,7 @@ mod tests {
         let (session_vh, obj_vh) = ctx_mgr
             .get_context(&ctx_id, |ctx| {
                 let svh = ctx.register_session(BackendHandle(backend_session.0), backend_slot);
-                let ovh = ctx.object_handles.insert(BackendHandle(backend_object.0));
+                let ovh = ctx.map_test_object(BackendHandle(backend_object.0));
                 (svh, ovh)
             })
             .await
@@ -475,7 +475,7 @@ mod tests {
         let (session_vh, obj_vh) = ctx_mgr
             .get_context(&ctx_id, |ctx| {
                 let svh = ctx.register_session(BackendHandle(backend_session.0), backend_slot);
-                let ovh = ctx.object_handles.insert(BackendHandle(backend_object.0));
+                let ovh = ctx.map_test_object(BackendHandle(backend_object.0));
                 (svh, ovh)
             })
             .await
@@ -553,10 +553,11 @@ mod tests {
 
         // Both contexts map the same backend object (token object visible
         // to both); B also holds a recorded privacy bit for it.
+        let mapped = BackendObject { slot: backend_slot, handle: BackendHandle(backend_object.0) };
         let (session_vh_a, _) = ctx_mgr
             .get_context(&ctx_a, |ctx| {
                 let svh = ctx.register_session(BackendHandle(backend_session_a.0), backend_slot);
-                let ovh = ctx.object_handles.insert(BackendHandle(backend_object.0));
+                let ovh = ctx.map_test_object(BackendHandle(backend_object.0));
                 (svh, ovh)
             })
             .await
@@ -564,7 +565,7 @@ mod tests {
         let obj_vh_b = ctx_mgr
             .get_context(&ctx_b, |ctx| {
                 ctx.register_session(BackendHandle(backend_session_b.0), backend_slot);
-                let ovh = ctx.object_handles.insert(BackendHandle(backend_object.0));
+                let ovh = ctx.map_test_object(BackendHandle(backend_object.0));
                 ctx.object_private.insert(ovh, false);
                 ovh
             })
@@ -572,9 +573,7 @@ mod tests {
             .unwrap();
         assert!(
             ctx_mgr
-                .get_context(&ctx_b, |ctx| {
-                    ctx.object_handles.resolve_backend(BackendHandle(backend_object.0))
-                })
+                .get_context(&ctx_b, |ctx| { ctx.object_handles.resolve_backend(mapped) })
                 .await
                 .flatten()
                 .is_some(),
@@ -588,9 +587,7 @@ mod tests {
                 client_context_id: ctx_a.0.clone(),
                 session_handle: session_vh_a.0,
                 object_handle: ctx_mgr
-                    .get_context(&ctx_a, |c| {
-                        c.object_handles.resolve_backend(BackendHandle(backend_object.0))
-                    })
+                    .get_context(&ctx_a, |c| c.object_handles.resolve_backend(mapped))
                     .await
                     .flatten()
                     .unwrap()
@@ -607,10 +604,7 @@ mod tests {
         // instead of aliasing a recycled handle.
         let (mapping, privacy) = ctx_mgr
             .get_context(&ctx_b, |c| {
-                (
-                    c.object_handles.resolve_backend(BackendHandle(backend_object.0)),
-                    c.object_private.get(&obj_vh_b).copied(),
-                )
+                (c.object_handles.resolve_backend(mapped), c.object_private.get(&obj_vh_b).copied())
             })
             .await
             .unwrap();
@@ -642,7 +636,7 @@ mod tests {
             .get_context(&ctx_id, |ctx| {
                 let svh = ctx.register_session(BackendHandle(backend_session.0), backend_slot);
                 // Object 999 does not exist in the mock.
-                let ovh = ctx.object_handles.insert(BackendHandle(999));
+                let ovh = ctx.map_test_object(BackendHandle(999));
                 (svh, ovh)
             })
             .await
@@ -776,7 +770,7 @@ mod tests {
         let (session_vh, obj_vh) = ctx_mgr
             .get_context(&ctx_id, |ctx| {
                 let svh = ctx.register_session(BackendHandle(backend_session.0), backend_slot);
-                let ovh = ctx.object_handles.insert(BackendHandle(backend_object.0));
+                let ovh = ctx.map_test_object(BackendHandle(backend_object.0));
                 (svh, ovh)
             })
             .await
@@ -854,7 +848,7 @@ mod tests {
     ) -> Option<BackendHandle> {
         ctx.context_manager
             .get_context(client, |c| {
-                c.object_handles.resolve(crate::server::handle_map::VirtualHandle(object))
+                c.mapped_handle(crate::server::handle_map::VirtualHandle(object))
             })
             .await
             .unwrap()
@@ -890,7 +884,7 @@ mod tests {
         let freed = backend_of(&ctx, &owner, object).await.unwrap();
         let (other, other_session) = new_client(&ctx, mock).await;
         let other_object =
-            ctx.context_manager.get_context(&other, |c| c.object_handles.insert(freed).0).await;
+            ctx.context_manager.get_context(&other, |c| c.map_test_object(freed).0).await;
         let other = (other, other_session, other_object.unwrap());
         let running = start(&ctx, &owner, session);
         tokio::task::spawn_blocking(move || running.recv_timeout(Duration::from_secs(10)).unwrap())
@@ -1156,7 +1150,7 @@ mod tests {
         let (session_vh, source_vh) = manager
             .get_context(&id, |c| {
                 let session_vh = c.register_session(BackendHandle(session.0), slot);
-                let source_vh = c.object_handles.insert(BackendHandle(source.0));
+                let source_vh = c.map_test_object(BackendHandle(source.0));
                 (session_vh, source_vh)
             })
             .await
@@ -1193,9 +1187,7 @@ mod tests {
             "successful copy must still return its virtual handle"
         );
         let copied = crate::server::handle_map::VirtualHandle(response.new_object_handle);
-        assert!(
-            manager.get_context(&id, |c| c.object_handles.resolve(copied).is_some()).await.unwrap()
-        );
+        assert!(manager.get_context(&id, |c| c.mapped_handle(copied).is_some()).await.unwrap());
         let response = crate::server::grpc_service::session::close_session(
             &HandlerContext::for_test(&manager, &backend),
             Request::new(pkcs11_proxy_ng_proto::CloseSessionRequest {
@@ -1208,7 +1200,7 @@ mod tests {
         .into_inner();
         assert_eq!(response.ck_rv, CkRv::OK.0);
         assert!(
-            manager.get_context(&id, |c| c.object_handles.resolve(copied).is_none()).await.unwrap(),
+            manager.get_context(&id, |c| c.mapped_handle(copied).is_none()).await.unwrap(),
             "unknown copied-object lifetime keeps conservative session cleanup"
         );
     }
@@ -1305,7 +1297,7 @@ mod tests {
                 .get_context(&id, |c| {
                     let session_vh = c.register_session(BackendHandle(session.0), slot);
                     c.register_session(BackendHandle(other.0), slot);
-                    let source_vh = c.object_handles.insert(BackendHandle(source.0));
+                    let source_vh = c.map_test_object(BackendHandle(source.0));
                     (session_vh, source_vh)
                 })
                 .await
@@ -1337,10 +1329,7 @@ mod tests {
             let copied = crate::server::handle_map::VirtualHandle(response.new_object_handle);
             assert_ne!(copied.0, 0, "{name}: native success must return a handle");
             assert!(
-                manager
-                    .get_context(&id, |c| c.object_handles.resolve(copied).is_some())
-                    .await
-                    .unwrap(),
+                manager.get_context(&id, |c| c.mapped_handle(copied).is_some()).await.unwrap(),
                 "{name}: copied handle must resolve before closing its session"
             );
             let response = crate::server::grpc_service::session::close_session(
@@ -1355,10 +1344,7 @@ mod tests {
             .into_inner();
             assert_eq!(response.ck_rv, CkRv::OK.0);
             assert_eq!(
-                manager
-                    .get_context(&id, |c| c.object_handles.resolve(copied).is_some())
-                    .await
-                    .unwrap(),
+                manager.get_context(&id, |c| c.mapped_handle(copied).is_some()).await.unwrap(),
                 survives,
                 "{name}: virtual lifetime after closing creator with another session open"
             );
@@ -1475,7 +1461,7 @@ mod tests {
             .create_object(CkSessionHandle(backend_session.0), Some(&[]))
             .expect("source object");
         let source_vh = ctx_mgr
-            .get_context(&ctx_id, |ctx| ctx.object_handles.insert(BackendHandle(source.0)))
+            .get_context(&ctx_id, |ctx| ctx.map_test_object(BackendHandle(source.0)))
             .await
             .unwrap();
         assert_eq!(mock.live_object_count(), 1, "only the source exists");

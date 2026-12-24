@@ -1027,9 +1027,14 @@ async fn resolve_sp800_108_key_handle_slot(
 ) -> Result<u64, CkRv> {
     let backend_handle = ctx
         .context_manager
-        .get_context(ctx_id, |lci| lci.object_handles.resolve(VirtualHandle(virtual_handle)))
+        .get_context(ctx_id, |lci| {
+            lci.object_in_session(
+                VirtualHandle(virtual_session_handle),
+                VirtualHandle(virtual_handle),
+            )
+        })
         .await
-        .and_then(|resolved| resolved)
+        .flatten()
         .ok_or(CkRv::OBJECT_HANDLE_INVALID)?;
 
     // D6(1): the byte-encoded input key is a USE of the embedded key —
@@ -1327,8 +1332,13 @@ mod tests {
         let ctx = make_ctx(&ctx_mgr);
         let ctx_id = ctx_mgr.create_context(None).await.unwrap();
         let backend_key = BackendHandle(0xABCD_0102);
-        let virtual_key =
-            ctx_mgr.get_context(&ctx_id, |c| c.object_handles.insert(backend_key)).await.unwrap();
+        let (session, virtual_key) = ctx_mgr
+            .get_context(&ctx_id, |c| {
+                let slot = crate::server::slot_map::BackendSlotId(CkSlotId(0));
+                (c.register_session(BackendHandle(1), slot), c.map_test_object(backend_key))
+            })
+            .await
+            .unwrap();
         let handle_value = virtual_key.0.to_ne_bytes().to_vec();
         let data_params = vec![PrfDataParam {
             type_: CK_SP800_108_KEY_HANDLE,
@@ -1345,13 +1355,11 @@ mod tests {
             CkMechanismType(cryptoki_sys::CKM_SP800_108_FEEDBACK_KDF as u64),
         );
 
-        // Virtual session handle = 0 is fine; per_object_active() is false so it
-        // is not used for gate lookup.
         let validated = resolve_sp800_108_key_handle_data_params(
             &ctx,
             &ctx_id,
-            0,
-            CkSessionHandle(0),
+            session.0,
+            CkSessionHandle(1),
             validated,
         )
         .await
@@ -1408,7 +1416,7 @@ mod tests {
         let ctx = make_ctx(&ctx_mgr);
         let ctx_id = ctx_mgr.create_context(None).await.unwrap();
         let virtual_key = ctx_mgr
-            .get_context(&ctx_id, |c| c.object_handles.insert(BackendHandle(u32::MAX as u64 + 1)))
+            .get_context(&ctx_id, |c| c.map_test_object(BackendHandle(u32::MAX as u64 + 1)))
             .await
             .unwrap();
         let input = (virtual_key.0 as u32).to_ne_bytes().to_vec();
@@ -1461,7 +1469,7 @@ mod tests {
         let (virtual_session, virtual_key) = ctx_mgr
             .get_context(&ctx_id, |c| {
                 let vs = c.register_session(BackendHandle(77), slot);
-                let vk = c.object_handles.insert(backend_key);
+                let vk = c.map_test_object(backend_key);
                 c.object_private.insert(vk, true);
                 (vs, vk)
             })
@@ -1623,7 +1631,7 @@ mod tests {
             assert_ne!(rewritten.0, backend, "non-zero OUT handle must be rewritten");
             let resolved = ctx_mgr
                 .get_context(&ctx_id, |c| {
-                    c.object_handles.resolve(crate::server::handle_map::VirtualHandle(rewritten.0))
+                    c.mapped_handle(crate::server::handle_map::VirtualHandle(rewritten.0))
                 })
                 .await
                 .unwrap();
@@ -1660,8 +1668,7 @@ mod tests {
         assert_ne!(wtls.mac_secret_handle.0, 0xB1);
         let resolved = ctx_mgr
             .get_context(&ctx_id, |c| {
-                c.object_handles
-                    .resolve(crate::server::handle_map::VirtualHandle(wtls.mac_secret_handle.0))
+                c.mapped_handle(crate::server::handle_map::VirtualHandle(wtls.mac_secret_handle.0))
             })
             .await
             .unwrap();
@@ -1914,7 +1921,7 @@ mod tests {
             let (resolved, recorded) = ctx_mgr
                 .get_context(&ctx_id, |c| {
                     (
-                        c.object_handles.resolve(VirtualHandle(virtual_handle.0)),
+                        c.mapped_handle(VirtualHandle(virtual_handle.0)),
                         c.object_private.get(&VirtualHandle(virtual_handle.0)).copied(),
                     )
                 })
@@ -1935,7 +1942,7 @@ mod tests {
             let (resolved, recorded) = ctx_mgr
                 .get_context(&ctx_id, |c| {
                     (
-                        c.object_handles.resolve(VirtualHandle(virtual_handle.0)),
+                        c.mapped_handle(VirtualHandle(virtual_handle.0)),
                         c.object_private.get(&VirtualHandle(virtual_handle.0)).copied(),
                     )
                 })

@@ -133,8 +133,14 @@ async fn mechanism_grants_follow_session_backend_slot_with_warm_and_cold_cache()
     // token-info fetch, so the cold/warm assertions below are unaffected.
     assert_eq!(login(&mut client, 0, b"pin42").await, CkRv::OK.0);
     assert_eq!(login(&mut client, 1, b"pin1").await, CkRv::OK.0);
-    let keys = find(&mut client, 0).await;
-    assert_eq!(keys.len(), 2);
+    // A handle is good only in the slot it was found in, so each slot is
+    // searched for the key used there.
+    let mut keys = [0; 2];
+    for (index, key) in keys.iter_mut().enumerate() {
+        let found = find(&mut client, index).await;
+        assert_eq!(found.len(), 2);
+        *key = found[index];
+    }
     for cold in [false, true] {
         for (index, mechanism, expected) in [
             (0, CkMechanismType::SHA384, CkRv::MECHANISM_INVALID),
@@ -286,7 +292,7 @@ async fn object_grants_follow_session_backend_slot_with_warm_and_cold_cache() {
                 .context_manager
                 .get_context(&ClientContextId(client.context.clone()), |ctx| {
                     assert!(!ctx.created_objects.contains(&VirtualHandle(found[0])));
-                    ctx.object_handles.resolve(VirtualHandle(found[0])).unwrap().0
+                    ctx.object_handles.resolve(VirtualHandle(found[0])).unwrap().handle.0
                 })
                 .await
                 .unwrap();
@@ -321,9 +327,15 @@ async fn object_grants_follow_session_backend_slot_with_warm_and_cold_cache() {
                     result.ck_rv, expected.0,
                     "slot={index}, object={object_index}, cold={cold}"
                 );
+                // The other slot's object is refused by its handle, before
+                // any grant is looked up.
                 assert_eq!(
                     &f.backend.token_info_requested_slots()[use_before..],
-                    if cold { vec![CkSlotId([42, 1][index])] } else { vec![] },
+                    if cold && index == object_index {
+                        vec![CkSlotId([42, 1][index])]
+                    } else {
+                        vec![]
+                    },
                     "GetObjectSize must independently exercise the requested cache state"
                 );
             }

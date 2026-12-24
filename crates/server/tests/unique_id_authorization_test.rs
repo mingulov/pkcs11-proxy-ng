@@ -181,7 +181,7 @@ async fn mapped_object(
     let virtual_key = f
         .context_manager
         .get_context(&ClientContextId(c.context.clone()), |ctx| {
-            let vh = ctx.object_handles.insert(BackendHandle(native.0));
+            let vh = ctx.register_object(VirtualHandle(c.session), BackendHandle(native.0));
             ctx.object_private.insert(vh, false);
             vh.0
         })
@@ -263,7 +263,7 @@ async fn find(c: &mut Client) -> Vec<u64> {
 async fn resolve_native(f: &MtlsFixture, c: &Client, virtual_handle: u64) -> u64 {
     f.context_manager
         .get_context(&ClientContextId(c.context.clone()), |ctx| {
-            ctx.object_handles.resolve(VirtualHandle(virtual_handle)).unwrap().0
+            ctx.object_handles.resolve(VirtualHandle(virtual_handle)).unwrap().handle.0
         })
         .await
         .unwrap()
