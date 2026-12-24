@@ -6,16 +6,17 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{render_prometheus, snapshot};
+use crate::server::request_head::read_request_line;
 
 /// Max concurrent metrics connections (W1-L6-09). Past the cap, newly
 /// accepted connections are dropped loudly instead of spawning
 /// unbounded tasks. 32 is ample for a local debug endpoint; each
-/// admitted task is small (one 1KiB read + one render).
+/// admitted task is small (one bounded read + one render).
 const MAX_CONCURRENT_METRICS_CONNS: usize = 32;
 
 /// Bind a mode-0600 Unix metrics socket and serve on a spawned task.
@@ -81,15 +82,9 @@ fn accept_failure_backoff(consecutive_failures: u32) -> Duration {
 }
 
 async fn serve_conn(mut stream: UnixStream) -> io::Result<()> {
-    // Bounded, time-limited read of the request head (defends against slow/large clients).
-    let mut buf = [0u8; 1024];
-    let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "request read timeout"))??;
-    let head = String::from_utf8_lossy(&buf[..n]);
-    let request_line = head.lines().next().unwrap_or("");
+    let request_line = read_request_line(&mut stream).await?;
 
-    let response = if is_metrics_get(request_line) {
+    let response = if is_metrics_get(&request_line) {
         let body = render_prometheus(&snapshot());
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -186,6 +181,24 @@ mod tests {
         assert!(resp.contains("pkcs11_proxy_login_budget_tripped_total"));
         assert!(resp.contains("pkcs11_proxy_attr_coalesce_hits_total"));
         assert!(resp.contains("pkcs11_proxy_attr_coalesce_misses_total"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// HTTP clients may send a request in several writes.
+    #[tokio::test]
+    async fn serves_a_request_that_arrives_in_pieces() {
+        let path = temp_sock("pieces");
+        let _ = std::fs::remove_file(&path);
+        spawn_metrics_endpoint(path.clone()).await.expect("bind");
+
+        let mut s = UnixStream::connect(&path).await.expect("connect");
+        for piece in ["GET", " /metrics", " HTTP/1.1\r\n", "Host: localhost\r\n", "\r\n"] {
+            s.write_all(piece.as_bytes()).await.expect("the daemon must read the whole request");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "resp: {resp}");
         let _ = std::fs::remove_file(&path);
     }
 
