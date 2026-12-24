@@ -11,7 +11,7 @@
 # tools and the explicitly namespaced Python 3.11 interpreter.
 
 Name:           pkcs11-proxy-ng
-Version:        0.3.3
+Version:        0.3.4
 Release:        1%{?dist}
 Summary:        Rust PKCS#11 remote proxy
 
@@ -187,6 +187,12 @@ EOF
 exit 0
 
 %changelog
+* Fri Dec 25 2026 Denis Mingulov <denis@mingulov.com> - 0.3.4-1
+- Encrypt saved operation state, which let clients read and change internal data
+  of the provider. Contain providers that write past output and attribute buffers,
+  limit the memory of large buffers, check object grants at every use, and set
+  TCP_NODELAY.
+
 * Thu Dec 24 2026 Denis Mingulov <denis@mingulov.com> - 0.3.3-1
 - Close gaps in object-class grants, keep objects of different slots apart,
   fix two crashes of applications that use the shim, renew TLS certificates
