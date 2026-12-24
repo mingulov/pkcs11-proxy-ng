@@ -4,6 +4,8 @@ mod function_list_3_0;
 mod function_list_3_2;
 mod function_registry;
 pub(crate) mod interface_probe;
+#[cfg(all(unix, not(target_vendor = "apple")))]
+mod sigpipe;
 mod state;
 
 /// Test-only surface used by `crates/shim/tests/stress_registry.rs`
