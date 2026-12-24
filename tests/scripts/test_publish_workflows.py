@@ -277,26 +277,28 @@ class BinaryNoticeBundleTests(unittest.TestCase):
         self.assertIn("notices --build-inputs", text)
         self.assertIn("bundle --binaries", text)
 
+    def assert_consumes(self, workflow, consumer, producer, prefix):
+        """The consumer gets the name from the producer, which binds it to the commit."""
+        text = job_text(consumer, workflow)
+        self.assertIn("download-artifact", text)
+        self.assertIn("${{ needs.%s.outputs.artifact }}" % producer, text)
+        name = workflow["jobs"][producer]["outputs"]["artifact"]
+        self.assertTrue(name.startswith(prefix), name)
+        self.assertIn("${{ github.sha }}", name)
+
     def test_downstream_jobs_consume_source_bound_candidate(self):
         workflow = load_workflow()
         for job_id in ("package-consumers", "archive-binary-linux", "archive-binary-windows",
                        "archive-binary-macos"):
             with self.subTest(job=job_id):
-                text = job_text(job_id, workflow)
-                self.assertIn("download-artifact", text)
-                self.assertIn("github.sha", text)
-                self.assertIn("ci-candidate-", text)
+                self.assert_consumes(workflow, job_id, "package-candidate", "ci-candidate-")
 
     def test_smoke_jobs_consume_matching_bundle_artifact(self):
         workflow = load_workflow()
-        for job_id, artifact in (("smoke-bundle-linux", "ci-linux-bundle-"),
-                                 ("smoke-bundle-windows", "ci-windows-bundle-"),
-                                 ("smoke-bundle-macos", "ci-macos-bundle-")):
-            with self.subTest(job=job_id):
-                text = job_text(job_id, workflow)
-                self.assertIn("download-artifact", text)
-                self.assertIn(artifact, text)
-                self.assertIn("github.sha", text)
+        for system in ("linux", "windows", "macos"):
+            with self.subTest(system=system):
+                self.assert_consumes(workflow, f"smoke-bundle-{system}",
+                                     f"archive-binary-{system}", f"ci-{system}-bundle-")
 
 
 class SmokeLaneTests(unittest.TestCase):
