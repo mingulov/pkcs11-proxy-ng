@@ -3,12 +3,13 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 
 use pkcs11_proxy_ng_backend::test_hooks;
+
+use crate::server::request_head::read_request_line;
 
 /// Bind a mode-0600 Unix control socket and serve on a spawned task.
 /// Returns once bound. Uses [`crate::server::transport::bind_unix_listener`]
@@ -63,13 +64,8 @@ fn route(method: &str, path: &str) -> (&'static str, String) {
 }
 
 async fn serve_conn(mut stream: UnixStream) -> io::Result<()> {
-    // Bounded, time-limited read of the request head (defends against slow/large clients).
-    let mut buf = [0u8; 1024];
-    let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "request read timeout"))??;
-    let head = String::from_utf8_lossy(&buf[..n]);
-    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+    let request_line = read_request_line(&mut stream).await?;
+    let mut parts = request_line.split_whitespace();
     let (status, body) = route(parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let response = format!(
         "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -83,6 +79,7 @@ async fn serve_conn(mut stream: UnixStream) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixStream;
 

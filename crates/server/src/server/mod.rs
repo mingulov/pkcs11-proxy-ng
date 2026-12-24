@@ -11,6 +11,8 @@ pub mod health;
 pub mod protected_decode;
 pub mod rate_limit;
 pub mod rate_quota;
+#[cfg(unix)]
+mod request_head;
 pub mod resilience;
 pub mod shutdown;
 pub mod slot_map;
