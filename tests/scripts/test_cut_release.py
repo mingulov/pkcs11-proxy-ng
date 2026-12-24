@@ -11,6 +11,7 @@ restored from history if a strict flow is ever needed again (>=0.9).
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -278,49 +279,95 @@ class DispatchJobTests(unittest.TestCase):
             "permissions", {})
         self.assertEqual(permissions.get("actions"), "write")
 
+    def wait_step(self):
+        job = load_workflow()["jobs"]["dispatch-publish"]
+        steps = [step for step in job["steps"] if isinstance(step, dict)]
+        names = [step.get("name") for step in steps]
+        self.assertEqual(names, ["Wait for green CI on the new tag",
+                                 "Dispatch publish from the new tag"])
+        return job, steps[0]
+
     def test_dispatch_waits_for_tag_ci_before_publish(self):
         # Publish preflight refuses without the green aggregate, so
         # dispatching before tag CI finishes only produces a spurious
-        # failed publish run (v0.2.0/v0.2.1 race). The wait step must
-        # run before the dispatch step.
-        workflow = load_workflow()
-        job = workflow["jobs"]["dispatch-publish"]
-        steps = [step for step in job.get("steps", [])
-                 if isinstance(step, dict)]
-        wait = [i for i, step in enumerate(steps)
-                if "wait-on-check-action@" in str(step.get("uses", ""))]
-        dispatch = [i for i, step in enumerate(steps)
-                    if "gh workflow run publish.yml" in str(step.get("run", ""))]
-        self.assertEqual(len(wait), 1)
-        self.assertEqual(len(dispatch), 1)
-        self.assertLess(wait[0], dispatch[0])
+        # failed publish run (v0.2.0/v0.2.1 race).
+        job, wait = self.wait_step()
+        self.assertEqual(job["permissions"].get("checks"), "read")
+        self.assertIn("needs.cut.outputs.tag", wait["env"]["TAG"])
+        # The aggregate appears only after all CI jobs finish, and a macOS
+        # job can wait an hour for a machine. The job must outlast the loop.
+        minutes = int(re.search(r"seq (\d+)", wait["run"]).group(1))
+        self.assertGreaterEqual(minutes, 120)
+        self.assertGreater(job["timeout-minutes"], minutes)
 
-    def test_dispatch_wait_is_pinned_and_success_only(self):
-        # Supply-chain pinning plus fail-closed conclusions: a skipped
-        # aggregate must refuse, never dispatch.
-        workflow = load_workflow()
-        job = workflow["jobs"]["dispatch-publish"]
-        uses = [str(step.get("uses", "")) for step in job.get("steps", [])
-                if isinstance(step, dict)]
-        pinned = [entry for entry in uses
-                  if "wait-on-check-action@" in entry]
-        self.assertEqual(len(pinned), 1)
-        self.assertRegex(pinned[0], r"wait-on-check-action@[0-9a-f]{40}$")
-        with_args = [step.get("with", {}) for step in job.get("steps", [])
-                     if isinstance(step, dict) and
-                     "wait-on-check-action@" in str(step.get("uses", ""))]
-        config = with_args[0]
-        self.assertEqual(config.get("check-name"),
-                         "CI success (fail-closed aggregate)")
-        self.assertEqual(config.get("allowed-conclusions"), "success")
-        self.assertIn("needs.cut.outputs.tag", str(config.get("ref", "")))
-        # Discovery must cover the whole tag-CI run: the aggregate
-        # check appears only after all CI jobs finish (run 37309689377
-        # died on a 600s discovery window).
-        self.assertGreaterEqual(int(config.get("checks-discovery-timeout", 0)),
-                                3600)
-        permissions = job.get("permissions", {})
-        self.assertEqual(permissions.get("checks"), "read")
+    def run_wait(self, *answers):
+        """Run the real wait step, cut to 6 polls; each poll gets the next
+        answer, the last one repeats. An answer is a list of check runs, or
+        None for an API error. Returns the finished process and the number
+        of polls."""
+        _, wait = self.wait_step()
+        script = re.sub(r"seq \d+", "seq 6", wait["run"])
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            for index, answer in enumerate(answers):
+                if answer is not None:
+                    (temp / f"{index}.json").write_text(
+                        json.dumps({"check_runs": answer}), encoding="utf-8")
+            fakes = temp / "bin"
+            fakes.mkdir()
+            (fakes / "gh").write_text(
+                "#!/usr/bin/env bash\n"
+                f"cd {temp} || exit 9\n"
+                "n=$(cat polls 2>/dev/null || echo 0); echo $((n + 1)) > polls\n"
+                f"((n < {len(answers)})) || n={len(answers) - 1}\n"
+                "[[ -f $n.json ]] || { echo 'HTTP 502' >&2; exit 1; }\n"
+                "[[ \"$*\" == *'CI success (fail-closed aggregate)'* ]] || exit 9\n"
+                "while (($#)); do [[ $1 == --jq ]] && exec jq -r \"$2\" $n.json; "
+                "shift; done; exit 9\n", encoding="utf-8")
+            (fakes / "sleep").write_text("#!/bin/sh\n", encoding="utf-8")
+            for fake in fakes.iterdir():
+                fake.chmod(0o755)
+            done = subprocess.run(
+                ["bash", "-c", script], text=True, capture_output=True,
+                timeout=120, env={"PATH": f"{fakes}:{os.environ['PATH']}",
+                                  "TAG": "v9.9.9", "GH_TOKEN": "none",
+                                  "GITHUB_REPOSITORY": "example/repo"})
+            polls = int((temp / "polls").read_text(encoding="utf-8"))
+        return done, polls
+
+    GREEN = {"status": "completed", "conclusion": "success"}
+    QUEUED = {"status": "queued", "conclusion": None}
+
+    def test_wait_accepts_green_only_after_it_appears(self):
+        done, polls = self.run_wait([], [self.QUEUED], [self.GREEN])
+        self.assertEqual((done.returncode, polls), (0, 3), done.stderr)
+
+    def test_wait_survives_a_restart_of_tag_ci(self):
+        # v0.3.2: restarting a job removed the queued aggregate, and the
+        # action used before took that as "nothing left to wait for".
+        done, polls = self.run_wait([self.QUEUED], [], [], [self.GREEN])
+        self.assertEqual((done.returncode, polls), (0, 4), done.stderr)
+
+    def test_wait_survives_api_errors(self):
+        done, polls = self.run_wait(None, None, [self.GREEN])
+        self.assertEqual((done.returncode, polls), (0, 3), done.stderr)
+
+    def test_wait_refuses_every_other_conclusion(self):
+        for conclusion in ("failure", "cancelled", "skipped", "neutral",
+                           "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                done, polls = self.run_wait(
+                    [{"status": "completed", "conclusion": conclusion}],
+                    [self.GREEN])
+                self.assertEqual((done.returncode, polls), (1, 1))
+                self.assertIn(conclusion, done.stdout)
+
+    def test_wait_refuses_when_ci_never_finishes(self):
+        for answer in ([], [self.QUEUED], None):
+            with self.subTest(answer=answer):
+                done, polls = self.run_wait(answer)
+                self.assertEqual((done.returncode, polls), (1, 6))
+                self.assertIn("did not finish", done.stdout)
 
 
 class WriteReceiptTests(unittest.TestCase):

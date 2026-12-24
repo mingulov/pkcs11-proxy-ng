@@ -319,7 +319,7 @@ jobs:
   dispatch-publish:
     name: Dispatch publish.yml
     runs-on: ubuntu-26.04
-    timeout-minutes: 75
+    timeout-minutes: 180
     needs: [cut]
     permissions:
       contents: read
@@ -328,22 +328,31 @@ jobs:
     steps:
       # Publish preflight refuses without the green aggregate, so
       # dispatching before tag CI finishes only produces a spurious
-      # failed publish run. Wait here instead: conclusions are pinned
-      # to success-only (a skipped aggregate must refuse), and the job
-      # timeout bounds the wait.
+      # failed publish run. The aggregate appears only once all CI jobs
+      # finish, and disappears again while someone restarts a job, so a
+      # missing result means "wait". Only success goes on; any other
+      # conclusion refuses. After a refusal, get tag CI green and re-run
+      # this job.
       - name: Wait for green CI on the new tag
-        uses: lewagon/wait-on-check-action@369769072fe522a3a8a85c03c96af1e5242a1994 # v1.9.1
-        with:
-          ref: ${{ needs.cut.outputs.tag }}
-          check-name: "CI success (fail-closed aggregate)"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          allowed-conclusions: success
-          wait-interval: 60
-          # Discovery covers the whole tag-CI run: the aggregate check
-          # only appears once all CI jobs finish (~30-40 min), and the
-          # action fatally exits if the named check never appears
-          # within this window (cut-release run 37309689377).
-          checks-discovery-timeout: 3600
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.cut.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 170); do
+            RESULT="$(gh api --method GET \
+              "repos/$GITHUB_REPOSITORY/commits/$TAG/check-runs" \
+              -f check_name="CI success (fail-closed aggregate)" -f filter=latest \
+              --jq '[.check_runs[] | if .status == "completed" then .conclusion else "pending" end] | unique | join(" ")')" \
+              || RESULT=pending
+            case " $RESULT " in
+              *" success "*) echo "CI on $TAG is green."; exit 0 ;;
+              "  " | *" pending "*) sleep 60 ;;
+              *) echo "::error::CI on $TAG is not green ($RESULT); refusing."; exit 1 ;;
+            esac
+          done
+          echo "::error::CI on $TAG did not finish in time; refusing."
+          exit 1
 
       - name: Dispatch publish from the new tag
         env:
