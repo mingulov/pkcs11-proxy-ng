@@ -117,7 +117,9 @@ with a normal PR containing the dated `CHANGELOG.md` entry; the
 orchestrator adds or refreshes only the receipt.
 
 1. `verify` checks out `main`, validates the inputs, refuses if the
-   tag already exists, runs all eight receipt gates (fmt, check,
+   tag already exists or if CI or Cross-platform (macOS, Windows,
+   Linux ARM64) is not green on this commit, runs all eight receipt
+   gates (fmt, check,
    test, clippy, msrv, audit, deny, release_dry_run) plus the
    subject/version/CHANGELOG/packaging-mirror checks, then writes
    the quality receipt for the recorded HEAD SHA and uploads it.
