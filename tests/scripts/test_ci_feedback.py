@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -669,12 +670,41 @@ class FeedbackWorkflowTests(unittest.TestCase):
                      if "actions/download-artifact@" in step.get("uses", "")]
         self.assertEqual(len(downloads), 1)
         self.assertEqual(downloads[0]["with"]["name"],
-                         "ci-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}")
+                         "${{ needs.package-candidate.outputs.artifact }}")
         text = yaml.safe_dump(consumer)
         self.assertIn("sha256sum -c SHA256SUMS", text)
         self.assertIn("CARGO_TARGET_DIR", text)
         self.assertIn("CARGO_BUILD_BUILD_DIR", text)
         self.assertNotIn("actions/cache", text)
+
+    def test_rerunning_failed_jobs_finds_the_artifacts_of_the_first_attempt(self):
+        # Such a re-run has a new attempt number, but jobs that succeeded do not
+        # run again: their artifacts keep the old name, and their outputs stay.
+        def steps(job, action):
+            return [step for step in job.get("steps", [])
+                    if f"actions/{action}-artifact@" in step.get("uses", "")]
+
+        by_output = 0
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            jobs = workflow(path.stem)["jobs"]
+            for job_id, job in jobs.items():
+                for step in steps(job, "download"):
+                    name = step["with"]["name"]
+                    with self.subTest(workflow=path.name, job=job_id, artifact=name):
+                        self.assertNotIn("run_attempt", name)
+                        source = re.fullmatch(
+                            r"\$\{\{ needs\.([\w-]+)\.outputs\.artifact \}\}", name)
+                        if source is None:
+                            continue
+                        by_output += 1
+                        producer = jobs[source[1]]
+                        needs = job["needs"]
+                        self.assertIn(source[1], [needs] if isinstance(needs, str) else needs)
+                        value = producer["outputs"]["artifact"]
+                        if "steps." not in value:
+                            self.assertIn(value, [upload["with"]["name"]
+                                                  for upload in steps(producer, "upload")])
+        self.assertGreaterEqual(by_output, 8)
 
     def test_cross_platform_cancels_only_obsolete_pull_requests(self):
         concurrency = workflow("cross-platform").get("concurrency", {})

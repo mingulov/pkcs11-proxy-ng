@@ -618,6 +618,10 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     needs: fmt
+    # Consumers take the artifact name from here: when only failed jobs are
+    # re-run, the attempt number changes, but this job's artifact and output stay.
+    outputs:
+      artifact: ci-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     env:
       CARGO_BUILD_JOBS: "4"
       CARGO_INCREMENTAL: "0"
@@ -714,7 +718,7 @@ jobs:
       - name: Download exact source-bound candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ci-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.package-candidate.outputs.artifact }}
           path: ${{ env.CARGO_TARGET_DIR }}/package
 
       - name: Reverify recorded hashes and source inventory
@@ -746,6 +750,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
     outputs:
       bundle: ${{ steps.stage.outputs.bundle }}
+      artifact: ci-linux-bundle-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -776,7 +781,7 @@ jobs:
       - name: Download source-bound candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ci-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.package-candidate.outputs.artifact }}
           path: ${{ runner.temp }}/archive-linux/candidate
 
       - name: Archive-mode binary build (Linux GNU)
@@ -826,6 +831,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
     outputs:
       bundle: ${{ steps.stage.outputs.bundle }}
+      artifact: ci-windows-bundle-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -867,7 +873,7 @@ jobs:
       - name: Download source-bound candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ci-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.package-candidate.outputs.artifact }}
           path: ${{ runner.temp }}/archive-windows/candidate
 
       - name: Archive-mode binary build (Windows MSVC)
@@ -918,6 +924,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
     outputs:
       bundle: ${{ steps.stage.outputs.bundle }}
+      artifact: ci-macos-bundle-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -948,7 +955,7 @@ jobs:
       - name: Download source-bound candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ci-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.package-candidate.outputs.artifact }}
           path: ${{ runner.temp }}/archive-macos/candidate
 
       - name: Archive-mode binary build (macOS arm64)
@@ -1110,7 +1117,7 @@ jobs:
       - name: Download Linux bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ci-linux-bundle-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.archive-binary-linux.outputs.artifact }}
           path: ${{ runner.temp }}/smoke-linux/bundle
 
       - name: Extracted-bundle provider smoke
@@ -1176,7 +1183,7 @@ jobs:
       - name: Download Windows bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ci-windows-bundle-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.archive-binary-windows.outputs.artifact }}
           path: ${{ runner.temp }}/smoke-windows/bundle
 
       - name: Native ZIP provider smoke
@@ -1220,7 +1227,7 @@ jobs:
       - name: Download macOS bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ci-macos-bundle-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.archive-binary-macos.outputs.artifact }}
           path: ${{ runner.temp }}/smoke-macos/bundle
 
       - name: Extracted-bundle provider smoke
