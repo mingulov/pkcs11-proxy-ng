@@ -129,11 +129,11 @@ orchestrator adds or refreshes only the receipt.
    green). Plain pushes only; races and drift refuse, tags are
    never moved.
 3. `dispatch-publish` waits for the green `CI success (fail-closed
-   aggregate)` check on the new tag commit via the pinned
-   `lewagon/wait-on-check-action` (success-only conclusions; red,
-   missing, or timed-out CI refuses before anything dispatches),
-   then runs `publish.yml` from the new tag with the inputs passed
-   through.
+   aggregate)` check on the new tag commit, for up to about three
+   hours. Restarting a dropped CI job meanwhile is fine. A red
+   result, or none in that time, refuses before anything dispatches;
+   get tag CI green and re-run this job. It then runs `publish.yml`
+   from the new tag with the inputs passed through.
 
 The cut job pushes with `GITHUB_TOKEN`, which works while `main` is
 unprotected (tag pushes from automation do not trigger the
