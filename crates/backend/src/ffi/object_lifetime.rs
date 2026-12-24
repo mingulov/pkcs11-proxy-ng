@@ -9,7 +9,10 @@
 //! object apart from a later replacement carrying the same numeric
 //! handle.
 //!
-//! Ownership is handle-global: a single entry per numeric handle
+//! Numbers are per slot (NSS counts from 1 in each), so an object is
+//! known by slot and number ([`ObjectKey`]).
+//!
+//! Ownership is slot-global: a single entry per object key
 //! names the current lifetime id and the session that owns the
 //! entry (the minting session, or the finding session when the find
 //! first tracked the handle). Session close removes only entries
@@ -52,8 +55,16 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, Weak};
 
 use pkcs11_proxy_ng_types::{CkObjectHandle, CkSessionHandle};
 
-/// One handle-global lifetime record: the current lifetime id for a
-/// numeric handle and the session that owns the entry.
+/// What tells the live objects of a provider apart. The slot is that of the
+/// session in the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::ffi) struct ObjectKey {
+    slot: Option<u64>,
+    handle: u64,
+}
+
+/// One lifetime record: the current lifetime id for an object key and
+/// the session that owns the entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ffi) struct ObjectLifetimeEntry {
     pub(in crate::ffi) lifetime: u64,
@@ -63,23 +74,23 @@ pub(in crate::ffi) struct ObjectLifetimeEntry {
 /// The locked part of [`ObjectLifetimeTable`].
 #[derive(Debug, Default)]
 pub(in crate::ffi) struct ObjectLifetimeEntries {
-    live: HashMap<u64, ObjectLifetimeEntry>,
+    live: HashMap<ObjectKey, ObjectLifetimeEntry>,
     /// The retired set of every running creating call (see [`Mint`]).
     minting: Vec<Weak<RetiredHandles>>,
 }
 
-type RetiredHandles = Mutex<HashSet<u64>>;
+type RetiredHandles = Mutex<HashSet<ObjectKey>>;
 
 impl ObjectLifetimeEntries {
-    pub(in crate::ffi) fn get(&self, handle: u64) -> Option<&ObjectLifetimeEntry> {
-        self.live.get(&handle)
+    pub(in crate::ffi) fn get(&self, object: ObjectKey) -> Option<&ObjectLifetimeEntry> {
+        self.live.get(&object)
     }
 
-    /// Forget a handle whose object is gone, or whose owner is.
-    pub(in crate::ffi) fn retire(&mut self, handle: u64) {
-        self.live.remove(&handle);
+    /// Forget an object that is gone, or whose owner is.
+    pub(in crate::ffi) fn retire(&mut self, object: ObjectKey) {
+        self.live.remove(&object);
         for mint in self.minting.iter().filter_map(Weak::upgrade) {
-            mint.lock().unwrap_or_else(|poison| poison.into_inner()).insert(handle);
+            mint.lock().unwrap_or_else(|poison| poison.into_inner()).insert(object);
         }
     }
 
@@ -148,15 +159,15 @@ impl ObjectLifetimeTable {
         mint: &Mint<'_>,
         entries: &mut ObjectLifetimeEntries,
         session: CkSessionHandle,
-        object: CkObjectHandle,
+        object: ObjectKey,
     ) -> (u64, bool) {
         // Fetch inside the caller's lock so concurrent fresh records
         // store ids in lock order: the last writer holds the newest
         // id (M-3).
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let retired = mint.retired.lock().unwrap_or_else(|poison| poison.into_inner());
-        let contended = entries.live.contains_key(&object.0) || retired.contains(&object.0);
-        entries.live.insert(object.0, ObjectLifetimeEntry { lifetime: id, owner: session.0 });
+        let contended = entries.live.contains_key(&object) || retired.contains(&object);
+        entries.live.insert(object, ObjectLifetimeEntry { lifetime: id, owner: session.0 });
         (id, contended)
     }
 
@@ -171,13 +182,13 @@ impl ObjectLifetimeTable {
         &self,
         entries: &mut ObjectLifetimeEntries,
         session: CkSessionHandle,
-        object: CkObjectHandle,
+        object: ObjectKey,
     ) -> u64 {
-        if let Some(entry) = entries.get(object.0) {
+        if let Some(entry) = entries.get(object) {
             return entry.lifetime;
         }
         let id = self.next.fetch_add(1, Ordering::SeqCst);
-        entries.live.insert(object.0, ObjectLifetimeEntry { lifetime: id, owner: session.0 });
+        entries.live.insert(object, ObjectLifetimeEntry { lifetime: id, owner: session.0 });
         id
     }
 
@@ -186,7 +197,7 @@ impl ObjectLifetimeTable {
     pub(in crate::ffi) fn record_if_absent(
         &self,
         session: CkSessionHandle,
-        object: CkObjectHandle,
+        object: ObjectKey,
     ) -> u64 {
         let mut entries = self.lock_entries();
         self.record_if_absent_in(&mut entries, session, object)
@@ -196,12 +207,8 @@ impl ObjectLifetimeTable {
     /// which session asks: lifetime identity is handle-global (token
     /// objects are visible across sessions, and a finding session
     /// reuses the minting session's id without taking ownership).
-    pub(in crate::ffi) fn lifetime(
-        &self,
-        _session: CkSessionHandle,
-        object: CkObjectHandle,
-    ) -> Option<u64> {
-        self.lock_entries().get(object.0).map(|entry| entry.lifetime)
+    pub(in crate::ffi) fn lifetime(&self, object: ObjectKey) -> Option<u64> {
+        self.lock_entries().get(object).map(|entry| entry.lifetime)
     }
 
     /// Drop only entries owned by `session` in a locked table
@@ -211,8 +218,8 @@ impl ObjectLifetimeTable {
         session: CkSessionHandle,
     ) {
         let owned = entries.live.iter().filter(|(_, entry)| entry.owner == session.0);
-        for handle in owned.map(|(handle, _)| *handle).collect::<Vec<_>>() {
-            entries.retire(handle);
+        for object in owned.map(|(object, _)| *object).collect::<Vec<_>>() {
+            entries.retire(object);
         }
     }
 
@@ -237,6 +244,15 @@ impl ObjectLifetimeTable {
 }
 
 impl super::FfiBackend {
+    pub(in crate::ffi) fn object_key(
+        &self,
+        session: CkSessionHandle,
+        object: CkObjectHandle,
+    ) -> ObjectKey {
+        let slot = self.session_slot_map.get(&session.0).map(|slot| *slot);
+        ObjectKey { slot, handle: object.0 }
+    }
+
     pub(in crate::ffi) fn record_object_lifetime_fresh_in(
         &self,
         mint: &Mint<'_>,
@@ -245,8 +261,12 @@ impl super::FfiBackend {
         object: CkObjectHandle,
     ) {
         if object.0 != 0 {
-            let (id, contended) =
-                self.object_lifetimes.record_fresh_in(mint, entries, session, object);
+            let (id, contended) = self.object_lifetimes.record_fresh_in(
+                mint,
+                entries,
+                session,
+                self.object_key(session, object),
+            );
             if contended {
                 // Fail-safe contention poison: this mint's record
                 // raced another object's live record for the same
@@ -292,7 +312,11 @@ impl super::FfiBackend {
         object: CkObjectHandle,
     ) {
         if object.0 != 0 {
-            self.object_lifetimes.record_if_absent_in(entries, session, object);
+            self.object_lifetimes.record_if_absent_in(
+                entries,
+                session,
+                self.object_key(session, object),
+            );
         }
     }
 
@@ -303,7 +327,7 @@ impl super::FfiBackend {
         object: CkObjectHandle,
     ) {
         if object.0 != 0 {
-            self.object_lifetimes.record_if_absent(session, object);
+            self.object_lifetimes.record_if_absent(session, self.object_key(session, object));
         }
     }
 
@@ -369,7 +393,7 @@ impl super::FfiBackend {
 mod tests {
     use super::*;
 
-    const OBJECT: CkObjectHandle = CkObjectHandle(43);
+    const OBJECT: ObjectKey = ObjectKey { slot: Some(1), handle: 43 };
     const CREATOR: CkSessionHandle = CkSessionHandle(1);
     const OTHER: CkSessionHandle = CkSessionHandle(2);
 
@@ -399,7 +423,7 @@ mod tests {
         let table = ObjectLifetimeTable::default();
         let concurrent = table.begin_mint();
         table.record_fresh_in(&table.begin_mint(), &mut table.lock_entries(), OTHER, OBJECT);
-        table.lock_entries().retire(OBJECT.0);
+        table.lock_entries().retire(OBJECT);
 
         let mint = table.begin_mint();
         let (_, contended) =
