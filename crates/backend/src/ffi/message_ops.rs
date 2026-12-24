@@ -1,5 +1,6 @@
 use super::ffi_conversion::{mechanism_to_ffi, narrow_wire_ulong};
 use super::native_allocation::NativeAllocation;
+use super::output_buffer::OutputBuffer;
 #[cfg(test)]
 use super::validated_mechanism_for_tests;
 use super::{FfiBackend, call_3x_fn, native_domain::OrdinaryGuard};
@@ -48,16 +49,15 @@ macro_rules! two_call_message {
 
         let capped_len = (out_len as u64).min(super::call_helpers::MAX_OUTPUT_BUFFER_BYTES);
         out_len = capped_len as cryptoki_sys::CK_ULONG;
-        let mut output = vec![0u8; capped_len as usize];
+        let mut output = OutputBuffer::new(capped_len as usize)?;
         let rv = unsafe {
             f( $($pre_arg,)+ output.as_mut_ptr(), &mut out_len $(, $($post_arg),+ )? )
         };
         FfiBackend::ck_result(rv)?;
-        output.truncate(out_len as usize);
 
         let parameter_out = $parameter.to_vec();
         // ADR-0013 S5: adopt both provider-written buffers immediately.
-        Ok((SecretBytes::new(parameter_out), SecretBytes::new(output)))
+        Ok((SecretBytes::new(parameter_out), SecretBytes::new(output.into_vec(out_len as usize))))
     }};
 }
 
@@ -1783,11 +1783,10 @@ impl FfiBackend {
         } else {
             let capped = super::call_helpers::capped_output_len(output_spec.buffer_len);
             out_len = capped as cryptoki_sys::CK_ULONG;
-            let mut buf = vec![0u8; capped];
+            let mut buf = OutputBuffer::new(capped)?;
             let rv = call(&mut ck_params, buf.as_mut_ptr(), &mut out_len);
 
             if rv == CkRv::OK.0 as cryptoki_sys::CK_RV {
-                buf.truncate(out_len as usize);
                 let result_gcm = GcmMessageParams {
                     iv: iv_buf,
                     iv_null_len: gcm.iv_null_len,
@@ -1801,7 +1800,7 @@ impl FfiBackend {
                     CkOutputBufferResult {
                         ck_rv: CkRv::OK,
                         returned_len: Some(out_len as u64),
-                        value: Some(buf.into()),
+                        value: Some(buf.into_vec(out_len as usize).into()),
                     },
                     MessageParameter::GcmMessage(result_gcm),
                 ))
@@ -1914,15 +1913,14 @@ impl FfiBackend {
         } else {
             let capped = super::call_helpers::capped_output_len(output_spec.buffer_len);
             out_len = capped as cryptoki_sys::CK_ULONG;
-            let mut buf = vec![0u8; capped];
+            let mut buf = OutputBuffer::new(capped)?;
             let rv = call(&mut ck_params, buf.as_mut_ptr(), &mut out_len);
             if rv == CkRv::OK.0 as cryptoki_sys::CK_RV {
-                buf.truncate(out_len as usize);
                 Ok((
                     CkOutputBufferResult {
                         ck_rv: CkRv::OK,
                         returned_len: Some(out_len as u64),
-                        value: Some(buf.into()),
+                        value: Some(buf.into_vec(out_len as usize).into()),
                     },
                     snapshot(&nonce_buf, &mac_buf),
                 ))
@@ -2014,15 +2012,14 @@ impl FfiBackend {
         } else {
             let capped = super::call_helpers::capped_output_len(output_spec.buffer_len);
             out_len = capped as cryptoki_sys::CK_ULONG;
-            let mut buf = vec![0u8; capped];
+            let mut buf = OutputBuffer::new(capped)?;
             let rv = call(&mut ck_params, buf.as_mut_ptr(), &mut out_len);
             if rv == CkRv::OK.0 as cryptoki_sys::CK_RV {
-                buf.truncate(out_len as usize);
                 Ok((
                     CkOutputBufferResult {
                         ck_rv: CkRv::OK,
                         returned_len: Some(out_len as u64),
-                        value: Some(buf.into()),
+                        value: Some(buf.into_vec(out_len as usize).into()),
                     },
                     snapshot(&nonce_buf, &tag_buf),
                 ))

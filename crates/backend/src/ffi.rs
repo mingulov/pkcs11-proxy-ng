@@ -56,6 +56,8 @@ mod native_stop_tests;
 mod object_lifetime;
 #[path = "ffi/object_ops.rs"]
 mod object_ops;
+#[path = "ffi/output_buffer.rs"]
+mod output_buffer;
 #[path = "ffi/session_3x_ops.rs"]
 mod session_3x_ops;
 #[path = "ffi/session_fence.rs"]
@@ -72,6 +74,10 @@ mod wrap_contract_tests;
 #[cfg(all(test, unix))]
 #[path = "ffi/exact_output_contract_tests.rs"]
 mod exact_output_contract_tests;
+
+#[cfg(test)]
+#[path = "ffi/output_overrun_tests.rs"]
+mod output_overrun_tests;
 
 #[cfg(all(test, unix))]
 #[path = "ffi/retained_owner_contract_tests.rs"]

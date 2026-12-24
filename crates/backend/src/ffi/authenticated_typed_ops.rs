@@ -1,6 +1,7 @@
 //! Authenticated native calls and pointer-free, output-only readback.
 use super::FfiBackend;
 use super::ffi_conversion::{FfiAttrs, FfiMechanism, mechanism_to_ffi, narrow_wire_ulong};
+use super::output_buffer::OutputBuffer;
 use pkcs11_proxy_ng_proto::convert::authenticated::{AuthenticatedOutput, validate_input};
 use pkcs11_proxy_ng_proto::convert::message_effects::ParameterEffectCallMode;
 use pkcs11_proxy_ng_proto::convert::message_params::MessageParameter;
@@ -124,7 +125,7 @@ impl FfiBackend {
             // to observe any changed native pointer or scalar field.
             native.validate_inputs()?;
             let size = super::call_helpers::capped_output_len(len as u64);
-            let mut bytes = vec![0; size];
+            let mut bytes = OutputBuffer::new(size)?;
             len = size as cryptoki_sys::CK_ULONG;
             Self::call_unit(&admission, Some(f), |function| unsafe {
                 function(
@@ -138,9 +139,8 @@ impl FfiBackend {
                     &mut len,
                 )
             })?;
-            bytes.truncate(len as usize);
             // ADR-0013 S5: adopt the provider-written buffer immediately.
-            Ok(SecretBytes::new(bytes))
+            Ok(SecretBytes::new(bytes.into_vec(len as usize)))
         })
     }
 
