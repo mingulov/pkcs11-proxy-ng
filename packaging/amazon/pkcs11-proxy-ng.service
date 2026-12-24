@@ -8,8 +8,8 @@ Type=simple
 ExecStart=/usr/bin/pkcs11-proxy-ng /etc/pkcs11-proxy-ng/proxy.toml
 Restart=on-failure
 RestartSec=5
-# Reload the mechanism registry. Listeners, policy, and TLS files still
-# need a restart.
+# Reload the mechanism registry and the TLS certificate files. Changes to
+# proxy.toml, such as listeners and policy, still need a restart.
 ExecReload=/bin/kill -HUP $MAINPID
 # Must exceed proxy.shutdown_grace_secs (default 30) plus the 10 s
 # runtime-teardown tail, or systemd kills a shutdown that is on schedule.
