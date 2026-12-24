@@ -297,6 +297,12 @@ unsafe fn byte_call(
     unsafe { functions.C_WrapKey.unwrap()(session, &mut mechanism, key, key, out, length) }
 }
 
+/// `C_GetOperationState` in [`byte_call`].
+const STATE: usize = 17;
+/// The daemon seals saved state: a nonce of 12 bytes and a tag of 16. The caller
+/// needs room for them, and the provider is told about the rest.
+const SEAL: CK_ULONG = 28;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit built shim and native oracle paths required"]
 async fn exact_byte_error_effects_roundtrip_through_loaded_shim_and_native_oracle() {
@@ -304,6 +310,7 @@ async fn exact_byte_error_effects_roundtrip_through_loaded_shim_and_native_oracl
     let harness = Harness::start().await;
     let mut failures = Vec::new();
     for index in 0..18 {
+        let seal = if index == STATE { SEAL } else { 0 };
         for present in [false, true] {
             for (action, returned) in [(0, 0), (1, 7), (1, 0), (1, CK_ULONG::MAX as u64)] {
                 unsafe { prepare_byte(&harness.functions, harness.session, harness.key, index) };
@@ -313,8 +320,8 @@ async fn exact_byte_error_effects_roundtrip_through_loaded_shim_and_native_oracl
                     returned_length: returned,
                     ..Default::default()
                 };
-                let mut output = [0xa5u8; 4];
-                let mut length = if present { 4 } else { 77 };
+                let mut output = [0xa5u8; 4 + SEAL as usize];
+                let mut length = if present { 4 + seal } else { 77 };
                 harness.scenario(scenario);
                 let rv = unsafe {
                     byte_call(
@@ -328,15 +335,15 @@ async fn exact_byte_error_effects_roundtrip_through_loaded_shim_and_native_oracl
                 };
                 let observation = harness.observation();
                 let expected = if action == 1 && (present || returned != 0) {
-                    returned as CK_ULONG
+                    (returned as CK_ULONG).saturating_add(seal)
                 } else if present {
-                    4
+                    4 + seal
                 } else {
                     77
                 };
                 if rv != CKR_FUNCTION_FAILED
                     || length != expected
-                    || output != [0xa5u8; 4]
+                    || output != [0xa5u8; 4 + SEAL as usize]
                     || observation.calls != 1
                 {
                     failures.push(format!("function={index} present={present} action={action} returned={returned} rv={rv} length={length} expected={expected} calls={}", observation.calls));

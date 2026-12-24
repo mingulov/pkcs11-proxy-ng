@@ -348,7 +348,7 @@ async fn fix_round_one_legal_mixed_empty_attribute_queries() {
     let mut failures = Vec::new();
     for rv in [CKR_OK, CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID, CKR_BUFFER_TOO_SMALL] {
         for nested in [false, true] {
-            let run = |functions: &CK_FUNCTION_LIST_3_2, session, key| {
+            let run = |functions: &CK_FUNCTION_LIST_3_2, session, key, calls| {
                 let mut sub =
                     CK_ATTRIBUTE { type_: 0xdead, pValue: ptr::null_mut(), ulValueLen: 0xdead };
                 let mut canary = [0xa5u8; 1];
@@ -384,7 +384,7 @@ async fn fix_round_one_legal_mixed_empty_attribute_queries() {
                 let returned = unsafe {
                     functions.C_GetAttributeValue.unwrap()(session, key, attrs.as_mut_ptr(), 2)
                 };
-                assert_eq!(harness.observation().calls, 1);
+                assert_eq!(harness.observation().calls, calls);
                 assert_eq!(harness.observation().length_stores, 2);
                 assert_eq!(canary, [0xa5]);
                 (
@@ -394,8 +394,10 @@ async fn fix_round_one_legal_mixed_empty_attribute_queries() {
                     if nested { sub.type_ } else { attrs[0].type_ },
                 )
             };
-            let direct = run(&harness.native, 1, 41);
-            let proxy = run(&harness.functions, harness.session, harness.key);
+            let direct = run(&harness.native, 1, 41, 1);
+            // Before it reads CKA_VALUE into a buffer, the daemon asks for its length.
+            let calls = if rv == CKR_BUFFER_TOO_SMALL { 2 } else { 1 };
+            let proxy = run(&harness.functions, harness.session, harness.key, calls);
             println!("legal mixed rv={rv:#x} nested={nested} direct={direct:?} proxy={proxy:?}");
             assert_eq!(
                 direct,
@@ -486,7 +488,7 @@ async fn fix_round_one_exact_completion_health_classification() {
     let mut results = Vec::new();
     for (name, native_rv, capacity) in [
         ("native device removed", CKR_DEVICE_REMOVED, 8),
-        ("pre-native capacity limit", CKR_OK, 512 * 1024 * 1024 + 1),
+        ("pre-native capacity limit", CKR_OK, 512 * 1024 * 1024 + 1 + SEAL),
         ("native host memory", CKR_HOST_MEMORY, 8),
     ] {
         harness.scenario(ExactOracleScenario { rv: native_rv as u64, ..Default::default() });
