@@ -88,6 +88,7 @@ fn probe_records_each_emulated_profile() {
     }
 }
 
+#[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
 #[test]
 fn probe_installs_mechanism_abi_snapshot_per_profile() {
     // Q04: a live probe installs the daemon's tag-10 ABI in the shim's

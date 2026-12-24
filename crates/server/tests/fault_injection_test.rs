@@ -261,7 +261,7 @@ async fn slot_token_lifecycle_tracks_presence_mechanisms_and_slot_scoped_session
 async fn lease_expiry_with_mock_backend() {
     let mock = Arc::new(mock(&[0], &[0x00000000]));
     let (endpoint, _shutdown) =
-        mock_daemon_with_lease(mock, Duration::from_millis(100), Duration::from_millis(20)).await;
+        mock_daemon_with_lease(mock, Duration::from_secs(3), Duration::from_millis(20)).await;
 
     let mut client = init_client(&endpoint).await;
 
@@ -269,7 +269,7 @@ async fn lease_expiry_with_mock_backend() {
     let _slots = client.get_slot_list(false).await.unwrap();
 
     // Wait for lease to expire
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
 
     // After lease expiry, context is evicted
     let err = client.get_slot_list(false).await.unwrap_err();
@@ -280,7 +280,7 @@ async fn lease_expiry_with_mock_backend() {
 async fn reinitialize_after_lease_expiry() {
     let mock = Arc::new(mock(&[0], &[0x00000000]));
     let (endpoint, _shutdown) =
-        mock_daemon_with_lease(mock, Duration::from_millis(100), Duration::from_millis(20)).await;
+        mock_daemon_with_lease(mock, Duration::from_secs(3), Duration::from_millis(20)).await;
 
     let mut client = init_client(&endpoint).await;
     let slots = client.get_slot_list(false).await.unwrap();
@@ -299,7 +299,7 @@ async fn reinitialize_after_lease_expiry() {
     client.close_session(session).await.unwrap();
 
     // Wait for lease to expire
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
 
     // The context is gone, so the server reports CRYPTOKI_NOT_INITIALIZED
     // before any session-handle resolution; after reinitialize (below)

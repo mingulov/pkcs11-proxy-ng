@@ -28,6 +28,10 @@ fn find_first_existing_path(candidates: &[&str]) -> Option<PathBuf> {
     candidates.iter().map(Path::new).find(|path| path.exists()).map(Path::to_path_buf)
 }
 
+/// The s390x tests run under QEMU, where the host's module cannot be loaded.
+#[cfg(target_arch = "s390x")]
+const SOFTHSM2_LIB_CANDIDATES: &[&str] = &[];
+#[cfg(not(target_arch = "s390x"))]
 const SOFTHSM2_LIB_CANDIDATES: &[&str] = &[
     "/usr/lib/softhsm/libsofthsm2.so",
     "/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so",

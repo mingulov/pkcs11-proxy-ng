@@ -8,6 +8,8 @@
 #   * docker mode (default fallback): builds/uses the Dockerfile.be-qemu
 #     image, which carries the whole toolchain. Force it with
 #     BE_QEMU_MODE=docker; force host mode with BE_QEMU_MODE=host.
+# Both need the kernel to start s390x programs through QEMU (binfmt_misc),
+# because some tests run the CLI, the daemon or themselves again.
 #
 # What runs (BE suite):
 #   1. cargo check --workspace --all-targets for s390x (build receipt).
@@ -29,9 +31,11 @@
 #     refusal, earlier). Qualifying s390x for real-module FFI needs new
 #     stop arms + hardware validation and is explicitly out of scope
 #     (T6a BLOCKED-scope concern).
-#   * server `loaded_shim_writes_mechanism_out_to_caller_stack_after_...` —
-#     pre-existing failure on dev, byte-identical on the LE baseline
-#     (SP800-108 virtualization area, not byte-order related).
+#   * server `*warm_and_cold*` and `already_guarded_*` tests: they count
+#     provider calls against a cache that keeps entries for 5 seconds, and
+#     emulation can take longer.
+#   * tests of the v1 parameter layouts, which exist only for little-endian
+#     ABIs. They are compiled out with `cfg(target_endian = "little")`.
 #   * hardware/provider-gated tests (SoftHSM2/NSS/Kryoptic/TPM/...) — all
 #     #[ignore] by default, same as on LE; no s390x provider hardware here.
 #   * stress_registry takes ~60s under emulation; skip it with --quick.
@@ -104,7 +108,7 @@ resolve_runner() {
             if ! host_has_tooling; then
                 echo "BE_QEMU_MODE=host but the host lacks the s390x toolchain." >&2
                 echo "Install: rustup target add $TARGET, gcc-s390x-linux-gnu," >&2
-                echo "qemu-user-static, and set the target linker/runner, or unset" >&2
+                echo "libc6-dev-s390x-cross and qemu-user-binfmt, or unset" >&2
                 echo "BE_QEMU_MODE to use docker mode." >&2
                 exit 2
             fi
@@ -185,6 +189,13 @@ if [[ "$check_only" == "1" ]]; then
     exit 0
 fi
 
+# Without this, those tests fail much later with exit code 127.
+if ! grep -qs s390x /proc/sys/fs/binfmt_misc/*; then
+    echo "The kernel cannot start s390x programs. Install qemu-user-binfmt" >&2
+    echo "(qemu-user-static on older systems) on the host." >&2
+    exit 2
+fi
+
 echo "[be-qemu] (2/6) leaf unit suites (types/proto/client/audit/cli) ..."
 be_cargo test --target "$TARGET" -p pkcs11-proxy-ng-types --lib
 be_cargo test --target "$TARGET" -p pkcs11-proxy-ng-proto --lib
@@ -199,12 +210,13 @@ be_cargo test --target "$TARGET" -p pkcs11-proxy-ng-backend --lib -- \
 echo "[be-qemu] (4/6) shim lib + integration ..."
 be_cargo test --target "$TARGET" -p pkcs11-proxy-ng-shim --lib
 if [[ "$quick" == "0" ]]; then
-    be_cargo test --target "$TARGET" -p pkcs11-proxy-ng-shim --test stress_registry
+    be_cargo test --target "$TARGET" -p pkcs11-proxy-ng-shim --test stress_registry -- --ignored
 fi
 be_cargo test --target "$TARGET" -p pkcs11-proxy-ng-shim --test fork_after_init -- --ignored
 
 echo "[be-qemu] (5/6) server package (mock-based integration targets) ..."
-be_cargo test --target "$TARGET" -p pkcs11-proxy-ng
+be_cargo test --target "$TARGET" -p pkcs11-proxy-ng -- \
+    --skip warm_and_cold --skip already_guarded
 
 echo "[be-qemu] (6/6) C-ABI suite against the s390x shim cdylib ..."
 be_cargo build --target "$TARGET" -p pkcs11-proxy-ng-shim

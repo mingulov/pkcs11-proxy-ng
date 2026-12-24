@@ -188,6 +188,40 @@ jobs:
             --test shim_c_abi_mechanism_out_test -- --ignored --exact \
             loaded_shim_writes_back_real_backend_gcm_iv_to_caller_stack
 
+  # ── Big-endian (s390x under QEMU) ─────────────────────────────────────────
+  # Cross-compiles the workspace and runs its suites with mock providers, see
+  # doc/release/be-qemu-tier.md. qemu-user-binfmt lets the tests start the CLI
+  # and the daemon, which are s390x programs too.
+  big-endian:
+    name: Big-endian (s390x, QEMU)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install the cross compiler and QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-s390x-linux-gnu libc6-dev-s390x-cross \
+            qemu-user qemu-user-binfmt
+
+      - name: Install protoc (pinned, matches mise.toml)
+        uses: jdx/mise-action@8418fedb1110381a0d3ba51a7a415d7c1b884550 # v5.2.2
+        with:
+          version: 2026.10.17
+          install_args: "protoc"
+
+      - name: Install pinned toolchain with s390x target
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.98.1
+          targets: s390x-unknown-linux-gnu
+
+      - name: Run the big-endian suites
+        env:
+          BE_QEMU_MODE: host
+        run: scripts/run-be-qemu-test.sh
+
   # ── Live cross-width topology matrix ─────────────────────────────────────
   # Runs the real-binary width harness (ADR-0011): daemons + SoftHSM2 over
   # localhost TCP. The runner gets both the 64-bit SoftHSM2 package and the

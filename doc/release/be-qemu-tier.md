@@ -3,10 +3,14 @@
 A recorded `v0.2.0` test built for `s390x-unknown-linux-gnu` and ran the
 portable suites under QEMU user-mode emulation. This establishes build and
 emulated test coverage for that source, not live big-endian provider support
-or qualification of later changes. Run `scripts/run-be-qemu-test.sh` to
-repeat the check. There is no big-endian CI leg.
+or qualification of later changes.
 
-## Proven (2026-09-23)
+The `big-endian` job in `nightly.yml` runs `scripts/run-be-qemu-test.sh` every
+night. To run it yourself without Docker, install the rustup target,
+`gcc-s390x-linux-gnu`, `libc6-dev-s390x-cross`, `qemu-user` and
+`qemu-user-binfmt`, and set `BE_QEMU_MODE=host`. Docker mode also needs the QEMU
+registration on the host. `--check-only` does not.
+
 ## Recorded result (2026-09-23)
 
 The script used `Dockerfile.be-qemu` with a cross compiler and
@@ -49,11 +53,15 @@ tier.
   `concurrency_and_recovery` 1 each; provider-gated targets report
   ignored only).
 - **C ABI:** 8 of 9 `shim_c_abi_mechanism_out` tests green against the
-  cross-built s390x cdylib via `dlopen` (the 9th is skipped — a
-  pre-existing dev failure, byte-identical on the LE baseline; see the
-  script header).
+  cross-built s390x cdylib via `dlopen` (the 9th was skipped, because
+  it failed on the little-endian baseline too).
+
 ## Limits
 
+- The v1 mechanism-parameter layouts exist only for little-endian ABIs. On s390x
+  the shim uses the older parameter encoding, and the tests of the v1 layouts are
+  not compiled. One effect is that it does not reject every parameter structure
+  that is slightly larger than it should be.
 - The backend refuses native FFI construction on s390x:
   `NATIVE_FFI_QUALIFIED=false`. The required abnormal-stop implementation
   and live provider validation are absent.

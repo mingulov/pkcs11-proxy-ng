@@ -24,7 +24,7 @@ mod general;
 mod key_ops;
 mod mechanism_handles;
 mod mechanism_input;
-#[cfg(test)]
+#[cfg(all(test, target_endian = "little"))] // v1 parameter layouts are little-endian
 mod mechanism_wiring_tests;
 mod message_crypto;
 mod object;

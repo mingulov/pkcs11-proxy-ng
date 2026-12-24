@@ -1037,6 +1037,7 @@ mod tests {
     /// packed Win32 layouts share natural ILP32's `(ulong 4, stride
     /// 12/16)` numbers, so a width-only derivation misadvertises them
     /// (win32-packed must be tag 4, not tag 2).
+    #[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
     #[tokio::test]
     async fn q04_discovery_advertises_actual_backend_abi_per_profile() {
         use pkcs11_proxy_ng_backend::mock::MockAbi;
