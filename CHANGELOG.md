@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Calls over TCP no longer stop for about 40 ms now and then. The daemon did not
   set `TCP_NODELAY`, so small responses waited for the client's delayed
   acknowledgment. `C_Initialize` over TCP on one machine took 43 ms instead of 2 ms.
+- Shim: a process that is forked while another thread connects to the daemon no
+  longer hangs in `C_GetFunctionList` or `C_Initialize`. A forked child also no
+  longer keeps what the shim remembered about the parent's sessions.
 - Script tests no longer fail on a busy machine because of short time limits.
 
 ### Security
