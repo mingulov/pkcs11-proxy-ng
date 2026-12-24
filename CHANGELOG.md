@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only `classes` and one with only `objects` together allowed everything. Check
   policies that have several grants for one token.
 
+### Fixed
+
+- Calls over TCP no longer stop for about 40 ms now and then. The daemon did not
+  set `TCP_NODELAY`, so small responses waited for the client's delayed
+  acknowledgment. `C_Initialize` over TCP on one machine took 43 ms instead of 2 ms.
+
 ### Security
 
 - `classes` and `objects` grants hold when another program replaces a key on the

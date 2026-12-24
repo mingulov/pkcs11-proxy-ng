@@ -414,7 +414,8 @@ fn tcp_incoming(
     config: &config::DaemonConfig,
 ) -> tonic::transport::server::TcpIncoming {
     use std::time::Duration;
-    let incoming = tonic::transport::server::TcpIncoming::from(listener);
+    // tonic applies its own default only to listeners that it opens itself.
+    let incoming = tonic::transport::server::TcpIncoming::from(listener).with_nodelay(Some(true));
     if config.proxy.http2_keepalive_interval_secs == 0 {
         return incoming;
     }
@@ -1051,6 +1052,22 @@ http2_keepalive_timeout_secs = 1
         let _client = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
         let accepted = tcp_incoming(listener, &config).next().await.unwrap().unwrap();
         assert!(!getsockopt(&accepted, sockopt::KeepAlive).unwrap(), "0 disables the probes");
+    }
+
+    /// Without `TCP_NODELAY` a small response can wait about 40 ms for the client's
+    /// delayed acknowledgment of the one before it.
+    #[tokio::test]
+    async fn accepted_tcp_connections_send_small_responses_at_once() {
+        use tokio_stream::StreamExt as _;
+        for keepalive in [0, 15] {
+            let mut config = keepalive_config();
+            config.proxy.http2_keepalive_interval_secs = keepalive;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let _client = tokio::net::TcpStream::connect(address).await.unwrap();
+            let accepted = tcp_incoming(listener, &config).next().await.unwrap().unwrap();
+            assert!(accepted.nodelay().unwrap(), "keepalive {keepalive}");
+        }
     }
 
     fn parse_config(toml: &str) -> config::DaemonConfig {
