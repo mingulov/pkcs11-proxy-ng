@@ -205,7 +205,7 @@ impl FfiBackend {
             |function| unsafe { function(h_session, h_object) },
         );
         if result.is_ok() {
-            lifetimes.retire(object.0);
+            lifetimes.retire(self.object_key(session, object));
         }
         result
     }
@@ -241,7 +241,7 @@ impl FfiBackend {
             |function| unsafe { function(h_session, h_object) },
         );
         if result.is_ok() {
-            lifetimes.retire(object.0);
+            lifetimes.retire(self.object_key(session, object));
         }
         result
     }
@@ -251,7 +251,7 @@ impl FfiBackend {
         session: CkSessionHandle,
         object: CkObjectHandle,
     ) -> Option<u64> {
-        self.object_lifetimes.lifetime(session, object)
+        self.object_lifetimes.lifetime(self.object_key(session, object))
     }
 
     /// Incarnation- and object-lifetime-bound destroy for detached
@@ -287,7 +287,7 @@ impl FfiBackend {
         };
         self.object_lifetimes.with_mints_excluded(|lifetimes| {
             match object_lifetime {
-                Some(expected) => match lifetimes.get(object.0) {
+                Some(expected) => match lifetimes.get(self.object_key(session, object)) {
                     Some(entry) if entry.lifetime == expected => {}
                     _ => return Err(CkRv::OBJECT_HANDLE_INVALID),
                 },
@@ -299,7 +299,7 @@ impl FfiBackend {
                 |function| unsafe { function(h_session, h_object) },
             );
             if result.is_ok() {
-                lifetimes.retire(object.0);
+                lifetimes.retire(self.object_key(session, object));
             }
             result
         })
@@ -325,7 +325,7 @@ impl FfiBackend {
             |function| unsafe { function(h_session, h_object) },
         );
         if result.is_ok() {
-            lifetimes.retire(object.0);
+            lifetimes.retire(self.object_key(session, object));
         }
         result
     }
@@ -675,6 +675,30 @@ mod lifecycle_output_tests {
             backend.object_lifetime(session, handle).is_some(),
             "valid replacement must survive poisoned settlement"
         );
+    }
+
+    /// Object numbers are per slot (NSS counts from 1 in each), so one slot's
+    /// object must not affect the record of another's.
+    #[test]
+    fn the_same_number_in_two_slots_is_two_objects() {
+        use crate::traits::Pkcs11Backend;
+        let (backend, _functions) = backend_with_object_stubs();
+        backend.lifecycle_domain.open_for_tests();
+        let (first, second) = (CkSessionHandle(7), CkSessionHandle(8));
+        backend.remember_session_slot(first, CkSlotId(1));
+        backend.remember_session_slot(second, CkSlotId(2));
+
+        let handle = backend.create_object(first, Some(&[])).unwrap();
+        let capture = crate::mint_capture::begin(second);
+        assert_eq!(backend.create_object(second, Some(&[])), Ok(handle), "the stub's number");
+        let lifetime = capture.lifetime_for(handle);
+        drop(capture);
+        assert!(lifetime.is_some(), "a late result in the second slot must be cleaned up");
+        assert_ne!(backend.object_lifetime(first, handle), lifetime);
+
+        backend.destroy_object(first, handle).unwrap();
+        assert_eq!(backend.object_lifetime(first, handle), None);
+        assert_eq!(backend.object_lifetime(second, handle), lifetime);
     }
 
     static CROSS_SESSION_DELAYED_DESTROY_CALLS: AtomicUsize = AtomicUsize::new(0);
