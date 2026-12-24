@@ -164,6 +164,16 @@ handle_reuse_note = "Object numbers are used again after a logout or destroy, al
 output_overrun_note = "Rejecting some wrong AES-KWP ciphertexts writes past the output buffer. The daemon contains the write and logs a warning"
 crash_note = "C_Verify with ML-DSA and an empty context (non-NULL pointer, length 0) can end the provider with 'free(): invalid size', and with it the daemon"
 
+# ─── wolfPKCS11 ───────────────────────────────────────────────────────
+
+[providers.wolfpkcs11]
+display_name = "wolfPKCS11"
+status = "compared"  # see release/parity-validation.md
+
+[providers.wolfpkcs11.quirks]
+session_state_note = "A digest that is still active when its session closes goes on in the next new session, also in one of another client"
+crash_note = "EC keys without CKA_EC_PARAMS, and an AES key destroyed during an operation, crash the provider, and with it the daemon"
+
 # ─── Proxy shim (meta-provider for shim-level quirks) ─────────────────
 
 [providers.proxy_shim]
