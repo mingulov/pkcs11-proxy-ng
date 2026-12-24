@@ -15,7 +15,7 @@ use super::service_utils::{
     ExactCompletion, check_sanitize, input_from_wire, mechanism_output_to_proto, resolve_session,
     spawn_backend_exact,
 };
-use super::state_ops::sealed_state;
+use super::state_ops::sealed_state::{self, Owner};
 
 use crate::server::grpc_service::HandlerContext;
 
@@ -125,13 +125,23 @@ pub(super) async fn byte_output_exact(
         | ByteOutputFunction::EncryptFinal
         | ByteOutputFunction::DecryptFinal
         | ByteOutputFunction::GetOperationState => {
-            // Saved state leaves the daemon sealed for this client.
-            let owner = (function == ByteOutputFunction::GetOperationState).then(|| ctx_id.clone());
             let session =
                 match resolve_session(&ctx.context_manager, &ctx_id, req.session_handle).await {
                     Ok(s) => s,
                     Err(error) => return Ok(Response::new(error_response(error))),
                 };
+            // Saved state leaves the daemon sealed for this client and token.
+            let owner = if function == ByteOutputFunction::GetOperationState {
+                let owner = Owner::of_session(&ctx.context_manager, &ctx_id, req.session_handle);
+                match owner.await {
+                    Some(owner) => Some(owner),
+                    None => {
+                        return Ok(Response::new(error_response(CkRv::SESSION_HANDLE_INVALID)));
+                    }
+                }
+            } else {
+                None
+            };
 
             let backend = ctx.backend.clone();
             let result = spawn_backend_exact(move || {

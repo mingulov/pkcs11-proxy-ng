@@ -17,7 +17,7 @@ use super::super::service_utils::{
     check_sanitize, ck_rv_only, ensure_private_use_allowed, gate_object_handle, input_from_wire,
     resolve_session, spawn_backend, spawn_backend_with_optional_timeout,
 };
-use super::sealed_state;
+use super::sealed_state::{self, Owner};
 use crate::server::grpc_service::HandlerContext;
 
 async fn resolve_state_handles(
@@ -95,9 +95,15 @@ pub(super) async fn get_operation_state(
             }
         };
 
+    let Some(owner) = Owner::of_session(ctx_mgr, &ctx_id, req.session_handle).await else {
+        return Ok(Response::new(pkcs11_proxy_ng_proto::GetOperationStateResponse {
+            ck_rv: CkRv::SESSION_HANDLE_INVALID.0,
+            operation_state: vec![],
+        }));
+    };
     let backend = backend_ref.clone();
     let result = spawn_backend(move || {
-        backend.get_operation_state(session).and_then(|state| sealed_state::seal(&state, &ctx_id))
+        backend.get_operation_state(session).and_then(|state| sealed_state::seal(&state, &owner))
     })
     .await?;
     let (ck_rv, operation_state) = ck_result_to_rv(result);
@@ -206,7 +212,12 @@ async fn set_operation_state_with_timeout(
     let operation_state = if operation_state_null_len.is_some() {
         operation_state
     } else {
-        match operation_state.expose(|sealed| sealed_state::open(sealed, &ctx_id)) {
+        let Some(owner) = Owner::of_session(ctx_mgr, &ctx_id, req.session_handle).await else {
+            return Ok(Response::new(pkcs11_proxy_ng_proto::SetOperationStateResponse {
+                ck_rv: CkRv::SESSION_HANDLE_INVALID.0,
+            }));
+        };
+        match operation_state.expose(|sealed| sealed_state::open(sealed, &owner)) {
             Ok(state) => state,
             Err(CkRv::SAVED_STATE_INVALID) => {
                 let backend = backend_ref.clone();
@@ -280,7 +291,7 @@ mod tests {
 
     /// A provider state as this client would have received it.
     fn sealed(owner: &ClientContextId, state: &[u8]) -> Vec<u8> {
-        sealed_state::seal(&state.into(), owner).unwrap().expose(<[u8]>::to_vec)
+        sealed_state::seal(&state.into(), &Owner::new(owner, 1)).unwrap().expose(<[u8]>::to_vec)
     }
 
     async fn setup_message_shapes() -> (

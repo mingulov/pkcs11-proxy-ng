@@ -338,7 +338,7 @@ request ID to daemon logs to identify the source.
 | `CKR_USER_TYPE_INVALID` | 0x103 | `CKU_USER` vs `CKU_SO` mismatch. |
 | `CKR_OPERATION_ACTIVE` | 0x90 | Tried to start a new op while one is mid-stream (e.g. second `C_SignInit` before `C_SignFinal`). |
 | `CKR_OPERATION_NOT_INITIALIZED` | 0x91 | `C_Sign` called without preceding `C_SignInit`. |
-| `CKR_SAVED_STATE_INVALID` | 0x160 | `C_SetOperationState` rejected the blob. The daemon accepts only an unchanged state that the same client saved since its last `C_Initialize` and since the daemon started. |
+| `CKR_SAVED_STATE_INVALID` | 0x160 | `C_SetOperationState` rejected the blob. The daemon accepts only an unchanged state that the same client saved on the same token since its last `C_Initialize` and since the daemon started. |
 | `CKR_STATE_UNSAVEABLE` | 0x180 | `C_GetOperationState` on a non-saveable op. |
 | `CKR_SESSION_COUNT` | 0xB1 | Token's session limit hit. |
 | `CKR_SIGNATURE_INVALID` | 0xC0 | Bad signature at `C_Verify`. |
