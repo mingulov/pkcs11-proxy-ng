@@ -3,8 +3,9 @@ use super::{ffi_conversion::narrow_wire_ulong, session_bytes_input, *};
 /// Maximum bytes a single `C_GenerateRandom` may request. Random output cannot
 /// be returned short, so an over-large request is rejected (CKR_DATA_LEN_RANGE)
 /// rather than clamped — preventing a multi-GB allocation in the shared daemon
-/// from one client-supplied uint32.
-pub(super) const MAX_RANDOM_BYTES: usize = super::call_helpers::MAX_OUTPUT_BUFFER_BYTES as usize;
+/// from one client-supplied uint32. No response can carry more: 64 MiB is the
+/// largest `proxy.max_message_bytes`.
+pub(super) const MAX_RANDOM_BYTES: usize = 64 * 1024 * 1024;
 
 /// Validate a client-supplied random length against the allocation bound.
 pub(super) fn checked_random_len(len: u32) -> CkResult<usize> {
@@ -612,8 +613,9 @@ mod generate_random_bound_tests {
     }
 
     #[test]
-    fn bound_is_512_mib() {
-        assert_eq!(MAX_RANDOM_BYTES, 512 * 1024 * 1024);
+    fn bound_is_the_largest_message() {
+        assert_eq!(checked_random_len(64 * 1024 * 1024 + 1), Err(CkRv::DATA_LEN_RANGE));
+        assert_eq!(MAX_RANDOM_BYTES, 64 * 1024 * 1024);
     }
 }
 

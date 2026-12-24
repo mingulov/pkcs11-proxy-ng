@@ -240,11 +240,10 @@ impl FfiBackend {
         ) -> cryptoki_sys::CK_RV,
     {
         let function = Self::require_fn(function)?;
-        let mut bytes = vec![0u8; len];
+        let mut bytes = OutputBuffer::new(len)?;
         let ck_len = Self::ulong_len(len)?;
         Self::ck_result(call(function, bytes.as_mut_ptr(), ck_len))?;
-        // ADR-0013 S5: adopt the provider-written buffer immediately.
-        Ok(SecretBytes::new(bytes))
+        Ok(SecretBytes::new(bytes.into_vec(len)))
     }
 
     pub(super) fn session_output<F>(mut call: F) -> CkResult<CkSessionHandle>
