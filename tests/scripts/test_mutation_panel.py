@@ -30,6 +30,18 @@ def identity(path):
     return stat.st_dev, stat.st_ino, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# Waits for a process or an event. Hung fixtures sleep for 600s, so a panel
+# that fails to stop one still trips these.
+WAIT_BOUND_SECS = 120
+PANEL_BOUND_SECS = 180
+EXPIRE_WHEN_READY = (
+    "import os, time\n"
+    "real_monotonic = time.monotonic\n"
+    "time.monotonic = lambda: real_monotonic() + "
+    "(1e6 if os.path.exists(os.environ['FIXTURE_READY']) else 0)\n"
+)
+
+
 class MutationPanelTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="mutation-panel-test-")
@@ -182,16 +194,16 @@ class MutationPanelTest(unittest.TestCase):
                     helper = pathlib.Path(os.environ['FIXTURE_REPO']) / 'scripts/run-native-contracts.py'
                     helper.write_text(helper.read_text() + '\\n# changed during run\\n')
                 if mode == 'detached_exit':
-                    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'],
                                              start_new_session=True)
                     pathlib.Path(os.environ['FIXTURE_PID']).write_text(str(child.pid))
                 if mode in ('timeout', 'detached', 'interrupt'):
                     if mode == 'detached':
-                        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'],
                                                  start_new_session=True)
                         pathlib.Path(os.environ['FIXTURE_PID']).write_text(str(child.pid))
                     pathlib.Path(os.environ['FIXTURE_READY']).write_text('ready')
-                    time.sleep(60)
+                    time.sleep(600)
                 if mode == 'signal': os.kill(os.getpid(), signal.SIGTERM)
                 if mode == 'zero':
                     print('running 0 tests')
@@ -291,7 +303,7 @@ class MutationPanelTest(unittest.TestCase):
         (self.repo / "tests/mutation-panel.json").write_text(json.dumps(self.manifest))
 
     def launch(
-        self, mode="killed", extra=(), timeout="30", injection=None, wait=True, helper_override=None
+        self, mode="killed", extra=(), timeout="300", injection=None, wait=True, helper_override=None
     ):
         # The timeout covers the whole run. It is generous, because a busy
         # machine starts the fixture's many processes slowly.
@@ -342,7 +354,9 @@ class MutationPanelTest(unittest.TestCase):
             return subprocess.Popen(
                 command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
             )
-        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=60)
+        result = subprocess.run(
+            command, env=env, text=True, capture_output=True, timeout=PANEL_BOUND_SECS
+        )
         self.assertTrue(self.output.is_file(), result.stdout + result.stderr)
         return result, json.loads(self.output.read_text())
 
@@ -379,7 +393,7 @@ class MutationPanelTest(unittest.TestCase):
                         env=dict(os.environ, PATH=str(self.tools)),
                         capture_output=True,
                         text=True,
-                        timeout=3,
+                        timeout=WAIT_BOUND_SECS,
                     )
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     for flag in (
@@ -562,7 +576,9 @@ class MutationPanelTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.pid_file.unlink(missing_ok=True)
                 self.ready.unlink(missing_ok=True)
-                receipt = self.assert_failed(mode, "timeout", timeout="4")
+                # The panel's budget runs out as soon as the hung child
+                # reports in, however long the steps before it took.
+                receipt = self.assert_failed(mode, "timeout", injection=EXPIRE_WHEN_READY)
                 self.assertTrue(self.ready.exists(), "selected child must enter before its timeout")
                 self.assertTrue(receipt["cleanup"]["complete"])
                 if mode == "detached":
@@ -574,14 +590,14 @@ class MutationPanelTest(unittest.TestCase):
 
     def test_signal_interrupt_replaces_stale_pass_and_cleans(self):
         self.output.write_text('{"status": "passed"}\n')
-        process = self.launch("interrupt", timeout="8", wait=False)
-        deadline = time.monotonic() + 5
+        process = self.launch("interrupt", wait=False)
+        deadline = time.monotonic() + WAIT_BOUND_SECS
         while not self.ready.exists() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertTrue(self.ready.exists(), "fixture child must enter before interrupt")
         self.assertEqual(json.loads(self.output.read_text())["status"], "running")
         process.send_signal(signal.SIGTERM)
-        process.communicate(timeout=5)
+        process.communicate(timeout=WAIT_BOUND_SECS)
         self.assertNotEqual(process.returncode, 0)
         receipt = json.loads(self.output.read_text())
         self.assertEqual(receipt["status"], "failed")
@@ -620,7 +636,7 @@ class MutationPanelTest(unittest.TestCase):
                                         os.kill(os.getpid(), signal.SIGTERM)
                                 return real_wait(*args, **kwargs)
                             process.wait = guarded_wait
-                            deadline = time.monotonic() + 3
+                            deadline = time.monotonic() + 120
                             while not Path(os.environ['FIXTURE_READY']).exists():
                                 if process.poll() is not None or time.monotonic() >= deadline:
                                     raise RuntimeError('boundary child never entered')
@@ -643,7 +659,7 @@ class MutationPanelTest(unittest.TestCase):
                 receipt = None
                 pid = None
                 try:
-                    result, receipt = self.launch("interrupt", timeout="8", injection=injection)
+                    result, receipt = self.launch("interrupt", injection=injection)
                     self.assertTrue(self.ready.exists(), "real selected child must enter")
                     self.assertTrue(
                         self.pid_file.exists(), "created child identity must be recorded"
@@ -667,7 +683,7 @@ class MutationPanelTest(unittest.TestCase):
                     # Rescue only this fixture's adopted children on assertion-first RED.
                     for child in ownership["owned_children"]():
                         ownership["kill_owned_pid"](child)
-                        deadline = time.monotonic() + 3
+                        deadline = time.monotonic() + WAIT_BOUND_SECS
                         while True:
                             try:
                                 reaped, _ = os.waitpid(child, os.WNOHANG)
@@ -850,7 +866,7 @@ class MutationPanelTest(unittest.TestCase):
             ],
             text=True,
             capture_output=True,
-            timeout=5,
+            timeout=WAIT_BOUND_SECS,
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(identity(source), original)

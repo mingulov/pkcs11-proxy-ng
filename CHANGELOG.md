@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pointers. The proxy returned them unchanged, so the client received memory addresses
   of the daemon instead of the password.
 
+### Fixed
+
+- Script tests no longer fail on a busy machine because of short time limits.
+
 ## [0.3.3] - 2026-12-24
 
 v0.3.3 closes gaps in authorization policies, keeps objects of different slots

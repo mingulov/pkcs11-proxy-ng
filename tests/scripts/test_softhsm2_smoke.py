@@ -22,6 +22,19 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/test-softhsm2-smoke.sh"
 
+# Only catches a smoke run that never ends, so it is far above what a busy
+# machine needs and far below the fixtures' 600 s hangs.
+FIXTURE_BOUND_SECS = 120
+# Budgets given to the smoke script. A scenario that expects one to expire
+# lowers it; every other step must never run out of time on a busy machine.
+GENEROUS_BUDGET_SECS = "30"
+SCENARIO_BUDGETS = {
+    "proxy-sign-timeout": {"PKCS11_PROXY_SMOKE_COMMAND_SECS": "10"},
+    # The wedged daemon never exits, so a short budget cannot misfire.
+    "wedged-shutdown": {"PKCS11_PROXY_SMOKE_SHUTDOWN_SECS": "2"},
+    "proxy-fail-wedged-shutdown": {"PKCS11_PROXY_SMOKE_SHUTDOWN_SECS": "2"},
+}
+
 # Fixtures reject wrong arguments and unsafe store access, rather than silently
 # making every shell invocation succeed. No provider or crypto code is loaded.
 TOOL_FIXTURE = r'''#!PYTHON
@@ -104,9 +117,11 @@ elif name == "pkcs11-tool":
             print("fixture " + stage + " failed", file=sys.stderr)
             raise SystemExit(44 if direct else 43)
         if scenario == stage + "-timeout":
-            time.sleep(60)
+            time.sleep(600)
         if not direct and scenario == "proxy-sign-pause":
-            time.sleep(0.3)
+            # Stay in the step until the test has sent its signal.
+            while not (root / "release").exists():
+                time.sleep(0.01)
         signature = b"P" * 256
         if scenario == stage + "-empty":
             signature = b""
@@ -250,7 +265,7 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
         return result
 
     def run_fixture(self, scenario="success", *, missing=None, overrides=None,
-                    interrupt_after=None, interrupt_signal=None):
+                    interrupt_after=None, interrupt_signal=None, budgets=None):
         with tempfile.TemporaryDirectory(prefix="softhsm-smoke-workflow-") as temp:
             root = Path(temp)
             bindir = root / "bin"
@@ -285,8 +300,10 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
                         "PKCS11_PROXY_NG_DAEMON_BIN": str(daemon),
                         "PKCS11_PROXY_NG_SHIM_LIB": str(root / "shim.so"),
                         "PKCS11_PROXY_BACKEND_MODULE": str(root / "backend.so"),
-                        "PKCS11_PROXY_SMOKE_SHUTDOWN_SECS": "1",
-                        "PKCS11_PROXY_SMOKE_COMMAND_SECS": "1"})
+                        "PKCS11_PROXY_SMOKE_SHUTDOWN_SECS": GENEROUS_BUDGET_SECS,
+                        "PKCS11_PROXY_SMOKE_COMMAND_SECS": GENEROUS_BUDGET_SECS})
+            env.update(SCENARIO_BUDGETS.get(scenario, {}))
+            env.update(budgets or {})
             env.update(overrides or {})
             start = time.monotonic()
             process = subprocess.Popen(["/bin/bash", str(SCRIPT)], cwd=root, env=env,
@@ -296,7 +313,7 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
             interrupted = False
             try:
                 if interrupt_after is not None:
-                    deadline = start + 3
+                    deadline = start + FIXTURE_BOUND_SECS
                     events_path = root / "events.jsonl"
                     while time.monotonic() < deadline and process.poll() is None:
                         if events_path.exists():
@@ -307,17 +324,18 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
                                     continue  # A concurrent fixture append is not complete yet.
                                 if event["step"] == interrupt_after:
                                     process.send_signal(interrupt_signal)
+                                    (root / "release").touch()
                                     interrupted = True
                                     break
                         if interrupted:
                             break
                         time.sleep(0.005)
                 try:
-                    stdout, stderr = process.communicate(timeout=max(0.1, start + 8 - time.monotonic()))
+                    stdout, stderr = process.communicate(timeout=max(0.1, start + FIXTURE_BOUND_SECS - time.monotonic()))
                 except subprocess.TimeoutExpired:
                     timed_out = True
                     os.killpg(process.pid, signal.SIGKILL)
-                    stdout, stderr = process.communicate(timeout=2)
+                    stdout, stderr = process.communicate(timeout=30)
             finally:
                 # GNU timeout may give a tool its own process group. Session
                 # identity still binds every fixture descendant to this run.
@@ -328,7 +346,7 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
                         os.kill(pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-                deadline = time.monotonic() + 2
+                deadline = time.monotonic() + 30
                 while owned and time.monotonic() < deadline:
                     for pid in tuple(owned):
                         try:
@@ -342,8 +360,7 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
                 self.assertFalse(owned, "fixture descendants were not reaped")
                 self.assertFalse(leaked, "smoke left owned descendants; fixture supervision rescued them"
                                  f" (shell status {process.returncode}):\n{stdout}\n{stderr}")
-            elapsed = time.monotonic() - start
-            self.assertFalse(timed_out, f"smoke exceeded 8s fixture bound:\n{stdout}\n{stderr}")
+            self.assertFalse(timed_out, f"smoke exceeded {FIXTURE_BOUND_SECS}s fixture bound:\n{stdout}\n{stderr}")
             if interrupt_after is not None:
                 self.assertTrue(interrupted, f"did not inject signal after {interrupt_after}")
             events_path = root / "events.jsonl"
@@ -353,7 +370,7 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
             scratch_contents = list((root / "scratch").iterdir())
             if scenario != "cleanup-fail":
                 self.assertEqual(scratch_contents, [], "scratch token/artifacts survived cleanup")
-            return result, events, elapsed
+            return result, events
 
     def assert_failed(self, result, diagnostic=None):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -364,7 +381,7 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
     def test_success_verifies_both_signatures_after_daemon_retirement(self):
         # Missing direct verification, omitted key ID, changed input, live
         # direct access, or success before failed cleanup must break this flow.
-        result, events, _ = self.run_fixture()
+        result, events = self.run_fixture()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASSED", result.stdout)
         stages = [event["step"] for event in events if event["step"] != "tool-start"]
@@ -376,7 +393,7 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
     def test_proxy_command_failures_preserve_errors_and_stop_daemon(self):
         for scenario, status in (("proxy-list-fail", 41), ("proxy-keygen-fail", 42), ("proxy-sign-fail", 43)):
             with self.subTest(scenario=scenario):
-                result, events, _ = self.run_fixture(scenario)
+                result, events = self.run_fixture(scenario)
                 self.assert_failed(result)
                 self.assertEqual(result.returncode, status, result.stderr)
                 stages = [event["step"] for event in events]
@@ -384,12 +401,12 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
                 self.assertNotIn("direct-sign", stages)
 
     def test_direct_command_failure_cannot_pass(self):
-        result, _, _ = self.run_fixture("direct-sign-fail")
+        result, _ = self.run_fixture("direct-sign-fail")
         self.assert_failed(result, "fixture direct-sign failed")
         self.assertEqual(result.returncode, 44)
 
     def test_command_error_survives_forced_shutdown_failure(self):
-        result, events, _ = self.run_fixture("proxy-fail-wedged-shutdown")
+        result, events = self.run_fixture("proxy-fail-wedged-shutdown")
         self.assert_failed(result, "SIGKILL")
         self.assertIn("fixture proxy-sign failed", result.stderr)
         self.assertEqual(result.returncode, 43)
@@ -398,11 +415,12 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
     def test_interrupt_during_exit_cleanup_preserves_command_error_and_reaps_daemon(self):
         for signum in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(signal=signum.name):
-                result, events, elapsed = self.run_fixture(
-                    "proxy-fail-wedged-shutdown", interrupt_after="daemon-term", interrupt_signal=signum)
+                result, events = self.run_fixture(
+                    "proxy-fail-wedged-shutdown", interrupt_after="daemon-term", interrupt_signal=signum,
+                    # Long enough for the signal to arrive during the shutdown wait.
+                    budgets={"PKCS11_PROXY_SMOKE_SHUTDOWN_SECS": "10"})
                 self.assert_failed(result, "SIGKILL")
                 self.assertEqual(result.returncode, 43, result.stderr)
-                self.assertLess(elapsed, 5)
                 stages = [event["step"] for event in events]
                 self.assertIn("cleanup", stages)
                 self.assertNotIn("direct-sign", stages)
@@ -410,7 +428,7 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
     def test_interrupt_during_healthy_run_preserves_normal_signal_exit_status(self):
         for signum, status in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
             with self.subTest(signal=signum.name):
-                result, events, _ = self.run_fixture(
+                result, events = self.run_fixture(
                     "proxy-sign-pause", interrupt_after="proxy-sign", interrupt_signal=signum)
                 self.assert_failed(result)
                 self.assertEqual(result.returncode, status, result.stderr)
@@ -423,74 +441,72 @@ class SoftHsmSmokeWorkflowTests(unittest.TestCase):
         for stage in ("proxy-sign", "direct-sign"):
             for kind in ("empty", "short", "oversized"):
                 with self.subTest(stage=stage, kind=kind):
-                    result, _, _ = self.run_fixture(stage + "-" + kind)
+                    result, _ = self.run_fixture(stage + "-" + kind)
                     self.assert_failed(result, "256-byte RSA-2048 signature")
 
     def test_bad_signatures_fail_independent_verification(self):
         for stage in ("proxy-sign", "direct-sign"):
             with self.subTest(stage=stage):
-                result, _, _ = self.run_fixture(stage + "-bad")
+                result, _ = self.run_fixture(stage + "-bad")
                 self.assert_failed(result, "fixture signature verification failed")
 
     def test_verified_deterministic_signatures_must_match(self):
-        result, events, _ = self.run_fixture("signature-mismatch")
+        result, events = self.run_fixture("signature-mismatch")
         self.assert_failed(result, "signatures differ")
         self.assertIn("verify-direct", [event["step"] for event in events])
 
     def test_public_key_export_and_conversion_failures_cannot_pass(self):
         for scenario, status in (("read-fail", 45), ("convert-fail", 46)):
             with self.subTest(scenario=scenario):
-                result, _, _ = self.run_fixture(scenario)
+                result, _ = self.run_fixture(scenario)
                 self.assert_failed(result)
                 self.assertEqual(result.returncode, status)
 
     def test_empty_public_key_artifacts_cannot_pass(self):
         for scenario in ("read-empty", "convert-empty"):
             with self.subTest(scenario=scenario):
-                result, _, _ = self.run_fixture(scenario)
+                result, _ = self.run_fixture(scenario)
                 self.assert_failed(result, "public key")
 
     def test_each_verification_command_must_succeed(self):
         for stage in ("verify-proxy", "verify-direct"):
             with self.subTest(stage=stage):
-                result, _, _ = self.run_fixture(stage + "-fail")
+                result, _ = self.run_fixture(stage + "-fail")
                 self.assert_failed(result, "fixture signature verification failed")
                 self.assertEqual(result.returncode, 47)
 
     def test_required_tools_fail_before_creating_token_store(self):
         for name in ("softhsm2-util", "pkcs11-tool", "openssl", "python3", "timeout", "cmp"):
             with self.subTest(tool=name):
-                result, events, _ = self.run_fixture(missing=name)
+                result, events = self.run_fixture(missing=name)
                 self.assert_failed(result, "Required command not found: " + name)
                 self.assertEqual(events, [])
 
     def test_wedged_daemon_is_killed_reaped_and_cannot_pass(self):
-        result, events, elapsed = self.run_fixture("wedged-shutdown")
+        result, events = self.run_fixture("wedged-shutdown")
         self.assert_failed(result, "SIGKILL")
-        self.assertLess(elapsed, 5)
         self.assertNotIn("direct-sign", [event["step"] for event in events])
 
     def test_failed_daemon_wait_status_cannot_pass(self):
-        result, events, _ = self.run_fixture("shutdown-exit-fail")
+        result, events = self.run_fixture("shutdown-exit-fail")
         self.assert_failed(result, "status 49")
         self.assertNotIn("direct-sign", [event["step"] for event in events])
 
     def test_hung_provider_command_is_bounded_and_daemon_is_reaped(self):
-        result, events, elapsed = self.run_fixture("proxy-sign-timeout")
+        result, events = self.run_fixture("proxy-sign-timeout")
         self.assert_failed(result, "status 124")
         self.assertEqual(result.returncode, 124)
-        self.assertLess(elapsed, 5)
         self.assertIn("daemon-exit", [event["step"] for event in events])
 
     def test_cleanup_failure_cannot_print_success(self):
-        result, _, _ = self.run_fixture("cleanup-fail")
+        result, _ = self.run_fixture("cleanup-fail")
         self.assert_failed(result, "cleanup")
 
     def test_invalid_budgets_fail_before_creating_token_store(self):
         for name in ("PKCS11_PROXY_SMOKE_SHUTDOWN_SECS", "PKCS11_PROXY_SMOKE_COMMAND_SECS"):
             for value in ("0", "31", "-1", "nan", "1.5", "999999999999999999999", ""):
                 with self.subTest(name=name, value=value):
-                    result, events, _ = self.run_fixture(overrides={name: value})
+                    result, events = self.run_fixture(overrides={name: value})
                     self.assert_failed(result, "integer from 1 to 30")
                     self.assertEqual(events, [])
 

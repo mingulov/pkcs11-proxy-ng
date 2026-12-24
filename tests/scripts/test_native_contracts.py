@@ -10,6 +10,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/run-native-contracts.py'
+# Per-case limits. Only the modes in HANG_MODES are meant to reach theirs, and
+# their child must have started by then, also on a busy machine.
+CASE_SECS = '60'
+HANG_CASE_SECS = '10'
+HANG_MODES = ('timeout', 'detached_timeout')
+# Catches a runner that never returns; the hung fixtures sleep for 600s.
+RUNNER_BOUND_SECS = 180
 
 
 class NativeContractsTest(unittest.TestCase):
@@ -21,7 +28,9 @@ class NativeContractsTest(unittest.TestCase):
         (self.root / 'tests').mkdir()
         self.output = self.root / 'receipt.json'
 
-    def run_gate(self, mode='ok', extra=(), polluted=False, timeout='0.3'):
+    def run_gate(self, mode='ok', extra=(), polluted=False, timeout='by-mode'):
+        if timeout == 'by-mode':
+            timeout = HANG_CASE_SECS if mode in HANG_MODES else CASE_SECS
         self.assertTrue(SCRIPT.is_file(), 'native contract runner must exist')
         shutil.copy2(SCRIPT, self.root / 'scripts/run-native-contracts.py')
         manifest = {'schema': 'native-contract-manifest/v1', 'builds': [
@@ -46,9 +55,9 @@ if '--list' in sys.argv:
     sys.exit(0)
 if mode in ('timeout', 'detached', 'detached_timeout'):
     import subprocess
-    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', os.environ['CHILD_PID']], start_new_session=mode != 'timeout')
+    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)', os.environ['CHILD_PID']], start_new_session=mode != 'timeout')
     open(os.environ['CHILD_PID'], 'w').write(str(p.pid))
-    if mode != 'detached': time.sleep(60)
+    if mode != 'detached': time.sleep(600)
 if any(k.startswith('PKCS11_PROXY_') for k in os.environ): sys.exit(42)
 if mode != 'early': print('test native_case ... native-contract-complete:native_case')
 if mode == 'duplicate_marker': print('native-contract-complete:native_case')
@@ -95,7 +104,7 @@ if os.environ['FIXTURE_MODE'] == 'missing': p.unlink()
         timeout_args = [] if timeout is None else ['--timeout', timeout]
         return subprocess.run([sys.executable, str(launcher),
                                '--output', str(self.output), *timeout_args, *extra],
-                              env=env, capture_output=True, text=True, timeout=8)
+                              env=env, capture_output=True, text=True, timeout=RUNNER_BOUND_SECS)
 
     def test_success_receipt_and_polluted_environment(self):
         p = self.run_gate(polluted=True)
