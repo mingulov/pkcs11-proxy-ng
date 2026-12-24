@@ -117,20 +117,25 @@ jobs:
 
       # The gates below run on Linux only. Tags are never moved, so a tag cut
       # over a commit that fails on another platform is a lost version.
-      - name: Require green CI on this commit
+      - name: Require green CI and Cross-platform on this commit
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.record.outputs.verified_sha }}
         run: |
           set -euo pipefail
-          CONCLUSION="$(gh api --method GET \
+          refuse() { echo "::error::$1; refusing."; exit 1; }
+          CI="$(gh api --method GET \
             "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs" \
             -f check_name="CI success (fail-closed aggregate)" -f filter=latest \
             --jq '.check_runs[0].conclusion // "missing or still running"')"
-          if [[ "$CONCLUSION" != success ]]; then
-            echo "::error::CI on main commit $SHA is not green ($CONCLUSION); refusing."
-            exit 1
-          fi
+          [[ "$CI" == success ]] || refuse "CI on main commit $SHA is not green ($CI)"
+          # A push that changes only documentation does not start this one.
+          PLATFORMS="$(gh api --method GET \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/cross-platform.yml/runs" \
+            -f head_sha="$SHA" \
+            --jq '.workflow_runs[0].conclusion // "missing or still running"')"
+          [[ "$PLATFORMS" == success ]] || refuse "Cross-platform on main commit $SHA is \
+          not green ($PLATFORMS). If it is missing, start it on main"
 
       - name: Isolate Cargo directories
         run: |

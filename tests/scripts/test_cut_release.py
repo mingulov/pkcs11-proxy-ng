@@ -151,25 +151,56 @@ class CutVerifyOrderTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertLess(self.index(marker), first_gate)
 
-    def run_ci_gate(self, stdout, returncode=0):
+    GREEN = {"conclusion": "success"}
+
+    def run_ci_gate(self, ci, platforms):
+        """Run the real step. Each argument is the list of results that the API
+        returns, or None for an API error."""
         step = self.steps()[self.index("/check-runs")]
         with tempfile.TemporaryDirectory(prefix="ci-gate-") as temp:
+            for name, runs in (("ci", ci), ("platforms", platforms)):
+                if runs is not None:
+                    (Path(temp) / name).write_text(
+                        json.dumps({"check_runs": runs, "workflow_runs": runs}),
+                        encoding="utf-8")
             fake = Path(temp) / "gh"
-            fake.write_text(f"#!/bin/sh\nprintf '%s' '{stdout}'\nexit {returncode}\n")
+            fake.write_text(
+                "#!/usr/bin/env bash\n"
+                "case \"$*\" in\n"
+                "  */commits/0*0/check-runs*'CI success (fail-closed aggregate)'*)"
+                " answer=ci ;;\n"
+                "  */workflows/cross-platform.yml/runs*head_sha=0*0*)"
+                " answer=platforms ;;\n"
+                "  *) exit 9 ;;\n"
+                "esac\n"
+                f"[[ -f {temp}/$answer ]] || {{ echo 'HTTP 502' >&2; exit 1; }}\n"
+                f"while (($#)); do [[ $1 == --jq ]] && exec jq -r \"$2\" {temp}/$answer; "
+                "shift; done; exit 9\n", encoding="utf-8")
             fake.chmod(0o755)
             return subprocess.run(
                 ["bash", "-e", "-c", step["run"]], capture_output=True,
                 text=True, check=False, timeout=30,
                 env={**os.environ, "PATH": f"{temp}:{os.environ['PATH']}",
-                     "SHA": "0" * 40, "GITHUB_REPOSITORY": "o/r"}).returncode
+                     "SHA": "0" * 40, "GITHUB_REPOSITORY": "o/r"})
 
-    def test_only_green_ci_on_the_subject_may_be_tagged(self):
-        self.assertEqual(self.run_ci_gate("success"), 0)
-        for conclusion in ("failure", "cancelled", "skipped",
-                           "missing or still running", ""):
-            with self.subTest(conclusion=conclusion):
-                self.assertNotEqual(self.run_ci_gate(conclusion), 0)
-        self.assertNotEqual(self.run_ci_gate("success", returncode=1), 0)
+    def test_only_a_subject_that_is_green_everywhere_may_be_tagged(self):
+        green = [self.GREEN]
+        done = self.run_ci_gate(green, green)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for bad in ([], None, *([{"conclusion": conclusion}] for conclusion in
+                                ("failure", "cancelled", "skipped", None))):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(self.run_ci_gate(bad, green).returncode, 0)
+                self.assertNotEqual(self.run_ci_gate(green, bad).returncode, 0)
+
+    def test_the_newest_cross_platform_run_counts(self):
+        # The API lists the newest run first.
+        failed = {"conclusion": "failure"}
+        for runs, accepted in (([self.GREEN, failed], True),
+                               ([failed, self.GREEN], False)):
+            with self.subTest(runs=runs):
+                done = self.run_ci_gate([self.GREEN], runs)
+                self.assertEqual(done.returncode == 0, accepted)
 
     def test_operator_input_never_becomes_shell_text(self):
         for job_id, job in load_workflow()["jobs"].items():
