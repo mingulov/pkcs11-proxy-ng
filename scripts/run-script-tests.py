@@ -43,9 +43,9 @@ def preflight() -> None:
         raise RuntimeError(f"missing required tools: {', '.join(missing)}")
     # Check the options the shell harnesses use instead of rejecting compatible
     # coreutils implementations solely because their version banner differs.
-    subprocess.run(["timeout", "--signal=TERM", "--kill-after=1s", "1s",
+    subprocess.run(["timeout", "--signal=TERM", "--kill-after=1s", "30s",
                     sys.executable, "-c", "pass"], text=True, capture_output=True,
-                   timeout=10, check=True)
+                   timeout=40, check=True)
 
 
 def write_receipt(path: Path | None, report: dict) -> None:
