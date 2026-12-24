@@ -492,6 +492,16 @@ def do_run(args):
     return 0
 
 
+def is_running(pid):
+    # A killed orphan can stay a zombie for long: on the runners of GitHub
+    # nobody collects it. Signals still reach it, but it runs no more.
+    try:
+        with open(f"/proc/{pid}/stat") as handle:
+            return handle.read().rsplit(") ", 1)[1][0] not in "ZX"
+    except (OSError, IndexError):
+        return False
+
+
 def remove_shims(tmp):
     # Authoritative removal kills every spawned shim.
     try:
@@ -505,17 +515,7 @@ def remove_shims(tmp):
         except OSError:
             pass
     deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        live = False
-        for pid in pids:
-            try:
-                os.kill(pid, 0)
-                live = True
-                break
-            except OSError:
-                pass
-        if not live:
-            break
+    while time.monotonic() < deadline and any(map(is_running, pids)):
         time.sleep(0.02)
 
 
@@ -584,17 +584,7 @@ def remove_soak_workers(tmp):
         except OSError:
             pass
     deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        live = False
-        for pid in targets:
-            try:
-                os.kill(pid, 0)
-                live = True
-                break
-            except OSError:
-                pass
-        if not live:
-            break
+    while time.monotonic() < deadline and any(map(is_running, targets)):
         time.sleep(0.02)
 
 
