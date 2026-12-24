@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ffi::native_allocation::NativeAllocation;
+use crate::ffi::output_buffer::ZeroedBuffer;
 
 pub(in crate::ffi) struct FfiAttrs {
     /// The ready-to-pass attribute array. Pointers inside borrow from
@@ -64,6 +65,7 @@ impl FfiAttrs {
         let mut nested_backing: Vec<NestedTemplateBacking> = Vec::new();
 
         for attr in template {
+            check_template_shape(attr)?;
             let (pvalue, len): (*mut _, cryptoki_sys::CK_ULONG) = match &attr.value {
                 None => (std::ptr::null_mut(), 0),
                 // T2run: owned writable backing, never a shared
@@ -163,11 +165,6 @@ struct NestedTemplateBacking {
     /// Typed backing for nested `Ulong` sub-values (same misalignment
     /// rationale as `FfiAttrs::_ulong_backing`; values non-secret).
     _ulong_buffers: Vec<NativeAllocation<cryptoki_sys::CK_ULONG>>,
-    /// Query-direction sub-buffers: provider-WRITTEN output, which the
-    /// provider may store through a typed `CK_ULONG` pointer, so these
-    /// are `CK_ULONG`-aligned (S3/T5) — never mere output bytes. Wiping
-    /// (ADR-0013 §5): the provider may write key material here.
-    _query_sub_buffers: Vec<AlignedQueryBuffer>,
 }
 
 impl NestedTemplateBacking {
@@ -185,6 +182,20 @@ impl NestedTemplateBacking {
     }
 }
 
+/// A template contains pointers. As plain bytes they would be pointers that the client chose,
+/// which the provider follows. The other way around, a template in place of a plain value
+/// would let the provider store pointers of the daemon, which the client can read.
+fn check_template_shape(attr: &CkAttribute) -> CkResult<()> {
+    let fits = match &attr.value {
+        None => true,
+        Some(CkAttributeValue::NestedTemplate(_)) => attr.attr_type.is_attribute_template(),
+        Some(CkAttributeValue::Bytes(bytes)) if bytes.is_empty() => true,
+        Some(CkAttributeValue::String(text)) if text.is_empty() => true,
+        Some(_) => !attr.attr_type.is_attribute_template(),
+    };
+    if fits { Ok(()) } else { Err(CkRv::ATTRIBUTE_VALUE_INVALID) }
+}
+
 impl FfiAttrs {
     /// Build the pinned native `CK_ATTRIBUTE[]` for a nested template VALUE.
     fn materialize_nested_template(subs: &[CkAttribute]) -> CkResult<NestedTemplateBacking> {
@@ -192,6 +203,7 @@ impl FfiAttrs {
         let mut ulong_buffers: Vec<NativeAllocation<cryptoki_sys::CK_ULONG>> = Vec::new();
         let mut native: Vec<cryptoki_sys::CK_ATTRIBUTE> = Vec::with_capacity(subs.len());
         for sub in subs {
+            check_template_shape(sub)?;
             let (pvalue, len): (*mut std::ffi::c_void, cryptoki_sys::CK_ULONG) = match &sub.value {
                 None => (std::ptr::null_mut(), 0),
                 Some(CkAttributeValue::Bool(b)) => {
@@ -232,8 +244,6 @@ impl FfiAttrs {
             _template: std::pin::Pin::new(native.into_boxed_slice()),
             _sub_buffers: sub_buffers,
             _ulong_buffers: ulong_buffers,
-            // Input direction: no provider-written sub-output.
-            _query_sub_buffers: Vec::new(),
         })
     }
 
@@ -254,87 +264,163 @@ impl FfiAttrs {
     }
 }
 
-/// Provider-written attribute-query output buffer: `CK_ULONG`-aligned
-/// wiping storage (S3/T5).
+/// All memory that the provider writes in one `C_GetAttributeValue` call: nested templates,
+/// then values, then [`ROOM_FOR_ONE_VALUE`].
 ///
-/// A provider may write an integer attribute through a typed `CK_ULONG`
-/// pointer, so byte-`Vec` backing (align 1) is UB on that store (Miri
-/// confirmed). A `Vec<CK_ULONG>` base is `CK_ULONG`-aligned by
-/// construction; the element count rounds the byte extent up, so the byte
-/// view still covers the advertised capacity plus the fixed scalar
-/// scratch. `Zeroizing` wipes the allocation on drop (ADR-0013 §5); the
-/// heap address is stable across `Vec`-header moves, as before.
-struct AlignedQueryBuffer(Zeroizing<Vec<cryptoki_sys::CK_ULONG>>);
+/// Some providers (NSS softokn, Cosmian) ignore `ulValueLen` and write the whole value.
+/// A client chooses both the value and the size of the buffer, so it could overwrite the
+/// memory of the daemon. Here such a write only hits other values of the same call or the
+/// room behind them. The room uses no memory until something is written there. Templates
+/// come first because they contain pointers, which a value must not overwrite.
+///
+/// Everything is `CK_ULONG`-aligned: a provider may store an integer attribute through a
+/// typed pointer (S3/T5).
+struct QueryOutput {
+    units: ZeroedBuffer<cryptoki_sys::CK_ULONG>,
+    /// The free units for templates, and for values.
+    templates: std::ops::Range<usize>,
+    values: std::ops::Range<usize>,
+}
 
-impl AlignedQueryBuffer {
-    /// Raw base for the query's `pValue`. The caller captures this address
-    /// and then moves the owner into backing storage; the heap allocation
-    /// never moves, so the pointer stays valid (same Tree Borrows idiom as
-    /// the other materializers in this module).
-    fn as_mut_ptr(&mut self) -> *mut std::ffi::c_void {
-        self.0.as_mut_ptr() as *mut std::ffi::c_void
-    }
+const UNIT: usize = std::mem::size_of::<cryptoki_sys::CK_ULONG>();
+const _: () = assert!(
+    std::mem::align_of::<cryptoki_sys::CK_ATTRIBUTE>()
+        <= std::mem::align_of::<cryptoki_sys::CK_ULONG>()
+);
 
-    /// Raw base for matching a buffer against its advertised `pValue`.
-    fn as_ptr(&self) -> *const std::ffi::c_void {
-        self.0.as_ptr() as *const std::ffi::c_void
-    }
+/// A value has to fit into a message when it is created, so it is not larger. Only
+/// `CKA_VALUE` can be, see [`FfiAttributeQueries::with_longest_value`].
+/// (Miri really touches all of it, which takes long.)
+const ROOM_FOR_ONE_VALUE: usize =
+    if cfg!(miri) { 128 * 1024 } else { crate::ffi::call_helpers::MAX_RETURNED_BYTES };
 
-    /// Byte view over the whole allocation (rounded-up extent, never less
-    /// than the advertised capacity). Readback still slices only the
-    /// provider-reported length bounded by the advertised capacity.
-    fn as_bytes(&self) -> &[u8] {
-        // SAFETY: the `Vec<CK_ULONG>` owns `len * size_of::<CK_ULONG>()`
-        // initialized bytes at `as_ptr()`; a `u8` view needs no alignment.
-        unsafe {
-            std::slice::from_raw_parts(
-                self.0.as_ptr() as *const u8,
-                self.0.len() * std::mem::size_of::<cryptoki_sys::CK_ULONG>(),
-            )
+impl QueryOutput {
+    /// Refuses a request whose buffers, nested ones included, exceed the per-call
+    /// ceiling in total.
+    fn for_queries(queries: &[CkAttributeQuery], longest: usize) -> CkResult<Self> {
+        let mut declared = 0u64;
+        let (mut templates, mut units) = (0usize, 0usize);
+        for query in queries
+            .iter()
+            .flat_map(|query| std::iter::once(query).chain(query.nested.iter().flatten()))
+            .filter(|query| query.buffer_present)
+        {
+            declared = declared
+                .checked_add(query.buffer_len)
+                .filter(|total| *total <= crate::ffi::call_helpers::MAX_OUTPUT_BUFFER_BYTES)
+                .ok_or(CkRv::HOST_MEMORY)?;
+            let needed = Self::units_for(query.buffer_len)?;
+            units = units.checked_add(needed).ok_or(CkRv::HOST_MEMORY)?;
+            if query.nested.is_some() {
+                templates += needed;
+            }
         }
+        let room = if units == 0 { 0 } else { ROOM_FOR_ONE_VALUE.max(longest).div_ceil(UNIT) };
+        Ok(Self {
+            units: ZeroedBuffer::with_room(units, room)?,
+            templates: 0..templates,
+            values: templates..units,
+        })
     }
 
-    /// Mutable byte view over the whole allocation (tests only).
-    #[cfg(test)]
-    fn as_bytes_mut(&mut self) -> &mut [u8] {
-        // SAFETY: same allocation as `as_bytes`, exclusively borrowed.
-        unsafe {
-            std::slice::from_raw_parts_mut(
-                self.0.as_mut_ptr() as *mut u8,
-                self.0.len() * std::mem::size_of::<cryptoki_sys::CK_ULONG>(),
-            )
+    /// Some native providers write fixed-size scalar values before checking ulValueLen,
+    /// so even short and empty buffers have room for a CK_ULONG or CK_DATE. The client
+    /// still gets no more than it declared.
+    fn units_for(capacity: u64) -> CkResult<usize> {
+        let capacity = usize::try_from(capacity).map_err(|_| CkRv::HOST_MEMORY)?;
+        Ok(capacity.max(UNIT.max(std::mem::size_of::<cryptoki_sys::CK_DATE>())).div_ceil(UNIT))
+    }
+
+    /// The next buffer for a value, never NULL. `for_queries` has reserved it.
+    fn take_value(&mut self, capacity: u64) -> CkResult<*mut std::ffi::c_void> {
+        Self::take(&mut self.units, &mut self.values, capacity)
+    }
+
+    /// The next template array, never NULL. `for_queries` has reserved it.
+    fn take_template(&mut self, size: u64) -> CkResult<*mut cryptoki_sys::CK_ATTRIBUTE> {
+        Ok(Self::take(&mut self.units, &mut self.templates, size)?.cast())
+    }
+
+    fn take(
+        units: &mut ZeroedBuffer<cryptoki_sys::CK_ULONG>,
+        free: &mut std::ops::Range<usize>,
+        size: u64,
+    ) -> CkResult<*mut std::ffi::c_void> {
+        let needed = Self::units_for(size)?;
+        if needed > free.len() {
+            return Err(CkRv::GENERAL_ERROR);
         }
+        // SAFETY: the free range is inside the allocation.
+        let start = unsafe { units.as_mut_ptr().add(free.start) };
+        free.start += needed;
+        Ok(start.cast())
     }
 
-    /// Byte length of the whole allocation (tests only).
-    #[cfg(test)]
-    fn byte_len(&self) -> usize {
-        self.as_bytes().len()
+    /// `length` bytes from a pointer that this area returned.
+    fn read(&self, start: *const std::ffi::c_void, length: usize) -> Option<&[u8]> {
+        let offset = (start as usize).checked_sub(self.units.as_ptr() as usize)?;
+        let end = offset.checked_add(length)?;
+        if end > self.values.end * UNIT {
+            return None;
+        }
+        // SAFETY: the range is inside the allocation, whose bytes are all initialized.
+        Some(unsafe {
+            std::slice::from_raw_parts(self.units.as_ptr().cast::<u8>().add(offset), length)
+        })
+    }
+
+    fn value(&self, start: *const std::ffi::c_void, length: u64) -> Option<SecretBytes> {
+        self.read(start, usize::try_from(length).ok()?).map(SecretBytes::copy_from_slice)
+    }
+}
+
+/// The array of a nested template that the provider fills in, inside [`QueryOutput`].
+struct QueriedTemplate {
+    entries: *mut cryptoki_sys::CK_ATTRIBUTE,
+    original: Vec<cryptoki_sys::CK_ATTRIBUTE>,
+}
+
+impl QueriedTemplate {
+    fn current(&self, output: &QueryOutput) -> Vec<cryptoki_sys::CK_ATTRIBUTE> {
+        let stride = std::mem::size_of::<cryptoki_sys::CK_ATTRIBUTE>();
+        output
+            .read(self.entries.cast(), self.original.len() * stride)
+            .unwrap_or_default()
+            .chunks_exact(stride)
+            // SAFETY: a CK_ATTRIBUTE is two integers and a raw pointer: all bytes are valid.
+            .map(|entry| unsafe { std::ptr::read_unaligned(entry.as_ptr().cast()) })
+            .collect()
     }
 }
 
 /// Owns raw `CK_ATTRIBUTE` buffers for exact `C_GetAttributeValue` semantics.
 ///
-/// For attributes with `CKF_ARRAY_ATTRIBUTE`, stores additional nested template
-/// arrays and their sub-buffers. Pointer stability is ensured by using pinned
-/// `Box<[CK_ATTRIBUTE]>` for nested templates and pre-allocated
-/// `CK_ULONG`-aligned buffers for all provider-written output.
+/// Everything that the provider writes through these pointers, nested templates
+/// included, is in `output`.
 pub(in crate::ffi) struct FfiAttributeQueries {
     pub(in crate::ffi) attrs: Vec<cryptoki_sys::CK_ATTRIBUTE>,
     original: Vec<cryptoki_sys::CK_ATTRIBUTE>,
-    nested_originals: Vec<Vec<cryptoki_sys::CK_ATTRIBUTE>>,
-    /// Provider-written output buffers. Wiping (ADR-0013 §5): the provider
-    /// may write key material here; leftovers are wiped on drop.
-    _buffers: Vec<AlignedQueryBuffer>,
-    _nested: Vec<NestedTemplateBacking>,
+    /// Wiping (ADR-0013 §5): the provider may write key material here;
+    /// leftovers are wiped on drop.
+    output: QueryOutput,
+    nested: Vec<QueriedTemplate>,
 }
 
 impl FfiAttributeQueries {
+    #[cfg(test)]
     pub(in crate::ffi) fn from_queries(queries: &[CkAttributeQuery]) -> CkResult<Self> {
-        Self::check_total_output_bytes(queries)?;
+        Self::with_longest_value(queries, 0)
+    }
+
+    /// `longest` is the length of `CKA_VALUE` if the queries ask for it, else 0. Deriving
+    /// one key from two others can make it longer than any message.
+    pub(in crate::ffi) fn with_longest_value(
+        queries: &[CkAttributeQuery],
+        longest: usize,
+    ) -> CkResult<Self> {
+        let mut output = QueryOutput::for_queries(queries, longest)?;
         let mut attrs = Vec::with_capacity(queries.len());
-        let mut buffers = Vec::new();
-        let mut nested_backings = Vec::new();
+        let mut nested = Vec::new();
 
         for query in queries {
             if let Some(nested_queries) = &query.nested {
@@ -344,16 +430,22 @@ impl FfiAttributeQueries {
                     return Err(CkRv::ARGUMENTS_BAD);
                 }
                 // CKF_ARRAY_ATTRIBUTE: allocate a nested CK_ATTRIBUTE[] template
-                Self::build_nested_attr(query, nested_queries, &mut attrs, &mut nested_backings)?;
+                Self::build_nested_attr(
+                    query,
+                    nested_queries,
+                    &mut output,
+                    &mut attrs,
+                    &mut nested,
+                )?;
+            } else if query.attr_type.is_attribute_template() && query.buffer_present {
+                // As plain bytes the client would get the pointers.
+                return Err(CkRv::ARGUMENTS_BAD);
             } else {
                 // Flat attribute: allocate a simple byte buffer
                 let ul_value_len = cryptoki_sys::CK_ULONG::try_from(query.buffer_len)
                     .map_err(|_| CkRv::HOST_MEMORY)?;
                 let (pvalue, len) = if query.buffer_present {
-                    let mut buffer = Self::output_buffer(query.buffer_len)?;
-                    let ptr = buffer.as_mut_ptr();
-                    buffers.push(buffer);
-                    (ptr, ul_value_len)
+                    (output.take_value(query.buffer_len)?, ul_value_len)
                 } else {
                     (std::ptr::null_mut(), 0)
                 };
@@ -367,21 +459,7 @@ impl FfiAttributeQueries {
         }
 
         let original = attrs.clone();
-        let nested_originals = nested_backings.iter().map(|b| b._template.to_vec()).collect();
-        Ok(Self { attrs, original, nested_originals, _buffers: buffers, _nested: nested_backings })
-    }
-
-    /// Refuse a request whose output buffers, nested ones included, exceed
-    /// the per-call ceiling in total. Runs before anything is allocated.
-    fn check_total_output_bytes(queries: &[CkAttributeQuery]) -> CkResult<()> {
-        queries
-            .iter()
-            .flat_map(|query| std::iter::once(query).chain(query.nested.iter().flatten()))
-            .filter(|query| query.buffer_present)
-            .try_fold(0u64, |total, query| total.checked_add(query.buffer_len))
-            .filter(|total| *total <= super::super::call_helpers::MAX_OUTPUT_BUFFER_BYTES)
-            .map(|_| ())
-            .ok_or(CkRv::HOST_MEMORY)
+        Ok(Self { attrs, original, output, nested })
     }
 
     /// Read only immutable allocation owners, never provider-replaced pointers.
@@ -401,17 +479,18 @@ impl FfiAttributeQueries {
                 continue;
             }
             if let Some(nested_queries) = &query.nested {
-                let Some((index, backing)) = self._nested.iter().enumerate().find(|(_, b)| {
-                    b._template.as_ptr().cast::<std::ffi::c_void>() == original.pValue
-                }) else {
+                let Some(template) =
+                    self.nested.iter().find(|template| template.entries.cast() == original.pValue)
+                else {
                     continue;
                 };
+                let current = template.current(&self.output);
                 let stride = std::mem::size_of::<cryptoki_sys::CK_ATTRIBUTE>();
                 let Ok(length) = usize::try_from(result.returned_len) else {
                     continue;
                 };
                 if result.returned_len > query.buffer_len
-                    || length > backing._template.len() * stride
+                    || length > current.len() * stride
                     || length % stride != 0
                 {
                     continue;
@@ -419,15 +498,11 @@ impl FfiAttributeQueries {
                 let count = length / stride;
                 let mut nested = super::super::mapping::exact_attribute_results_from_ffi(
                     &nested_queries[..count.min(nested_queries.len())],
-                    &backing._template[..count],
+                    &current[..count],
                     rv,
                 );
-                for (((sub, old), out), query) in backing
-                    ._template
-                    .iter()
-                    .zip(&self.nested_originals[index])
-                    .zip(&mut nested)
-                    .zip(nested_queries)
+                for (((sub, old), out), query) in
+                    current.iter().zip(&template.original).zip(&mut nested).zip(nested_queries)
                 {
                     // Nested type is output-bearing only when attribute results are defined.
                     out.attr_type = if values_defined {
@@ -438,15 +513,12 @@ impl FfiAttributeQueries {
                     out.apply_type = values_defined;
                     if values_defined
                         && !out.attr_type.is_attribute_template()
+                        && !query.attr_type.is_attribute_template()
                         && sub.pValue == old.pValue
                         && query.buffer_present
                         && out.returned_len <= query.buffer_len
                     {
-                        out.value = owned_attribute_bytes(
-                            &backing._query_sub_buffers,
-                            old.pValue,
-                            out.returned_len,
-                        );
+                        out.value = self.output.value(old.pValue, out.returned_len);
                     }
                 }
                 result.nested = Some(nested);
@@ -454,44 +526,24 @@ impl FfiAttributeQueries {
                 && query.buffer_present
                 && result.returned_len <= query.buffer_len
             {
-                result.value =
-                    owned_attribute_bytes(&self._buffers, original.pValue, result.returned_len);
+                result.value = self.output.value(original.pValue, result.returned_len);
             }
         }
         results
     }
 
-    /// Keep pointer presence separate from the advertised capacity. Some native
-    /// providers write fixed-size scalar values before checking ulValueLen. Give
-    /// even short/empty queries real writable storage for a CK_ULONG or CK_DATE;
-    /// boolean values also fit. This is bounded padding, not protection against
-    /// arbitrary provider overruns. Readback still uses the advertised capacity.
-    /// The storage is CK_ULONG-aligned: a provider may store an integer
-    /// attribute through a typed pointer (S3/T5).
-    fn output_buffer(capacity: u64) -> CkResult<AlignedQueryBuffer> {
-        let capacity = usize::try_from(capacity).map_err(|_| CkRv::HOST_MEMORY)?;
-        let extent = capacity.max(
-            std::mem::size_of::<cryptoki_sys::CK_ULONG>()
-                .max(std::mem::size_of::<cryptoki_sys::CK_DATE>()),
-        );
-        let units = extent.div_ceil(std::mem::size_of::<cryptoki_sys::CK_ULONG>());
-        let mut buffer = Zeroizing::new(Vec::new());
-        buffer.try_reserve_exact(units).map_err(|_| CkRv::HOST_MEMORY)?;
-        buffer.resize(units, 0);
-        Ok(AlignedQueryBuffer(buffer))
-    }
-
     /// Build a `CK_ATTRIBUTE` entry for a nested template attribute.
     ///
-    /// Allocates a pinned `CK_ATTRIBUTE[]` array for the sub-template and
-    /// byte buffers for each sub-attribute's `pValue`. The parent attribute's
+    /// Takes room for the `CK_ATTRIBUTE[]` array of the sub-template and for
+    /// each sub-attribute's `pValue`. The parent attribute's
     /// `pValue` points to the nested array and `ulValueLen` is set to
     /// `count * size_of::<CK_ATTRIBUTE>()`.
     fn build_nested_attr(
         query: &CkAttributeQuery,
         nested_queries: &[CkAttributeQuery],
+        output: &mut QueryOutput,
         attrs: &mut Vec<cryptoki_sys::CK_ATTRIBUTE>,
-        nested_backings: &mut Vec<NestedTemplateBacking>,
+        nested: &mut Vec<QueriedTemplate>,
     ) -> CkResult<()> {
         if !query.buffer_present {
             // Size query or empty nested: pValue=NULL, ulValueLen carries the
@@ -512,8 +564,8 @@ impl FfiAttributeQueries {
             return Err(CkRv::ARGUMENTS_BAD);
         }
 
-        // Allocate sub-buffers first, collecting stable pointers
-        let mut sub_buffers: Vec<AlignedQueryBuffer> = Vec::with_capacity(nested_queries.len());
+        // An empty present template still gets a real aligned address.
+        let entries = output.take_template(query.buffer_len)?;
         let mut sub_attrs: Vec<cryptoki_sys::CK_ATTRIBUTE> =
             Vec::with_capacity(nested_queries.len());
 
@@ -522,10 +574,7 @@ impl FfiAttributeQueries {
                 .map_err(|_| CkRv::HOST_MEMORY)?;
 
             let (sub_pvalue, sub_len) = if sub_query.buffer_present {
-                let mut sub_buf = Self::output_buffer(sub_query.buffer_len)?;
-                let ptr = sub_buf.as_mut_ptr();
-                sub_buffers.push(sub_buf);
-                (ptr, sub_ul_value_len)
+                (output.take_value(sub_query.buffer_len)?, sub_ul_value_len)
             } else {
                 (std::ptr::null_mut(), 0)
             };
@@ -540,54 +589,18 @@ impl FfiAttributeQueries {
             });
         }
 
-        // An empty present template still needs a real aligned address. The
-        // dummy entry is storage only: the native length and readback bounds
-        // remain those of the original (empty) query.
-        if sub_attrs.is_empty() {
-            sub_attrs.push(cryptoki_sys::CK_ATTRIBUTE {
-                type_: 0,
-                pValue: std::ptr::null_mut(),
-                ulValueLen: 0,
-            });
-        }
-        let mut template_box: std::pin::Pin<Box<[cryptoki_sys::CK_ATTRIBUTE]>> =
-            sub_attrs.into_boxed_slice().into();
-        let template_ptr = template_box.as_mut_ptr() as *mut std::ffi::c_void;
-        let template_byte_len =
-            cryptoki_sys::CK_ULONG::try_from(native_len).map_err(|_| CkRv::HOST_MEMORY)?;
-
+        // SAFETY: `take_template` gave room for `nested_queries.len()` entries, aligned for a CK_ULONG,
+        // which is enough for a CK_ATTRIBUTE.
+        unsafe { std::ptr::copy_nonoverlapping(sub_attrs.as_ptr(), entries, sub_attrs.len()) };
         attrs.push(cryptoki_sys::CK_ATTRIBUTE {
             type_: narrow_wire_ulong(query.attr_type.0)?,
-            pValue: template_ptr,
-            ulValueLen: template_byte_len,
+            pValue: entries.cast(),
+            ulValueLen: cryptoki_sys::CK_ULONG::try_from(native_len)
+                .map_err(|_| CkRv::HOST_MEMORY)?,
         });
-
-        nested_backings.push(NestedTemplateBacking {
-            _template: template_box,
-            // Query direction: no input sub-values; sub-output lives in
-            // `_query_sub_buffers`.
-            _sub_buffers: Vec::new(),
-            _ulong_buffers: Vec::new(),
-            // Query path: sub-buffers are provider-written output the
-            // provider may store through a typed CK_ULONG pointer, so
-            // they are CK_ULONG-aligned (S3/T5).
-            _query_sub_buffers: sub_buffers,
-        });
-
+        nested.push(QueriedTemplate { entries, original: sub_attrs });
         Ok(())
     }
-}
-
-fn owned_attribute_bytes(
-    buffers: &[AlignedQueryBuffer],
-    pointer: *mut std::ffi::c_void,
-    length: u64,
-) -> Option<SecretBytes> {
-    let length = usize::try_from(length).ok()?;
-    let buffer = buffers
-        .iter()
-        .find(|buffer| !pointer.is_null() && buffer.as_ptr().cast_mut() == pointer)?;
-    buffer.as_bytes().get(..length).map(SecretBytes::copy_from_slice)
 }
 
 #[cfg(test)]
@@ -858,19 +871,20 @@ mod exact_query_storage_tests {
                     query(attr_type, false, 0),
                 ];
                 let mut ffi = FfiAttributeQueries::from_queries(&queries).unwrap();
-                assert!(!ffi.attrs[0].pValue.is_null());
+                let (first, second) = (ffi.attrs[0].pValue, ffi.attrs[1].pValue);
+                assert!(!first.is_null());
                 assert!(ffi.attrs[2].pValue.is_null());
                 assert_eq!(ffi.attrs[0].ulValueLen as u64, capacity);
                 let extent = std::mem::size_of::<cryptoki_sys::CK_ULONG>()
                     .max(std::mem::size_of::<cryptoki_sys::CK_DATE>());
-                assert!(ffi._buffers[0].byte_len() >= extent);
-                ffi._buffers[1].as_bytes_mut().fill(0xa5);
+                assert!(second as usize - first as usize >= extent);
+                unsafe { std::ptr::write_bytes(second.cast::<u8>(), 0xa5, 16) };
                 unsafe { std::ptr::write_bytes(ffi.attrs[0].pValue.cast::<u8>(), 0x5a, extent) };
                 ffi.attrs[0].ulValueLen = extent as cryptoki_sys::CK_ULONG;
                 let results = ffi.readback(&queries, CkRv::OK);
                 assert!(results[0].value.is_none(), "scratch is not advertised output capacity");
                 assert_eq!(results[0].returned_len, extent as u64);
-                assert!(ffi._buffers[1].as_bytes().iter().all(|b| *b == 0xa5), "neighbor canary");
+                assert_eq!(ffi.output.read(second, 16), Some(&[0xa5; 16][..]), "neighbor canary");
             }
         }
     }
@@ -888,14 +902,18 @@ mod exact_query_storage_tests {
             ]),
         }];
         let mut ffi = FfiAttributeQueries::from_queries(&queries).unwrap();
-        let backing = &mut ffi._nested[0];
-        assert!(!backing._template[0].pValue.is_null());
-        assert!(backing._template[1].pValue.is_null());
-        assert_eq!(backing._template[0].ulValueLen as u64, 0);
+        let children = ffi.nested[0].current(&ffi.output);
+        // E0793: CK_ATTRIBUTE is packed on Windows; copy fields by value.
+        let (value, length) = (children[0].pValue, children[0].ulValueLen);
+        assert!(!value.is_null());
+        assert_eq!(length, 0);
+        assert!({ children[1].pValue }.is_null());
         let extent = std::mem::size_of::<cryptoki_sys::CK_ULONG>();
-        assert!(backing._query_sub_buffers[0].byte_len() >= extent);
-        unsafe { std::ptr::write_bytes(backing._template[0].pValue.cast::<u8>(), 0x5a, extent) };
-        backing._template[0].ulValueLen = extent as cryptoki_sys::CK_ULONG;
+        assert!(ffi.output.read(value, extent).is_some());
+        unsafe {
+            std::ptr::write_bytes(value.cast::<u8>(), 0x5a, extent);
+            (*ffi.nested[0].entries).ulValueLen = extent as cryptoki_sys::CK_ULONG;
+        }
         let result = ffi.readback(&queries, CkRv::OK);
         let children = result[0].nested.as_ref().unwrap();
         assert_eq!(children[0].returned_len, extent as u64);
@@ -957,10 +975,10 @@ mod exact_query_storage_tests {
         }];
         let ffi = FfiAttributeQueries::from_queries(&queries).unwrap();
         let nested = queries[0].nested.as_ref().unwrap();
-        let backing = &ffi._nested[0];
+        let children = ffi.nested[0].current(&ffi.output);
         for (i, sub_query) in nested.iter().enumerate() {
             // E0793: CK_ATTRIBUTE is packed on Windows; copy fields by value.
-            let (pvalue, len) = (backing._template[i].pValue, backing._template[i].ulValueLen);
+            let (pvalue, len) = (children[i].pValue, children[i].ulValueLen);
             if sub_query.buffer_present {
                 assert!(!pvalue.is_null());
                 assert_eq!(len as u64, sub_query.buffer_len);
@@ -982,7 +1000,7 @@ mod exact_query_storage_tests {
         let (pvalue, len) = (ffi_null.attrs[0].pValue, ffi_null.attrs[0].ulValueLen);
         assert!(pvalue.is_null());
         assert_eq!(len, 0);
-        assert!(ffi_null._nested.is_empty(), "NULL parent owns no sub-storage");
+        assert!(ffi_null.nested.is_empty(), "NULL parent owns no sub-storage");
     }
 
     #[test]
@@ -994,12 +1012,84 @@ mod exact_query_storage_tests {
         let mut ffi = FfiAttributeQueries::from_queries(&queries).unwrap();
         assert!(!ffi.attrs[0].pValue.is_null());
         assert_eq!(ffi.attrs[0].ulValueLen as u64, 0);
-        assert!(!ffi._nested[0]._template.is_empty(), "must own a real aligned allocation");
         let results = ffi.readback(&queries, CkRv::OK);
         assert_eq!(results[0].nested.as_ref().unwrap().len(), 0);
         ffi.attrs[0].ulValueLen =
             std::mem::size_of::<cryptoki_sys::CK_ATTRIBUTE>() as cryptoki_sys::CK_ULONG;
         let results = ffi.readback(&queries, CkRv::BUFFER_TOO_SMALL);
         assert!(results[0].nested.is_none(), "padding must not invent returned children");
+    }
+
+    /// NSS softokn and Cosmian write the whole value, whatever `ulValueLen` says.
+    #[test]
+    fn a_provider_that_ignores_the_length_cannot_leave_the_output() {
+        let stride = std::mem::size_of::<cryptoki_sys::CK_ATTRIBUTE>();
+        let queries = [
+            query(CkAttributeType::LABEL, true, 5),
+            CkAttributeQuery {
+                nested: Some(vec![query(CkAttributeType::CLASS, true, 8)]),
+                ..query(CkAttributeType::WRAP_TEMPLATE, true, stride as u64)
+            },
+            query(CkAttributeType::ID, true, 1),
+        ];
+        let huge = 64 * 1024;
+        for target in 0..3 {
+            let mut ffi = FfiAttributeQueries::from_queries(&queries).unwrap();
+            // Inside one allocation, or Miri and the allocator would complain.
+            let room = (ffi.output.units.len() - ffi.output.values.end) * UNIT;
+            assert!(room >= ROOM_FOR_ONE_VALUE);
+            let value = ffi.attrs[target].pValue;
+            unsafe { std::ptr::write_bytes(value.cast::<u8>(), 0x41, huge) };
+            ffi.attrs[target].ulValueLen = huge as cryptoki_sys::CK_ULONG;
+            let results = ffi.readback(&queries, CkRv::OK);
+            assert_eq!(results[target].returned_len, huge as u64);
+            assert_eq!(results[target].ck_rv, Some(CkRv::BUFFER_TOO_SMALL));
+            assert!(results[target].value.is_none() && results[target].nested.is_none());
+            if target != 1 {
+                let child = ffi.nested[0].current(&ffi.output)[0];
+                assert_eq!({ child.pValue }, { ffi.nested[0].original[0].pValue });
+            }
+        }
+    }
+
+    #[test]
+    fn the_room_fits_a_value_that_is_longer_than_a_message() {
+        let longest = 3 * ROOM_FOR_ONE_VALUE + 1;
+        let ffi = FfiAttributeQueries::with_longest_value(
+            &[query(CkAttributeType::VALUE, true, 1)],
+            longest,
+        )
+        .unwrap();
+        assert!((ffi.output.units.len() - ffi.output.values.end) * UNIT >= longest);
+    }
+
+    /// The provider would follow pointers that the client chose, or the client would get
+    /// pointers of the daemon.
+    #[test]
+    fn templates_and_plain_values_cannot_replace_each_other() {
+        let bytes = || Some(CkAttributeValue::Bytes(vec![0x41; 24].into()));
+        let nested = |subs| Some(CkAttributeValue::NestedTemplate(subs));
+        let label = || CkAttribute { attr_type: CkAttributeType::LABEL, value: bytes() };
+        let refused = Some(CkRv::ATTRIBUTE_VALUE_INVALID);
+        for template in [
+            CkAttributeType::WRAP_TEMPLATE,
+            CkAttributeType::UNWRAP_TEMPLATE,
+            CkAttributeType::DERIVE_TEMPLATE,
+            CkAttributeType::ENCAPSULATE_TEMPLATE,
+            CkAttributeType::DECAPSULATE_TEMPLATE,
+        ] {
+            let attr = |value| CkAttribute { attr_type: template, value };
+            let error = |attr| FfiAttrs::from_slice(&[attr]).err();
+            assert_eq!(error(attr(bytes())), refused);
+            assert_eq!(error(attr(Some(CkAttributeValue::Ulong(0x4141)))), refused);
+            assert_eq!(error(attr(None)), None);
+            assert_eq!(error(attr(Some(CkAttributeValue::Bytes(vec![].into())))), None);
+            assert_eq!(error(attr(nested(vec![label()]))), None);
+            assert_eq!(error(attr(nested(vec![attr(bytes())]))), refused);
+            assert_eq!(error(CkAttribute { value: nested(vec![label()]), ..label() }), refused);
+            let read = FfiAttributeQueries::from_queries(&[query(template, true, 24)]);
+            assert_eq!(read.err(), Some(CkRv::ARGUMENTS_BAD));
+            assert!(FfiAttributeQueries::from_queries(&[query(template, false, 0)]).is_ok());
+        }
     }
 }

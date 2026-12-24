@@ -86,7 +86,7 @@ mod retained_owner_contract_tests;
 use ffi_conversion::{FfiAttributeQueries, FfiAttrs};
 use mapping::{
     info_from_ck, mechanism_info_from_ck, session_info_from_ck, slot_info_from_ck,
-    token_info_from_ck, update_template_from_ffi,
+    token_info_from_ck,
 };
 
 /// Narrow a wire session handle for native dispatch (W1-L11-03): the

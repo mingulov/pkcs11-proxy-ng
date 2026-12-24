@@ -186,12 +186,15 @@ fn attr_scalar_kinds_disjoint() {
     kani::assert(n <= 1, "scalar kinds disjoint");
 }
 
-/// Nested-template ids always carry the CKF_ARRAY_ATTRIBUTE flag.
+/// Nested-template ids carry the CKF_ARRAY_ATTRIBUTE flag, except the two of version 3.2.
 #[kani::proof]
 fn attr_template_implies_array_flag() {
     let t = CkAttributeType(kani::any());
     if t.is_attribute_template() {
-        kani::assert(t.is_array_attribute(), "template implies array flag");
+        kani::assert(
+            t.is_array_attribute() || matches!(t.0, 0x62A | 0x62B),
+            "template implies array flag",
+        );
     }
 }
 

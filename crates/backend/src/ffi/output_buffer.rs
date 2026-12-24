@@ -11,7 +11,7 @@
 
 use pkcs11_proxy_ng_types::{CkResult, CkRv};
 use std::sync::atomic::{AtomicBool, Ordering};
-use zeroize::Zeroize;
+use zeroize::{DefaultIsZeroes, Zeroize};
 
 /// More than the largest block that a provider produces at once: 1024 bytes for a
 /// 8192-bit RSA key.
@@ -20,16 +20,90 @@ pub(super) const SPARE_BYTES: usize = 1024;
 /// Content of the spare room. Stray zeros must be visible as well.
 const UNTOUCHED: u8 = 0xA5;
 
-/// An output buffer of `size` bytes. Wiped when dropped.
+/// Numbers whose value is zero if all their bytes are.
+pub(super) trait Number: DefaultIsZeroes + PartialEq {}
+impl Number for u8 {}
+impl Number for cryptoki_sys::CK_ULONG {}
+
+/// Zeros at a fixed address that use no memory until they are written, if there are many.
+/// Wiped when dropped.
+pub(super) struct ZeroedBuffer<T: Number> {
+    numbers: Vec<T>,
+    /// Behind this, nothing is written unless the provider makes a mistake.
+    expected: usize,
+}
+
+impl<T: Number> ZeroedBuffer<T> {
+    pub(super) fn new(len: usize) -> CkResult<Self> {
+        Self::with_room(len, 0)
+    }
+
+    /// `room` more numbers behind the expected ones, for stray writes.
+    pub(super) fn with_room(expected: usize, room: usize) -> CkResult<Self> {
+        let len = expected.checked_add(room).ok_or(CkRv::HOST_MEMORY)?;
+        let layout = std::alloc::Layout::array::<T>(len).map_err(|_| CkRv::HOST_MEMORY)?;
+        if layout.size() == 0 {
+            return Ok(Self { numbers: Vec::new(), expected });
+        }
+        // SAFETY: the size is not zero.
+        let start = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<T>();
+        if start.is_null() {
+            return Err(CkRv::HOST_MEMORY);
+        }
+        // SAFETY: `start` comes from the global allocator with the layout of a `Vec<T>` of
+        // this capacity, and `len` numbers of which all bytes are zero are initialized.
+        let numbers = unsafe { Vec::from_raw_parts(start, len, len) };
+        Ok(Self { numbers, expected })
+    }
+
+    // Not through a slice, so that the pointer stays valid when the slice is read later.
+    pub(super) fn as_mut_ptr(&mut self) -> *mut T {
+        self.numbers.as_mut_ptr()
+    }
+
+    pub(super) fn as_ptr(&self) -> *const T {
+        self.numbers.as_ptr()
+    }
+}
+
+impl<T: Number> std::ops::Deref for ZeroedBuffer<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.numbers
+    }
+}
+
+impl<T: Number> std::ops::DerefMut for ZeroedBuffer<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.numbers
+    }
+}
+
+impl<T: Number> Drop for ZeroedBuffer<T> {
+    fn drop(&mut self) {
+        // Reading a part that was never written uses no memory, writing it would.
+        for (index, block) in self.numbers.chunks_mut(512).enumerate() {
+            if *block != [T::default(); 512][..block.len()] {
+                block.zeroize();
+            } else if index * 512 >= self.expected {
+                // A stray write has no gaps, so the rest was not touched either.
+                break;
+            }
+        }
+    }
+}
+
+/// An output buffer of `size` bytes. Wiped when dropped, with the spare room, which may
+/// hold plaintext as well.
 pub(super) struct OutputBuffer {
-    bytes: Vec<u8>,
+    bytes: ZeroedBuffer<u8>,
     size: usize,
 }
 
 impl OutputBuffer {
     pub(super) fn new(size: usize) -> CkResult<Self> {
         let total = size.checked_add(SPARE_BYTES).ok_or(CkRv::HOST_MEMORY)?;
-        let mut bytes = zeroed(total)?;
+        let mut bytes = ZeroedBuffer::new(total)?;
         bytes[size..].fill(UNTOUCHED);
         Ok(Self { bytes, size })
     }
@@ -65,30 +139,7 @@ impl OutputBuffer {
 impl Drop for OutputBuffer {
     fn drop(&mut self) {
         self.report_overrun();
-        // The buffer may hold plaintext, also in the spare room.
-        const BLOCK: usize = 4096;
-        for block in self.bytes.chunks_mut(BLOCK) {
-            if *block != [0; BLOCK][..block.len()] {
-                block.zeroize();
-            }
-        }
     }
-}
-
-/// `len` zero bytes that use no memory until they are written, if `len` is large.
-fn zeroed(len: usize) -> CkResult<Vec<u8>> {
-    let layout = std::alloc::Layout::array::<u8>(len).map_err(|_| CkRv::HOST_MEMORY)?;
-    if layout.size() == 0 {
-        return Ok(Vec::new());
-    }
-    // SAFETY: the size is not zero.
-    let start = unsafe { std::alloc::alloc_zeroed(layout) };
-    if start.is_null() {
-        return Err(CkRv::HOST_MEMORY);
-    }
-    // SAFETY: `start` comes from the global allocator with the layout of a `Vec<u8>` of
-    // this capacity, and all `len` bytes are initialized.
-    Ok(unsafe { Vec::from_raw_parts(start, len, len) })
 }
 
 #[cfg(test)]
@@ -113,15 +164,40 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn resident() -> usize {
+        let status = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+        let line = status.lines().find(|line| line.starts_with("Rss:")).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() / 1024
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_huge_attribute_buffer_with_a_small_value_uses_little_memory() {
+        use crate::ffi::ffi_conversion::FfiAttributeQueries;
+        use pkcs11_proxy_ng_types::{CkAttributeQuery, CkAttributeType};
+        let before = resident();
+        let queries = [CkAttributeQuery {
+            attr_type: CkAttributeType::LABEL,
+            buffer_present: true,
+            buffer_len: 512 * 1024 * 1024,
+            nested: None,
+        }];
+        let mut kept: Vec<_> =
+            (0..4).map(|_| FfiAttributeQueries::from_queries(&queries).unwrap()).collect();
+        for query in &mut kept {
+            query.attrs[0].ulValueLen = 5;
+        }
+        let values: Vec<_> = kept.iter().map(|q| q.readback(&queries, CkRv::OK)).collect();
+        drop(kept);
+        assert!(values.iter().all(|value| value[0].value.as_ref().unwrap().len() == 5));
+        assert!(resident() < before + 300, "{before} MiB before, {} MiB after", resident());
+    }
+
     /// Eight clients that declare 512 MiB for a digest must not use 4 GB.
     #[test]
     #[cfg(target_os = "linux")]
     fn a_huge_buffer_with_a_small_result_uses_little_memory() {
-        let resident = || {
-            let status = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
-            let line = status.lines().find(|line| line.starts_with("Rss:")).unwrap();
-            line.split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() / 1024
-        };
         let before = resident();
         let mut buffers: Vec<_> =
             (0..4).map(|_| OutputBuffer::new(512 * 1024 * 1024).unwrap()).collect();

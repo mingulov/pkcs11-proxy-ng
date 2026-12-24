@@ -77,39 +77,6 @@ pub(super) fn session_info_from_ck(info: &cryptoki_sys::CK_SESSION_INFO) -> CkSe
     }
 }
 
-pub(super) fn update_template_from_ffi(
-    template: &mut [CkAttribute],
-    attrs: &[cryptoki_sys::CK_ATTRIBUTE],
-) {
-    for (dst, src) in template.iter_mut().zip(attrs.iter()) {
-        if src.ulValueLen == cryptoki_sys::CK_UNAVAILABLE_INFORMATION {
-            dst.value = None;
-            continue;
-        }
-
-        let provided_len = match &dst.value {
-            None => None,
-            Some(CkAttributeValue::Bool(_)) => Some(1),
-            Some(CkAttributeValue::Ulong(_)) => Some(std::mem::size_of::<cryptoki_sys::CK_ULONG>()),
-            Some(CkAttributeValue::Bytes(bytes)) => Some(bytes.len()),
-            Some(CkAttributeValue::String(value)) => Some(value.len()),
-            // The legacy C_GetAttributeValue path does not carry nested
-            // templates (the exact path does); treat as absent.
-            Some(CkAttributeValue::NestedTemplate(_)) => None,
-        };
-        let returned_len = src.ulValueLen as usize;
-
-        if src.pValue.is_null() || provided_len.is_none_or(|len| returned_len > len) {
-            dst.value = None;
-            continue;
-        }
-
-        let bytes =
-            unsafe { std::slice::from_raw_parts(src.pValue as *const u8, returned_len) }.to_vec();
-        dst.value = Some(CkAttributeValue::Bytes(bytes.into()));
-    }
-}
-
 pub(super) fn exact_attribute_results_from_ffi(
     queries: &[CkAttributeQuery],
     attrs: &[cryptoki_sys::CK_ATTRIBUTE],
