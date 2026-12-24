@@ -16,8 +16,7 @@ use cryptoki_sys as ck;
 use pkcs11_proxy_ng_types::mechanism_registry::{DiscoveryMode, MechanismRegistry};
 use pkcs11_proxy_ng_types::shape_descriptors::{Operation, ParamAbi};
 use pkcs11_proxy_ng_types::{
-    CkMechanism, CkMechanismParams, CkMechanismType, CkResult, CkRv, PointerBytes,
-    ValidatedMechanismParams,
+    CkMechanism, CkMechanismParams, CkMechanismType, CkResult, CkRv, ValidatedMechanismParams,
 };
 
 use super::ffi_conversion::mechanism::{
@@ -89,38 +88,6 @@ pub fn exercise_mechanism_to_ffi(validated: &ValidatedMechanismParams) -> CkResu
     let after = ffi.output_params();
     assert!(ffi.output_params_equal(&after), "output probe must match after provider writes");
     Ok(!{ native.pParameter }.is_null())
-}
-
-/// True when a legacy value declares more bytes than one of its buffers holds.
-///
-/// `CK_SKIPJACK_PRIVATE_WRAP_PARAMS` and `CK_KEA_DERIVE_PARAMS` forward such
-/// lengths on purpose (see `reconstruct_skipjack_private_wrap*` and
-/// `reconstruct_kea_derive_legacy_mismatch_uses_a`), so a provider can read
-/// past the buffer. The harness skips exactly these values: any other
-/// over-long length still fails.
-pub fn has_known_overlong_length(params: &CkMechanismParams) -> bool {
-    let overlong = |leg: &PointerBytes, declared: u64| {
-        leg.as_present().is_some_and(|bytes| (bytes.len() as u64) < declared)
-    };
-    match params {
-        CkMechanismParams::SkipjackPrivateWrap(p) => {
-            overlong(&p.password_presence, p.password_length)
-                || overlong(&p.base_g_presence, p.prime_p_presence.declared_len())
-        }
-        CkMechanismParams::KeaDerive(p) => {
-            overlong(&p.random_b_presence, p.random_a_presence.declared_len())
-        }
-        CkMechanismParams::Kip(p) => p
-            .mechanism
-            .as_ref()
-            .and_then(|m| m.params.as_ref())
-            .is_some_and(has_known_overlong_length),
-        CkMechanismParams::CmsSig(p) => [&p.signing_mechanism, &p.digest_mechanism]
-            .into_iter()
-            .filter_map(|m| m.params.as_ref())
-            .any(has_known_overlong_length),
-        _ => false,
-    }
 }
 
 /// Reads `len` bytes at `ptr`. NULL is skipped: a NULL pointer may carry the

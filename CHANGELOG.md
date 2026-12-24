@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An identity with a class grant must name `CKA_CLASS` when it unwraps, derives,
   encapsulates or decapsulates a key, because the key used for that can set
   another class.
+- A modified client can no longer make a provider read past the end of a buffer
+  in the daemon with SKIPJACK private-wrap or KEA parameters. A length that is
+  larger than the data sent with it now returns `CKR_MECHANISM_PARAM_INVALID`.
 
 ### Fixed
 

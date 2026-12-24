@@ -2,13 +2,13 @@
 //!
 //! A replay without a crash does not show that a seed reaches the native
 //! conversion, so each seed must decode, validate, and give the provider a
-//! parameter. The values that the harness skips are pinned here too.
+//! parameter, or be refused where that is the point of the seed.
 
 use pkcs11_proxy_ng_backend::ffi::fuzz_support::{
-    exercise_mechanism_to_ffi, fuzz_validate_mechanism, has_known_overlong_length,
+    exercise_mechanism_to_ffi, fuzz_validate_mechanism,
 };
 use pkcs11_proxy_ng_proto::pkcs11_proxy_ng::v1 as proto;
-use pkcs11_proxy_ng_types::{CkMechanism, CkMechanismParams, PointerBytes};
+use pkcs11_proxy_ng_types::{CkMechanism, CkRv};
 use prost::Message;
 
 fn decode(seed: &[u8]) -> CkMechanism {
@@ -39,26 +39,24 @@ fn every_seed_gives_the_provider_a_parameter() {
         seed!("tls12-key-material"),
     ] {
         let mechanism = decode(seed);
-        let params = mechanism.params.as_ref().expect("seed must carry a parameter");
-        assert!(!has_known_overlong_length(params), "{name}: the harness must not skip its seed");
         let validated =
             fuzz_validate_mechanism(&mechanism).unwrap_or_else(|rv| panic!("{name}: {rv}"));
         assert_eq!(exercise_mechanism_to_ffi(&validated), Ok(true), "{name}");
     }
 }
 
+/// These once let a provider read past the end of a buffer.
 #[test]
-fn the_harness_skips_only_lengths_beyond_their_buffer() {
-    let mut mechanism = decode(seed!("skipjack-private-wrap").1);
-    let Some(CkMechanismParams::SkipjackPrivateWrap(params)) = &mut mechanism.params else {
-        panic!("expected a SKIPJACK wrap parameter");
-    };
-    params.password_length = 3; // The password has two bytes.
-    let overlong = CkMechanismParams::SkipjackPrivateWrap(params.clone());
-    assert!(has_known_overlong_length(&overlong));
-
-    // NULL with a length is the caller's own value: there is no buffer.
-    params.password_presence = PointerBytes::Null { declared_len: 3 };
-    let null = CkMechanismParams::SkipjackPrivateWrap(params.clone());
-    assert!(!has_known_overlong_length(&null));
+fn a_length_beyond_its_buffer_does_not_reach_the_provider() {
+    for (name, seed) in [
+        seed!("kea-random-b-too-short"),
+        seed!("skipjack-base-g-too-short"),
+        seed!("skipjack-password-too-long"),
+    ] {
+        let mechanism = decode(seed);
+        let validated =
+            fuzz_validate_mechanism(&mechanism).unwrap_or_else(|rv| panic!("{name}: {rv}"));
+        let result = exercise_mechanism_to_ffi(&validated);
+        assert_eq!(result, Err(CkRv::MECHANISM_PARAM_INVALID), "{name}");
+    }
 }

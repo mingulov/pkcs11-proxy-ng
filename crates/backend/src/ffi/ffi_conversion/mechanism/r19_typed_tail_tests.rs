@@ -1975,18 +1975,17 @@ fn reconstruct_skipjack_private_wrap() {
     assert_eq!(pointee_bytes(sq_ptr as *const u8, 20), subprime_input);
 
     // Scalar authority: `ulPasswordLen` follows the scalar, not the
-    // presence length (pre-existing semantic, pinned against the rework).
-    // The test reads only the 10 backing bytes — no overread.
+    // presence length, as long as the buffer holds that many bytes.
     let (w_len, w_ptr, _, _, _, _, _, _, _, _, _) = probe(skipjack_private(
         PointerBytes::present_copy(&password_input),
-        12,
+        8,
         PointerBytes::present_copy(&[]),
         PointerBytes::present_copy(&[]),
         PointerBytes::present_copy(&[]),
         PointerBytes::present_copy(&[]),
         PointerBytes::present_copy(&[]),
     ));
-    assert_eq!(w_len as u64, 12, "sj-priv/scalar-password-len wins over presence");
+    assert_eq!(w_len as u64, 8, "sj-priv/scalar-password-len wins over presence");
     assert_eq!(pointee_bytes(w_ptr as *const u8, 10), password_input);
 }
 
@@ -1998,8 +1997,8 @@ fn reconstruct_skipjack_private_wrap_legacy_mismatch_uses_prime_p() {
     // value with mismatched legs still converts, with `ulPAndGLen`
     // following PrimeP. This pins the follow-PrimeP rule so the R19
     // rework cannot silently flip it to follow-BaseG.
-    let prime_input = vec![0xAB; 64];
-    let base_input = vec![0xAC; 48];
+    let prime_input = vec![0xAB; 48];
+    let base_input = vec![0xAC; 64];
     let ffi = convert(
         skipjack_private(
             PointerBytes::present_copy(&[]),
@@ -2013,10 +2012,53 @@ fn reconstruct_skipjack_private_wrap_legacy_mismatch_uses_prime_p() {
         CkMechanismType(CKM_TEST_SKIPJACK_PRIVATE_WRAP),
     );
     let p: cryptoki_sys::CK_SKIPJACK_PRIVATE_WRAP_PARAMS = param_struct(ffi);
-    assert_eq!(p.ulPAndGLen as u64, 64, "sj-priv-mismatch/p-and-g-len follows PrimeP");
+    assert_eq!(p.ulPAndGLen as u64, 48, "sj-priv-mismatch/p-and-g-len follows PrimeP");
     assert!(!p.pPrimeP.is_null() && !p.pBaseG.is_null(), "sj-priv-mismatch/legs stay non-NULL");
-    assert_eq!(pointee_bytes(p.pPrimeP as *const u8, 64), prime_input);
-    assert_eq!(pointee_bytes(p.pBaseG as *const u8, 48), base_input);
+    assert_eq!(pointee_bytes(p.pPrimeP as *const u8, 48), prime_input);
+    assert_eq!(pointee_bytes(p.pBaseG as *const u8, 64), base_input);
+}
+
+/// These structures give one length for two buffers, or a length of its own for
+/// the password. The provider reads that many bytes from each buffer.
+#[test]
+fn a_length_beyond_its_buffer_is_refused() {
+    let bytes = |length: usize| PointerBytes::present_copy(&vec![0xA5; length]);
+    let wrap = |password: PointerBytes, password_length, prime_p: PointerBytes, base_g| {
+        let params = skipjack_private(
+            password,
+            password_length,
+            bytes(0),
+            bytes(0),
+            prime_p,
+            base_g,
+            bytes(0),
+        );
+        (params, CKM_TEST_SKIPJACK_PRIVATE_WRAP)
+    };
+    let derive = |random_a: PointerBytes, random_b: PointerBytes| {
+        (kea(true, random_a, random_b, bytes(0)), CKM_TEST_KEA_DERIVE)
+    };
+    let null = PointerBytes::null_len;
+    let cases = [
+        ("password", wrap(bytes(10), 11, bytes(8), bytes(8)), false),
+        ("empty password", wrap(bytes(0), 1, bytes(8), bytes(8)), false),
+        ("huge password", wrap(bytes(10), u64::from(u32::MAX), bytes(8), bytes(8)), false),
+        ("BaseG", wrap(bytes(10), 10, bytes(8), bytes(7)), false),
+        ("BaseG beside a NULL PrimeP", wrap(bytes(10), 10, null(8), bytes(7)), false),
+        ("RandomB", derive(bytes(8), bytes(7)), false),
+        ("RandomB beside a NULL RandomA", derive(null(8), bytes(7)), false),
+        ("exact lengths", wrap(bytes(10), 10, bytes(8), bytes(8)), true),
+        ("NULL password", wrap(null(0), 11, bytes(8), bytes(8)), true),
+        ("NULL BaseG", wrap(bytes(10), 10, bytes(8), null(0)), true),
+        ("NULL RandomB", derive(bytes(8), null(0)), true),
+    ];
+    for (name, (params, mechanism_type), accepted) in cases {
+        let mechanism =
+            CkMechanism { mechanism_type: CkMechanismType(mechanism_type), params: Some(params) };
+        let result = mechanism_to_ffi(&validated_mechanism_for_tests(&mechanism)).map(drop);
+        let expected = if accepted { Ok(()) } else { Err(CkRv::MECHANISM_PARAM_INVALID) };
+        assert_eq!(result, expected, "{name}");
+    }
 }
 
 // ---------------------------------------------------------------------------
