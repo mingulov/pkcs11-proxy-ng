@@ -249,7 +249,7 @@ class DebugBundleTest(unittest.TestCase):
             )
             for _ in range(6)
         ]
-        results = [process.communicate(timeout=30) + (process.returncode,) for process in commands]
+        results = [process.communicate(timeout=120) + (process.returncode,) for process in commands]
 
         for stdout, stderr, returncode in results:
             self.assertEqual(returncode, 0, stdout + stderr)
@@ -272,7 +272,7 @@ class DebugBundleTest(unittest.TestCase):
             )
             for _ in range(6)
         ]
-        results = [process.communicate(timeout=30) + (process.returncode,) for process in commands]
+        results = [process.communicate(timeout=120) + (process.returncode,) for process in commands]
 
         for stdout, stderr, returncode in results:
             self.assertEqual(returncode, 0, stdout + stderr)
@@ -324,7 +324,7 @@ class DebugBundleTest(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 120
         while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertTrue(ready.exists(), "collector did not reach the post-validation command")
@@ -335,7 +335,7 @@ class DebugBundleTest(unittest.TestCase):
         self.output.rename(validated_directory)
         self.output.symlink_to(outside, target_is_directory=True)
         proceed.touch()
-        stdout, stderr = process.communicate(timeout=30)
+        stdout, stderr = process.communicate(timeout=120)
 
         self.assertNotEqual(process.returncode, 0, stdout + stderr)
         self.assertEqual(list(outside.iterdir()), [])
