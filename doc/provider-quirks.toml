@@ -68,6 +68,7 @@ fork_unsafe = true  # tokio runtime does not survive fork()
 fork_note = "fork() + async runtime: child inherits dead runtime, C_Initialize fails"
 multi_slot = true  # supports multiple slots via softhsm2-util
 operation_state_support = "limited"  # C_GetOperationState may return CKR_STATE_UNSAVEABLE
+crash_note = "AES-GCM parameters with a NULL IV or AAD pointer and a nonzero length crash the provider, and with it the daemon"
 
 [providers.softhsm2.skip]
 sign_recover = "CKF_SIGN_RECOVER not reported for any mechanism"
@@ -151,6 +152,17 @@ container_note = "Must be built from source with pinned revision for reproducibi
 
 [providers.kryoptic.skip]
 env_required = "PKCS11_PROXY_KRYOPTIC_MODULE must point to the .so"
+
+# ─── openCryptoki ─────────────────────────────────────────────────────
+
+[providers.opencryptoki]
+display_name = "openCryptoki"
+status = "compared"  # see release/parity-validation.md
+
+[providers.opencryptoki.quirks]
+handle_reuse_note = "Object numbers are used again after a logout or destroy, also for objects of another class"
+output_overrun_note = "Rejecting some wrong AES-KWP ciphertexts writes past the output buffer. The daemon contains the write and logs a warning"
+crash_note = "C_Verify with ML-DSA and an empty context (non-NULL pointer, length 0) can end the provider with 'free(): invalid size', and with it the daemon"
 
 # ─── Proxy shim (meta-provider for shim-level quirks) ─────────────────
 
