@@ -110,8 +110,9 @@ pub unsafe extern "C" fn C_GetInterfaceList(
 ///
 /// - A null `p_interface_name` returns the default (highest-version) interface.
 /// - A null `p_version` matches any version; the highest-version match wins.
-/// - If no match is found, sets `*pp_interface = NULL` and returns `CKR_OK`
-///   (per PKCS#11 3.0 §5.4).
+/// - If no match is found, returns `CKR_ARGUMENTS_BAD` and leaves
+///   `*pp_interface` alone, as NSS, Kryoptic and p11-kit do. The specification
+///   names no code, but callers use the interface after `CKR_OK`.
 /// - Requested flags must be a subset of the returned interface's advertised flags.
 /// - Names with more than 255 content bytes (no NUL within the 256-byte
 ///   scan window) are rejected with `CKR_ARGUMENTS_BAD` (W1-C6-06).
@@ -159,6 +160,9 @@ pub unsafe extern "C" fn C_GetInterface(
         let version = if p_version.is_null() { None } else { Some(unsafe { &*p_version }) };
 
         let result = interface_probe::find_interface(name, version, flags);
+        if result.is_null() {
+            return CKR_ARGUMENTS_BAD as CK_RV;
+        }
         unsafe {
             *pp_interface = result;
         }

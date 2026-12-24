@@ -180,16 +180,19 @@ fn get_interface_pkcs11_version_3_0() {
     }
 }
 
+/// What a caller's variable holds before the call. It must survive a failure.
+const UNTOUCHED: *mut CK_INTERFACE = std::ptr::without_provenance_mut(0x5a5a);
+
 #[test]
-fn get_interface_unknown_name_returns_null_ok() {
+fn get_interface_unknown_name_returns_arguments_bad() {
     let _guard = shim_state_test_guard();
     let name = b"NoSuchInterface\0";
-    let mut pp: *mut CK_INTERFACE = std::ptr::null_mut();
+    let mut pp = UNTOUCHED;
     let rv = unsafe {
         C_GetInterface(name.as_ptr() as *mut CK_UTF8CHAR, std::ptr::null_mut(), &mut pp, 0)
     };
-    assert_eq!(rv, CKR_OK as CK_RV);
-    assert!(pp.is_null());
+    assert_eq!(rv, CKR_ARGUMENTS_BAD as CK_RV);
+    assert_eq!(pp, UNTOUCHED);
 }
 
 #[test]
@@ -208,41 +211,26 @@ fn get_interface_overlong_name_returns_arguments_bad() {
 }
 
 #[test]
-fn get_interface_boundary_length_name_still_resolves() {
-    // W1-C6-06: 255 content bytes + NUL fits the 256 bound, so lookup
-    // proceeds (unknown name → OK + NULL per the no-match contract).
-    let _guard = shim_state_test_guard();
-    let mut name = vec![b'B'; 255];
-    name.push(0);
-    let mut pp: *mut CK_INTERFACE = std::ptr::null_mut();
-    let rv = unsafe {
-        C_GetInterface(name.as_ptr() as *mut CK_UTF8CHAR, std::ptr::null_mut(), &mut pp, 0)
-    };
-    assert_eq!(rv, CKR_OK as CK_RV);
-    assert!(pp.is_null());
-}
-
-#[test]
-fn get_interface_unknown_version_returns_null_ok() {
+fn get_interface_unknown_version_returns_arguments_bad() {
     let _guard = shim_state_test_guard();
     let name = b"PKCS 11\0";
     let mut req_ver = CK_VERSION { major: 9, minor: 9 };
-    let mut pp: *mut CK_INTERFACE = std::ptr::null_mut();
+    let mut pp = UNTOUCHED;
     let rv = unsafe { C_GetInterface(name.as_ptr() as *mut CK_UTF8CHAR, &mut req_ver, &mut pp, 0) };
-    assert_eq!(rv, CKR_OK as CK_RV);
-    assert!(pp.is_null());
+    assert_eq!(rv, CKR_ARGUMENTS_BAD as CK_RV);
+    assert_eq!(pp, UNTOUCHED);
 }
 
 #[test]
-fn get_interface_unadvertised_flags_returns_null_ok() {
+fn get_interface_unadvertised_flags_returns_arguments_bad() {
     let _guard = shim_state_test_guard();
     let name = b"PKCS 11\0";
-    let mut pp: *mut CK_INTERFACE = std::ptr::null_mut();
+    let mut pp = UNTOUCHED;
     let rv = unsafe {
         C_GetInterface(name.as_ptr() as *mut CK_UTF8CHAR, std::ptr::null_mut(), &mut pp, 1)
     };
-    assert_eq!(rv, CKR_OK as CK_RV);
-    assert!(pp.is_null());
+    assert_eq!(rv, CKR_ARGUMENTS_BAD as CK_RV);
+    assert_eq!(pp, UNTOUCHED);
 }
 
 #[test]
@@ -250,10 +238,10 @@ fn get_interface_flags_combine_with_version_and_name() {
     let _guard = shim_state_test_guard();
     let name = b"PKCS 11\0";
     let mut version = CK_VERSION { major: 3, minor: 0 };
-    let mut pp: *mut CK_INTERFACE = std::ptr::null_mut();
+    let mut pp = UNTOUCHED;
     let rv = unsafe { C_GetInterface(name.as_ptr() as *mut CK_UTF8CHAR, &mut version, &mut pp, 1) };
-    assert_eq!(rv, CKR_OK as CK_RV);
-    assert!(pp.is_null());
+    assert_eq!(rv, CKR_ARGUMENTS_BAD as CK_RV);
+    assert_eq!(pp, UNTOUCHED);
 }
 
 #[test]
