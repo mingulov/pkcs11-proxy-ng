@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `/metrics` now exports backend call timeouts and circuit-breaker trips as
+  counters, and stuck calls, in-flight calls and the breaker state as gauges.
+  Before, these appeared only in the daemon log.
+- `pkcs11-proxy-ng-cli get-info` shows the version of the daemon. Only a client
+  that holds a context is told. Older daemons are shown as
+  `unknown (older than 0.3.4)`; older clients work with a newer daemon.
+- The operator runbook describes `audit verify`, its exit codes and what it
+  cannot detect.
+- Dependabot proposes weekly updates of the Cargo dependencies (including
+  `fuzz/`) and of the GitHub Actions.
+
 ### Changed
 
 - Several grants for one token no longer lift each other's limits. One grant must
@@ -28,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Calls over TCP no longer stop for about 40 ms now and then. The daemon did not
   set `TCP_NODELAY`, so small responses waited for the client's delayed
   acknowledgment. `C_Initialize` over TCP on one machine took 43 ms instead of 2 ms.
+- Script tests no longer fail on a busy machine because of short time limits.
 
 ### Security
 
@@ -41,8 +55,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the daemon instead of the password.
 
 ### Fixed
-
-- Script tests no longer fail on a busy machine because of short time limits.
 
 ## [0.3.3] - 2026-12-24
 
