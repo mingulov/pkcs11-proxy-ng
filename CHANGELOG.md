@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `CKM_HOTP`, `CKM_SECURID`, `CKM_ACTI` and `CKM_SHA512_T` work with parameters. They
+  failed with `CKR_MECHANISM_PARAM_INVALID`. `discovery_mode = "filtered"` no longer
+  hides 45 standard mechanisms without parameters, such as `CKM_SHA512_256` and
+  `CKM_SHA256_KEY_GEN`.
 - A provider that writes past the end of an output buffer no longer brings the daemon
   down. openCryptoki does this when it rejects a corrupted AES-KWP ciphertext, so one
   client could end the daemon for all clients. The daemon now keeps 1 KB of spare
