@@ -384,6 +384,9 @@ pub(super) fn backend_object_handle(
     })
 }
 
+/// The mock's state (2-byte prefix and operation) and what the daemon adds to seal it.
+const MOCK_STATE_LEN: CK_ULONG = 3 + 28;
+
 fn export_operation_state(
     session: CK_SESSION_HANDLE,
     expected_rv: CK_RV,
@@ -2221,7 +2224,8 @@ fn set_operation_state_success_clears_all_message_shapes() {
     let mut mechanism = rsa_pkcs_mechanism();
     let init_rv = unsafe { dispatch::general::c_sign_init(source_session, &mut mechanism, key) };
     assert_eq!(init_rv, CKR_OK as CK_RV);
-    let operation_state = export_operation_state(source_session, CKR_OK as CK_RV, 3);
+    let operation_state =
+        export_operation_state(source_session, CKR_OK as CK_RV, MOCK_STATE_LEN as usize);
     assert_eq!(unsafe { dispatch::general::c_close_session(source_session) }, CKR_OK as CK_RV,);
 
     for operation in [
@@ -2262,7 +2266,12 @@ fn set_operation_state_error_origin_controls_all_shim_shapes() {
     let _guard = shim_state_test_guard();
     let shim = ShimSession::new();
     let daemon = TestDaemon::shared();
-    let operation_state = [0xC9, 0xEA, 2];
+    let source_session = shim.open_additional_session();
+    let mut mechanism = sha256_mechanism();
+    let init_rv = unsafe { dispatch::general::c_digest_init(source_session, &mut mechanism) };
+    assert_eq!(init_rv, CKR_OK as CK_RV);
+    let operation_state =
+        export_operation_state(source_session, CKR_OK as CK_RV, MOCK_STATE_LEN as usize);
 
     for (action, expected_rv, expected_shape) in [
         (
@@ -2372,7 +2381,7 @@ fn cached_operation_state_is_not_reused_after_set_operation_state() {
         )
     };
     assert_eq!(size_rv, CKR_OK as CK_RV);
-    assert_eq!(cached_len, 3);
+    assert_eq!(cached_len, MOCK_STATE_LEN);
 
     let second_session = shim.open_additional_session();
     let key = create_object(second_session);
@@ -2409,8 +2418,16 @@ fn cached_operation_state_is_not_reused_after_set_operation_state() {
     };
     assert_eq!(restore_rv, CKR_OK as CK_RV);
 
-    let restored_blob = export_operation_state(shim.session, CKR_OK as CK_RV, sign_blob.len());
-    assert_eq!(restored_blob, sign_blob);
+    // Two sealed states always differ, so ask the provider which operation it has.
+    export_operation_state(shim.session, CKR_OK as CK_RV, sign_blob.len());
+    let update_rv = unsafe {
+        dispatch::general::c_sign_update(
+            shim.session,
+            data.as_ptr() as CK_BYTE_PTR,
+            data.len() as CK_ULONG,
+        )
+    };
+    assert_eq!(update_rv, CKR_OK as CK_RV);
 }
 
 #[test]
@@ -2566,7 +2583,7 @@ fn cached_operation_state_is_not_reused_after_operation_reinit() {
         )
     };
     assert_eq!(size_rv, CKR_OK as CK_RV);
-    assert_eq!(cached_len, 3);
+    assert_eq!(cached_len, MOCK_STATE_LEN);
 
     let data = b"digest";
     let mut digest_out = [0_u8; SHA256_DIGEST_LEN];
@@ -2589,8 +2606,26 @@ fn cached_operation_state_is_not_reused_after_operation_reinit() {
     assert_eq!(sign_init_rv, CKR_OK as CK_RV);
 
     let sign_blob = export_operation_state(shim.session, CKR_OK as CK_RV, cached_len as usize);
-    assert_eq!(sign_blob.len(), cached_len as usize);
-    assert_ne!(sign_blob, vec![0xC9, 0xEA, 0x03]);
+    // The state is that of the signature, not the remembered one of the digest.
+    let restored = shim.open_additional_session();
+    let restore_rv = unsafe {
+        dispatch::general::c_set_operation_state(
+            restored,
+            sign_blob.as_ptr() as CK_BYTE_PTR,
+            sign_blob.len() as CK_ULONG,
+            0,
+            0,
+        )
+    };
+    assert_eq!(restore_rv, CKR_OK as CK_RV);
+    let update_rv = unsafe {
+        dispatch::general::c_sign_update(
+            restored,
+            data.as_ptr() as CK_BYTE_PTR,
+            data.len() as CK_ULONG,
+        )
+    };
+    assert_eq!(update_rv, CKR_OK as CK_RV);
 }
 
 #[test]
@@ -3830,8 +3865,7 @@ fn exact_get_operation_state_size_query_returns_length() {
         dispatch::general::c_get_operation_state(shim.session, std::ptr::null_mut(), &mut out_len)
     };
     assert_eq!(size_rv, CKR_OK as CK_RV, "C_GetOperationState(size query)");
-    // MockBackend operation_state returns 3 bytes (2-byte prefix + 1-byte op code)
-    assert_eq!(out_len, 3, "returned_len should be 3 for mock operation state");
+    assert_eq!(out_len, MOCK_STATE_LEN);
 }
 
 // =========================================================================

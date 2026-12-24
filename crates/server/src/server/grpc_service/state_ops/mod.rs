@@ -9,6 +9,7 @@ use super::super::context_manager::ContextManager;
 
 mod operation_state;
 mod random;
+pub(super) mod sealed_state;
 mod slot_event;
 
 use crate::server::grpc_service::HandlerContext;

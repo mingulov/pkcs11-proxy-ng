@@ -27,6 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only `classes` and one with only `objects` together allowed everything. Check
   policies that have several grants for one token.
 
+### Security
+
+- `C_GetOperationState` gave clients the provider's internal state, which with
+  openCryptoki and NSS contains memory addresses of the daemon. `C_SetOperationState`
+  passed a changed state to the provider. A client could end the daemon this way and
+  choose the address that it jumps to. All earlier versions are affected. The state is
+  now encrypted and authenticated, which makes it 28 bytes longer. It can be restored
+  only unchanged, by the client that saved it, until that client calls `C_Finalize` or
+  the daemon ends. Anything else gets `CKR_SAVED_STATE_INVALID`. A client also can no
+  longer use a state made elsewhere for a mechanism that its grant denies.
+
 ### Fixed
 
 - `CKM_SHA512_T` works, and `CKM_HOTP`, `CKM_SECURID` and `CKM_ACTI` can verify a
@@ -37,7 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A provider that writes past the end of an output buffer no longer brings the daemon
   down. openCryptoki does this when it rejects a corrupted AES-KWP ciphertext, so one
   client could end the daemon for all clients. The daemon now keeps 1 KB of spare
-  room behind each output buffer and logs the first overrun as a warning.
+  room behind the buffers for keys, random numbers and the results of cryptographic
+  operations, and logs the first overrun as a warning.
+- One client could make the daemon run out of memory by declaring large output
+  buffers for small results: 512 MiB for each call. The daemon now uses only as much
+  memory as the provider writes. `C_GenerateRandom` for more than 64 MiB, which no
+  response can carry, is refused before the provider is called.
 - Calls over TCP no longer stop for about 40 ms now and then. The daemon did not
   set `TCP_NODELAY`, so small responses waited for the client's delayed
   acknowledgment. `C_Initialize` over TCP on one machine took 43 ms instead of 2 ms.

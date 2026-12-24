@@ -15,6 +15,7 @@ use super::service_utils::{
     ExactCompletion, check_sanitize, input_from_wire, mechanism_output_to_proto, resolve_session,
     spawn_backend_exact,
 };
+use super::state_ops::sealed_state;
 
 use crate::server::grpc_service::HandlerContext;
 
@@ -118,12 +119,14 @@ pub(super) async fn byte_output_exact(
             }))
         }
 
-        // Shape: (session, spec) -> *_final_exact / get_operation_state_exact
+        // Shape: (session, spec) -> *_final_exact / sealed operation state
         ByteOutputFunction::SignFinal
         | ByteOutputFunction::DigestFinal
         | ByteOutputFunction::EncryptFinal
         | ByteOutputFunction::DecryptFinal
         | ByteOutputFunction::GetOperationState => {
+            // Saved state leaves the daemon sealed for this client.
+            let owner = (function == ByteOutputFunction::GetOperationState).then(|| ctx_id.clone());
             let session =
                 match resolve_session(&ctx.context_manager, &ctx_id, req.session_handle).await {
                     Ok(s) => s,
@@ -132,7 +135,10 @@ pub(super) async fn byte_output_exact(
 
             let backend = ctx.backend.clone();
             let result = spawn_backend_exact(move || {
-                ExactCompletion::capture(dispatch_session_only(function, &*backend, session, &spec))
+                ExactCompletion::capture(match &owner {
+                    Some(owner) => sealed_state::get_exact(&*backend, session, &spec, owner),
+                    None => dispatch_session_only(function, &*backend, session, &spec),
+                })
             })
             .await?;
 
@@ -202,7 +208,6 @@ fn dispatch_session_only(
         ByteOutputFunction::DigestFinal => backend.digest_final_exact(session, spec),
         ByteOutputFunction::EncryptFinal => backend.encrypt_final_exact(session, spec),
         ByteOutputFunction::DecryptFinal => backend.decrypt_final_exact(session, spec),
-        ByteOutputFunction::GetOperationState => backend.get_operation_state_exact(session, spec),
         // Defensive: the parent match dispatched only session-only variants
         // here, but a future variant added without updating the parent would
         // otherwise silently `unreachable!()`-panic across the gRPC handler.

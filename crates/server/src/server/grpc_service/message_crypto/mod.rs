@@ -49,8 +49,8 @@ use super::super::handle_map::VirtualHandle;
 use super::authorization::mechanism_permitted;
 use super::mechanism_handles::remap_mechanism_handles;
 use super::mechanism_input::{
-    check_operator_exclusion, current_registry_snapshot, daemon_validation_abis,
-    sanitize_mechanism_input, validate_mechanism_transport,
+    check_operator_exclusion, check_signature_is_bytes, current_registry_snapshot,
+    daemon_validation_abis, sanitize_mechanism_input, validate_mechanism_transport,
 };
 use super::service_utils::{
     check_sanitize, ck_rv_only, input_from_wire, parse_mechanism, resolve_session,
@@ -1359,7 +1359,9 @@ pub(crate) async fn message_sign_init(
         };
 
         // R13 (S2 §6): operator exclusion → MECHANISM_INVALID before auth.
-        if let Err(rv) = check_operator_exclusion(&registry, mechanism.mechanism_type) {
+        if let Err(rv) = check_operator_exclusion(&registry, mechanism.mechanism_type)
+            .and_then(|()| check_signature_is_bytes(&registry, mechanism.mechanism_type))
+        {
             return Ok(Response::new(pkcs11_proxy_ng_proto::MessageSignInitResponse {
                 ck_rv: rv.0,
             }));

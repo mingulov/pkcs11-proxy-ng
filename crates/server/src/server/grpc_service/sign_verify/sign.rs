@@ -6,16 +6,16 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use pkcs11_proxy_ng_audit::EventClass;
+use pkcs11_proxy_ng_types::SecretBytes;
 use pkcs11_proxy_ng_types::shape_descriptors::Operation;
-use pkcs11_proxy_ng_types::{CkMechanismType, SecretBytes};
 use tonic::{Request, Response, Status};
 
 use super::super::authorization::mechanism_permitted;
 use super::super::ck_result_to_rv;
 use super::super::mechanism_handles::remap_mechanism_handles;
 use super::super::mechanism_input::{
-    check_operator_exclusion, current_registry_snapshot, daemon_validation_abis,
-    sanitize_mechanism_input, validate_mechanism_transport,
+    check_operator_exclusion, check_signature_is_bytes, current_registry_snapshot,
+    daemon_validation_abis, sanitize_mechanism_input, validate_mechanism_transport,
 };
 use super::super::service_utils::{
     check_sanitize, ck_rv_only, input_from_wire, parse_mechanism, resolve_session,
@@ -85,19 +85,10 @@ pub(crate) async fn sign_init(
         }
     };
     // S2 §6: operator exclusion precedes authorization.
-    if let Err(rv) = check_operator_exclusion(&registry, mechanism.mechanism_type) {
+    if let Err(rv) = check_operator_exclusion(&registry, mechanism.mechanism_type)
+        .and_then(|()| check_signature_is_bytes(&registry, mechanism.mechanism_type))
+    {
         return Ok(Response::new(pkcs11_proxy_ng_proto::SignInitResponse { ck_rv: rv.0 }));
-    }
-
-    // The signature would be a CK_OTP_SIGNATURE_INFO: a structure with pointers into
-    // the daemon's memory. Verifying takes only the password and works.
-    if matches!(
-        mechanism.mechanism_type,
-        CkMechanismType::SECURID | CkMechanismType::HOTP | CkMechanismType::ACTI
-    ) {
-        return Ok(Response::new(pkcs11_proxy_ng_proto::SignInitResponse {
-            ck_rv: pkcs11_proxy_ng_types::CkRv::MECHANISM_INVALID.0,
-        }));
     }
 
     // Mechanism policy gate (G3-PR3 Task 3).
@@ -343,7 +334,9 @@ pub(crate) async fn sign_recover_init(
         }
     };
     // S2 §6: operator exclusion precedes authorization.
-    if let Err(rv) = check_operator_exclusion(&registry, mechanism.mechanism_type) {
+    if let Err(rv) = check_operator_exclusion(&registry, mechanism.mechanism_type)
+        .and_then(|()| check_signature_is_bytes(&registry, mechanism.mechanism_type))
+    {
         return Ok(Response::new(pkcs11_proxy_ng_proto::SignRecoverInitResponse { ck_rv: rv.0 }));
     }
 
@@ -674,6 +667,42 @@ mod tests {
             assert_eq!(init(mechanism).await, CkRv::MECHANISM_INVALID, "{mechanism:?}");
         }
         assert_ne!(init(CkMechanismType::RSA_PKCS).await, CkRv::MECHANISM_INVALID);
+
+        // The standard defines only C_SignInit for them, but a provider may do more.
+        let hotp = CkMechanism { mechanism_type: CkMechanismType::HOTP, params: None };
+        let req = pkcs11_proxy_ng_proto::SignRecoverInitRequest {
+            client_context_id: ctx_id.0.clone(),
+            session_handle: session,
+            mechanism: Some((&hotp).try_into().unwrap()),
+            key_handle: 0,
+        };
+        let recover = super::sign_recover_init(&ctx, Request::new(req)).await.unwrap();
+        assert_eq!(CkRv(recover.into_inner().ck_rv), CkRv::MECHANISM_INVALID);
+        let req = pkcs11_proxy_ng_proto::MessageSignInitRequest {
+            client_context_id: ctx_id.0.clone(),
+            session_handle: session,
+            mechanism: Some((&hotp).try_into().unwrap()),
+            key_handle: 0,
+        };
+        let message =
+            crate::server::grpc_service::message_crypto::message_sign_init(&ctx, Request::new(req));
+        assert_eq!(CkRv(message.await.unwrap().into_inner().ck_rv), CkRv::MECHANISM_INVALID);
+    }
+
+    /// Vendor mechanisms with such a result are found by their configured parameters.
+    #[test]
+    fn a_mechanism_configured_with_one_time_password_parameters_is_refused() {
+        let registry = pkcs11_proxy_ng_types::mechanism_registry::MechanismRegistry::from_parts(
+            [(0x8000_0001, "otp".to_string()), (0x8000_0002, "raw".to_string())].into(),
+            Default::default(),
+            Default::default(),
+            pkcs11_proxy_ng_types::mechanism_registry::DiscoveryMode::Transparent,
+            String::new(),
+        );
+        let check =
+            |mechanism| super::check_signature_is_bytes(&registry, CkMechanismType(mechanism));
+        assert_eq!(check(0x8000_0001), Err(CkRv::MECHANISM_INVALID));
+        assert_eq!(check(0x8000_0002), Ok(()));
     }
 
     /// W1-C1-13 (cross-op pin): same dual defect as the encrypt_init pin —
