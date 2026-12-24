@@ -507,7 +507,7 @@ jobs:
         run: |
           for target in ${FUZZ_TARGETS}; do
             mkdir -p "fuzz/corpus/$target"
-            cp fuzz/seeds/$target/* "fuzz/corpus/$target/"
+            cp fuzz/seeds/"$target"/* "fuzz/corpus/$target/"
           done
 
       - name: Fuzz smoke (90 s per target)
