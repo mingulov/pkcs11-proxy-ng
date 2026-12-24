@@ -58,6 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The shim no longer lets SIGPIPE end the application when the daemon closes the
   connection, for example on a restart. Applications that ignore or handle the
   signal were not affected. The fix is in the shim, on Linux and macOS.
+- `C_GetInterface` now returns `CKR_ARGUMENTS_BAD` when the provider does not have
+  the requested version. Before, it returned `CKR_OK` and a NULL interface, which
+  crashed OpenSSL with `pkcs11-provider` when the token was SoftHSM2 or another
+  PKCS#11 2.40 provider.
 - The metrics socket now reads the whole request before it answers. A client that
   sent the request in several writes could get a 404 or a broken connection.
 
