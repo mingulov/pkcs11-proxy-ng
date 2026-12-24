@@ -708,13 +708,15 @@ mechanisms = [
 # SSL3 Master Key Derive: CK_SSL3_MASTER_KEY_DERIVE_PARAMS
 # CKM_TLS_MASTER_KEY_DERIVE reuses this exact struct (RandomInfo +
 # pVersion; OASIS/cryptoki-sys define no distinct TLS struct — callers
-# pack CK_SSL3_MASTER_KEY_DERIVE_PARAMS for it). Wave 3 F2.
+# pack CK_SSL3_MASTER_KEY_DERIVE_PARAMS for it). Wave 3 F2. The same holds
+# for CKM_TLS_MASTER_KEY_DERIVE_DH.
 [[params]]
 shape = "ssl3_master_key_derive"
 mechanisms = [
     0x0371,  # CKM_SSL3_MASTER_KEY_DERIVE
     0x0373,  # CKM_SSL3_MASTER_KEY_DERIVE_DH
     0x0375,  # CKM_TLS_MASTER_KEY_DERIVE
+    0x0377,  # CKM_TLS_MASTER_KEY_DERIVE_DH
 ]
 
 # TLS 1.2 Extended Master Key Derive: CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS
@@ -725,11 +727,13 @@ mechanisms = [
     0x0057,  # CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH
 ]
 
-# SSL3/TLS Key Mat: CK_SSL3_KEY_MAT_PARAMS or CK_TLS12_KEY_MAT_PARAMS
+# SSL3/TLS Key Mat: CK_SSL3_KEY_MAT_PARAMS (also for TLS 1.0 and 1.1) or
+# CK_TLS12_KEY_MAT_PARAMS
 [[params]]
 shape = "ssl3_key_mat"
 mechanisms = [
     0x0372,  # CKM_SSL3_KEY_AND_MAC_DERIVE
+    0x0376,  # CKM_TLS_KEY_AND_MAC_DERIVE
     0x03E1,  # CKM_TLS12_KEY_AND_MAC_DERIVE
     0x03E3,  # CKM_TLS12_KEY_SAFE_DERIVE
 ]
