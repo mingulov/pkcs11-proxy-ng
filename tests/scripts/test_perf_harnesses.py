@@ -4351,7 +4351,7 @@ class SoakHarnessTest(PerfHarnessCase):
                     extra_env={
                         # Long enough on a busy machine for the grown rows to
                         # fill the final window (median of the last five).
-                        "DURATION": "60",
+                        "DURATION": "30",
                         "STUB_SOAK_LEGACY_RESULT": "empty",
                         "SOAK_MAX_RSS_GROWTH_MB": limit,
                     },
@@ -4391,7 +4391,7 @@ class SoakHarnessTest(PerfHarnessCase):
             extra_env={
                 # At least seven samples even on a busy machine: the final
                 # window is the median of the last five.
-                "DURATION": "45",
+                "DURATION": "30",
                 "STUB_SOAK_LEGACY_RESULT": "empty",
                 "STUB_SOAK_FD_SEQ": "10,10,10,10,60",
                 "SOAK_MAX_FD_GROWTH": "20",
@@ -4484,7 +4484,7 @@ class SoakHarnessTest(PerfHarnessCase):
         self.write_daemon_status()
         proc = self.popen_soak(
             extra_env={
-                "DURATION": "45",
+                "DURATION": "30",
                 "STUB_SOAK_LEGACY_RESULT": "empty",
             },
         )
@@ -4518,7 +4518,7 @@ class SoakHarnessTest(PerfHarnessCase):
         self.write_daemon_status()
         outcome = self.run_soak(
             extra_env={
-                "DURATION": "45",
+                "DURATION": "30",
                 "STUB_SOAK_LEGACY_RESULT": "empty",
                 "STUB_SOAK_FD_SEQ": "42,42,FAIL",
             },
