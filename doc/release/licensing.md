@@ -30,9 +30,12 @@ in this standalone repository or the eight source archives. Standard citations,
 API identifiers, and numeric facts do not by themselves establish source-code
 provenance. Genuine third-party source material keeps its own applicable terms.
 
-The test-only [SoftHSM patch provenance](../../tests/consumers/backends/softhsm2-patched/PROVENANCE.md)
-records the upstream source, tag, and license. Its derived test image carries
-the upstream license with the installed provider. Normal proxy distributions
+The test-only SoftHSM patches record their upstream source, tag, and license:
+[mechanism alias](../../tests/consumers/backends/softhsm2-patched/PROVENANCE.md),
+whose derived test image carries the upstream license with the installed
+provider, and
+[generated IV](../../tests/consumers/backends/softhsm2-generated-iv/PROVENANCE.md),
+which is built on demand. Normal proxy distributions
 do not bundle a provider: an operator-supplied provider loaded from a local
 path remains subject to that provider's own terms.
 

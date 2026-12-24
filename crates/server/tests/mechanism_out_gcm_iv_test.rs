@@ -5,18 +5,21 @@
 //! Stock SoftHSM2 does not generate IVs server-side; it requires the
 //! caller to supply the IV in `CK_GCM_PARAMS.pIv`.  This test uses a
 //! locally-built patched SoftHSM2 that simulates init-time provider IV
-//! writeback — see `pkcs11-check/docker/softhsm2/patches/
-//! 0001-simulate-aes-gcm-generated-iv.patch`.
+//! writeback (`tests/consumers/backends/softhsm2-generated-iv/`).
 //!
 //! The patch generates the IV during `C_EncryptInit`. It does not simulate
 //! providers that defer generated-IV writeback until `C_Encrypt`.
 //!
-//! Run with:
+//! Run each test in its own process, because a process can load only one
+//! provider:
 //!
 //! ```text
-//! SOFTHSM2_GCM_IV_SIM_LIB=/path/to/patched/libsofthsm2.so \
-//!     cargo test -p pkcs11-proxy-ng \
-//!     --test mechanism_out_gcm_iv_test -- --ignored --nocapture
+//! export SOFTHSM2_GCM_IV_SIM_LIB="$(scripts/build-softhsm2-generated-iv.sh \
+//!     target/softhsm2-generated-iv | tail -n 1)"
+//! for test in aws strict; do
+//!     cargo test -p pkcs11-proxy-ng --test mechanism_out_gcm_iv_test -- \
+//!         --ignored --exact "aes_gcm_${test}_convention_iv_round_trip"
+//! done
 //! ```
 //!
 //! Both tests are `#[ignore]`, so default CI runs do not execute them and stay
@@ -52,7 +55,7 @@ fn require_patched_lib() -> PathBuf {
     patched_softhsm_path().unwrap_or_else(|| {
         panic!(
             "SOFTHSM2_GCM_IV_SIM_LIB not set — this #[ignore] test requires the patched \
-             SoftHSM2. Build it from pkcs11-check/docker/softhsm2/patches/ and point the env \
+             SoftHSM2. Build it with scripts/build-softhsm2-generated-iv.sh and point the env \
              var at the resulting libsofthsm2.so. (Refusing to pass silently — L14.)"
         )
     })

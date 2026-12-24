@@ -114,6 +114,22 @@ class RealProviderTests(unittest.TestCase):
         self.assertLess(install, ignored)
         self.assertIn("--ignored", scripts[ignored])
 
+    def test_nightly_runs_the_tests_that_need_a_special_provider(self):
+        steps = load(ROOT / ".github/workflows/nightly.yml")["jobs"]["special-providers"]["steps"]
+        self.assertIn("python3-pykcs11", "\n".join(step.get("run", "") for step in steps))
+        suite = steps[-1]
+        # Without this a missing tool is a skip, and a skip passes.
+        self.assertEqual(suite["env"]["PKCS11_PROXY_FAIL_ON_SKIP"], "1")
+        for test in ("consumer_python_test", "build-softhsm2-generated-iv.sh",
+                     "loaded_shim_writes_back_real_backend_gcm_iv_to_caller_stack"):
+            self.assertIn(test, suite["run"])
+        # An --exact name that no longer exists would run nothing and pass.
+        source = (ROOT / "crates/server/tests/mechanism_out_gcm_iv_test.rs").read_text()
+        names = re.findall(r"async fn (aes_gcm_\w+)\(", source)
+        self.assertEqual(len(names), 2)
+        for name in names:
+            self.assertIn(name, suite["run"])
+
 
 class LeastPrivilegeTests(unittest.TestCase):
     def test_workflows_default_to_read_only(self):

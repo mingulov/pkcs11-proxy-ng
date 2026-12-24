@@ -148,10 +148,12 @@ Which lane runs them:
   Kryoptic tests.
 - Nightly live tier (`scripts/run-test-tiers.sh live`): the shim's cross-width
   and retained-oracle tests.
-- No lane: `consumer_python_test.rs` (PyKCS11 is not in the test image), and
+- Nightly special providers (`special-providers` in `nightly.yml`):
+  `consumer_python_test.rs` with the distribution's PyKCS11, and
   `mechanism_out_gcm_iv_test.rs` with
-  `loaded_shim_writes_back_real_backend_gcm_iv_to_caller_stack` (patched
-  SoftHSM2). Run these by hand.
+  `loaded_shim_writes_back_real_backend_gcm_iv_to_caller_stack`, against a
+  patched SoftHSM2 that `scripts/build-softhsm2-generated-iv.sh` builds from
+  pinned source.
 
 A test that lacks its tool, provider or setting prints a `SKIP` line and may
 still pass. Lanes that install everything set `PKCS11_PROXY_FAIL_ON_SKIP=1`,
@@ -167,7 +169,7 @@ which makes it fail instead.
 | `crates/server/tests/consumer_python_test.rs` | Python PyKCS11 tests using SoftHSM2 | SoftHSM2 module and softhsm2-util; python3 with PyKCS11; built workspace binaries | `cargo test -p pkcs11-proxy-ng --test consumer_python_test -- --ignored --test-threads=1` |
 | `crates/server/tests/integration_test.rs` | Smoke tests using SoftHSM2 and NSS softokn | SoftHSM2 module and softhsm2-util; NSS softokn libsoftokn3.so and certutil | `cargo test -p pkcs11-proxy-ng --test integration_test softhsm_smoke_workflow -- --ignored --test-threads=1`<br>`cargo test -p pkcs11-proxy-ng --test integration_test nss_sign_recover_and_verify_recover -- --ignored --test-threads=1` |
 | `crates/server/tests/kryoptic_mechanism_test.rs` | Kryoptic provider mechanism coverage | Kryoptic module via PKCS11_PROXY_KRYOPTIC_MODULE | `cargo test -p pkcs11-proxy-ng --test kryoptic_mechanism_test -- --ignored --test-threads=1` |
-| `crates/server/tests/mechanism_out_gcm_iv_test.rs` | AES-GCM generated-IV output using patched SoftHSM2 | Patched libsofthsm2.so built from [pkcs11-check](https://github.com/mingulov/pkcs11-check) `docker/softhsm2/patches/`; set SOFTHSM2_GCM_IV_SIM_LIB to its path; softhsm2-util | `SOFTHSM2_GCM_IV_SIM_LIB=/path/to/patched/libsofthsm2.so cargo test -p pkcs11-proxy-ng --test mechanism_out_gcm_iv_test -- --ignored --test-threads=1` |
+| `crates/server/tests/mechanism_out_gcm_iv_test.rs` | AES-GCM generated-IV output using patched SoftHSM2 | Patched libsofthsm2.so built by `scripts/build-softhsm2-generated-iv.sh`; set SOFTHSM2_GCM_IV_SIM_LIB to its path; softhsm2-util | `cargo test -p pkcs11-proxy-ng --test mechanism_out_gcm_iv_test -- --ignored --exact aes_gcm_aws_convention_iv_round_trip`<br>`cargo test -p pkcs11-proxy-ng --test mechanism_out_gcm_iv_test -- --ignored --exact aes_gcm_strict_convention_iv_round_trip` |
 | `crates/server/tests/shim_c_abi_mechanism_out_test.rs` | Loaded-shim C ABI mechanism-output, C_GetMechanismInfo zero-flag, and C_WaitForSlotEvent lifecycle coverage | Built shim shared library from cargo build -p pkcs11-proxy-ng-shim or PKCS11_PROXY_SHIM_LIB; patched SoftHSM2 via SOFTHSM2_GCM_IV_SIM_LIB for the real-backend GCM IV test | `cargo build -p pkcs11-proxy-ng-shim && cargo test -p pkcs11-proxy-ng --test shim_c_abi_mechanism_out_test -- --ignored --test-threads=1` |
 | `crates/server/tests/noncontract_begin_health_test.rs` | Native-oracle legacy Begin completion-health coverage | Normal and missing-message-begin oracle builds via PKCS11_PROXY_EXACT_ORACLE_LIB and PKCS11_PROXY_MISSING_BEGIN_ORACLE_LIB | `cargo test -p pkcs11-proxy-ng --test noncontract_begin_health_test -- --ignored --exact noncontract_begin_native_health_and_legacy_compatibility` and `cargo test -p pkcs11-proxy-ng --test noncontract_begin_health_test -- --ignored --exact missing_begin_reports_no_native_health` |
 | `crates/server/tests/bounded_child_test.rs` | Sentinel-gated child helpers owned by bounded-harness parent controls | Linux; ignored helpers are launched only by their owning parent with scenario sentinels | `cargo test --locked -p pkcs11-proxy-ng --test bounded_child_test` |

@@ -60,6 +60,9 @@ class SourceProvenanceTests(unittest.TestCase):
         self.assertIn("Copyright (c) 2010 .SE", license_text)
         self.assertIn("Redistributions in binary form must reproduce", license_text)
         self.assertIn("THIS SOFTWARE IS PROVIDED BY THE AUTHOR", license_text)
+        generated_iv = ROOT / "tests/consumers/backends/softhsm2-generated-iv"
+        self.assertEqual((generated_iv / "LICENSE-SoftHSM").read_text(), license_text)
+        self.assertIn("2.7.0", (generated_iv / "PROVENANCE.md").read_text())
         image = (ROOT / "tests/consumers/Dockerfile.daemon.softhsm2-patched").read_text()
         self.assertIn("COPY --from=softhsm-builder /src/softhsm/LICENSE", image)
 
