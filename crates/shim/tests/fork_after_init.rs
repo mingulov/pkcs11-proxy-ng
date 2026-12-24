@@ -151,3 +151,43 @@ fn child_init_flag_reset_after_fork() {
     mark_finalized(); // restore the parent for the rest of the suite
     assert!(st.success(), "child inherited initialized == true: {st:?} ({st})");
 }
+
+/// A thread that connects to the daemon holds locks for as long as that takes,
+/// and the child inherits them with nobody left to release them. The child must
+/// still get its function list, and an answer from `C_Initialize`.
+#[test]
+#[ignore]
+fn child_is_not_blocked_by_a_parent_thread_that_is_connecting() {
+    use cryptoki_sys::{CK_FUNCTION_LIST, CKR_GENERAL_ERROR, CKR_OK};
+    use pkcs11_proxy_ng_shim::C_GetFunctionList;
+
+    // Nothing listens here, so the connection attempts go on for seconds.
+    // SAFETY: the other tests of this file do not read or change the environment.
+    unsafe { std::env::set_var("PKCS11_PROXY_ENDPOINT", "http://127.0.0.1:1") };
+    let connecting = std::thread::spawn(|| {
+        let mut list: *mut CK_FUNCTION_LIST = std::ptr::null_mut();
+        unsafe { C_GetFunctionList(&mut list) }
+    });
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!connecting.is_finished(), "the parent must be connecting at the fork");
+
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        // SAFETY: only this thread exists here. `alarm` ends a blocked child.
+        unsafe {
+            libc::alarm(4);
+            // This endpoint is refused without a connection attempt.
+            std::env::remove_var("PKCS11_PROXY_ENDPOINT");
+            std::env::set_var("PKCS11_PROXY_SOCKET", "tls://refused.invalid:1");
+            let mut list: *mut CK_FUNCTION_LIST = std::ptr::null_mut();
+            if C_GetFunctionList(&mut list) != CKR_OK || list.is_null() {
+                libc::_exit(1);
+            }
+            let rv = (*list).C_Initialize.unwrap()(std::ptr::null_mut());
+            libc::_exit(if rv == CKR_GENERAL_ERROR { 0 } else { 2 });
+        }
+    }
+    assert!(pid > 0, "fork() failed: {pid}");
+    let st = wait_child(pid);
+    assert!(st.success(), "child blocked (SIGALRM) or got a wrong answer: {st:?} ({st})");
+}

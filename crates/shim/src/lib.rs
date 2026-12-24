@@ -4,6 +4,7 @@ mod function_list_3_0;
 mod function_list_3_2;
 mod function_registry;
 pub(crate) mod interface_probe;
+mod per_process;
 #[cfg(all(unix, not(target_vendor = "apple")))]
 mod sigpipe;
 mod state;

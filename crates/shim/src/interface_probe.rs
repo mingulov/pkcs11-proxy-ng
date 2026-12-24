@@ -16,6 +16,7 @@ use pkcs11_proxy_ng_types::MechanismRegistry;
 use pkcs11_proxy_ng_types::shape_descriptors::ParamAbi;
 
 use crate::function_registry::{build_function_list, build_function_list_3_x};
+use crate::per_process::PerProcess;
 use crate::state;
 
 /// Tracks the registry revision the shim most-recently installed. Used
@@ -23,7 +24,7 @@ use crate::state;
 /// revisions in the same shim lifetime — usually an HA-daemon
 /// `mechanism_params.toml` drift, occasionally an operator-driven
 /// SIGHUP reload that landed between probes.
-static LAST_REGISTRY_REVISION: Mutex<Option<String>> = Mutex::new(None);
+static LAST_REGISTRY_REVISION: PerProcess<Mutex<Option<String>>> = PerProcess::new();
 
 // ---------------------------------------------------------------------------
 // Cached state
@@ -66,8 +67,9 @@ static INTERFACE_STATE: RwLock<Option<&'static InterfaceState>> = RwLock::new(No
 /// loser's ABI/registry with the winner's function lists. `ensure_probed`
 /// and `reprobe` hold this across probe + install, and `clear_cache`
 /// holds it across the clear, so install/clear never interleave. Always
-/// the outermost lock (taken before `INTERFACE_STATE`).
-static PROBE_INSTALL_LOCK: Mutex<()> = Mutex::new(());
+/// the outermost lock (taken before `INTERFACE_STATE`). It is held during the
+/// probe RPC, so a forked child must not inherit it.
+static PROBE_INSTALL_LOCK: PerProcess<Mutex<()>> = PerProcess::new();
 
 /// Backend `sizeof(CK_ULONG)` advertised by the daemon at probe (ADR-0011 D2).
 /// `0` = not yet probed, or a daemon predating the advertisement; readers fall
@@ -97,7 +99,7 @@ static MESSAGE_CAPABILITY_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// bump and state store. Readers use the single-word atomic load and
 /// never take this lock; holders never RPC, await, or take another
 /// lock, so the transport hook cannot deadlock on it.
-static MESSAGE_CAPABILITY_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static MESSAGE_CAPABILITY_WRITE_LOCK: PerProcess<Mutex<()>> = PerProcess::new();
 /// Daemon-advertised `mechanism_parameter_transport_version` discovery
 /// capability (R5/F1; S2 §3 monotonic capabilities). `0` = not yet probed,
 /// or a daemon predating the advertisement (legacy encoding); readers

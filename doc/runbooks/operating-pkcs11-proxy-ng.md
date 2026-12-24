@@ -893,7 +893,7 @@ These limits may affect a deployment:
 
 | Limitation | Workaround | Owner |
 | --- | --- | --- |
-| FOLLOWUP-fork-safety: forked children of a `C_Initialize`d shim must `C_Finalize`+`C_Initialize` to recover | Use fork-then-exec in consumer apps | Application code (not daemon-side) |
+| FOLLOWUP-fork-safety: a forked child starts uninitialized: it must call `C_Initialize` itself, and the parent's sessions are not valid in it | Call `C_Initialize` in the child, or use fork-then-exec | Application code (not daemon-side) |
 | Backend crash blast radius: a vendor-`.so` SIGSEGV downs the whole daemon process (backend is in-process; A2/in-process-worker deferred) | Run **multiple instances + sticky routing** (§4a); consumers reconnect + re-open (§6) | Deployment + application code |
 | Multiplexed daemon vs pristine token: N logical clients share one backend instance per slot — no per-context pristine state (see below) | Rotate/restart the daemon for pristine-state cases; partition daemons per tenant (§4a) | Test harness / deployment |
 | Message-Init struct strictness: classic param structs on message Init fail closed (`CKR_MECHANISM_PARAM_INVALID`); lenient backends accept them direct (see below) | Pack the `CK_*_MESSAGE_PARAMS` struct for the mechanism on message Init | Application code |
@@ -940,7 +940,7 @@ rotation option. Cases tolerant of multiplexing may share, but must treat
 `ALREADY` as "slot held" and must scope their assertions to objects they
 created. For strict tenant isolation in production, partition daemons per
 tenant exactly as for crash containment (§4a).
-| forked children of a `C_Initialize`d shim must `C_Finalize`+`C_Initialize` to recover | Use fork-then-exec in consumer apps | Application code (not daemon-side) |
+| a forked child starts uninitialized: it must call `C_Initialize` itself, and the parent's sessions are not valid in it | Call `C_Initialize` in the child, or use fork-then-exec | Application code (not daemon-side) |
 | A vendor module crash ends the daemon process | Use separate instances and keep each client on one replica (§4a); reopen sessions after restart (§6) | Deployment + application code |
 | Message-Init struct strictness: classic param structs on message Init fail closed (`CKR_MECHANISM_PARAM_INVALID`); lenient backends accept them direct | Pack the `CK_*_MESSAGE_PARAMS` struct for the mechanism on message Init | Application code |
 | Login attempts in proxy cooldown return `CKR_PIN_LOCKED` sooner than forwarded attempts | No constant-latency guarantee | Application |
