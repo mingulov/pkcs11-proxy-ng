@@ -129,6 +129,7 @@ mod crypto_ops;
 pub mod echo;
 mod historical_flags;
 mod mechanism_entry;
+mod message_decrypt;
 mod mock_types;
 mod object_ops;
 pub mod output_lengths;
@@ -137,6 +138,7 @@ mod state;
 mod wrap_entry;
 
 pub use self::mechanism_entry::{MockEmbeddedHandles, MockMechanismEntry};
+pub use self::message_decrypt::MOCK_MESSAGE_TAG_BYTE;
 pub use self::mock_types::{MockAbi, MockAttributeSlot, MultiPartOp};
 use self::state::{MockState, ObjectLifetimeEntry, compute_session_state};
 pub use self::wrap_entry::{MockWrapAction, MockWrapEntry, MockWrapObservation};
@@ -196,6 +198,7 @@ pub struct MockBackend {
     wrap_entries: Mutex<Vec<MockWrapObservation>>,
     wrap_action: Mutex<Option<MockWrapAction>>,
     authenticated_unwrap_fault: Mutex<Option<CkRv>>,
+    strict_message_decrypt: message_decrypt::StrictMessageDecrypt,
     destroy_error: Mutex<Option<CkRv>>,
     destroy_calls: AtomicUsize,
     /// Number of `finalize` trait calls (T10: finalized-exactly-once proof).
@@ -567,6 +570,7 @@ impl MockBackend {
             wrap_entries: Mutex::new(Vec::new()),
             wrap_action: Mutex::new(None),
             authenticated_unwrap_fault: Mutex::new(None),
+            strict_message_decrypt: Mutex::new(None),
             destroy_error: Mutex::new(None),
             destroy_calls: AtomicUsize::new(0),
             finalize_calls: AtomicUsize::new(0),
@@ -3572,6 +3576,7 @@ impl Pkcs11Backend for MockBackend {
     )> {
         self.message_parameter_calls.fetch_add(1, Ordering::SeqCst);
         *self.last_message_parameter_call.lock().unwrap() = Some(msg_param.clone());
+        self.strict_decrypt_order(session, false)?;
         let (output, message) = self.decrypt_message_exact_msg_impl(
             session,
             msg_param,
@@ -3579,6 +3584,7 @@ impl Pkcs11Backend for MockBackend {
             self.resolve_input(ciphertext)?,
             output_spec,
         )?;
+        let output = self.strict_decrypt_finish(session, msg_param, output, output_spec);
         let parameter = self.next_message_parameter_ack_or(CkParameterRoundtripResult {
             ck_rv: output.ck_rv,
             returned_len: provider_spec.buffer_len,
@@ -3653,6 +3659,7 @@ impl Pkcs11Backend for MockBackend {
             return Err(CkRv::SESSION_HANDLE_INVALID);
         }
         msg_param.validate_structured()?;
+        self.strict_decrypt_begin(session)?;
         *self.last_message_parameter_call.lock().unwrap() = Some(msg_param.clone());
         let ack = self.next_message_parameter_ack_or(CkParameterRoundtripResult {
             ck_rv: CkRv::OK,
@@ -3741,13 +3748,17 @@ impl Pkcs11Backend for MockBackend {
     )> {
         self.message_parameter_calls.fetch_add(1, Ordering::SeqCst);
         *self.last_message_parameter_call.lock().unwrap() = Some(msg_param.clone());
-        let (output, message) = self.decrypt_message_next_exact_msg_impl(
+        self.strict_decrypt_order(session, true)?;
+        let (mut output, message) = self.decrypt_message_next_exact_msg_impl(
             session,
             msg_param,
             self.resolve_input(ciphertext_part)?,
             flags,
             output_spec,
         )?;
+        if flags.0 & CkFlags::END_OF_MESSAGE.0 != 0 {
+            output = self.strict_decrypt_finish(session, msg_param, output, output_spec);
+        }
         let parameter = self.next_message_parameter_ack_or(CkParameterRoundtripResult {
             ck_rv: output.ck_rv,
             returned_len: provider_spec.buffer_len,
@@ -4576,6 +4587,9 @@ impl Pkcs11Backend for MockBackend {
         pkcs11_proxy_ng_proto::convert::authenticated::AuthenticatedOutput,
     )> {
         let output = self.authenticated_output(mechanism.mechanism(), parameter)?;
+        if !self.message_tag_accepted(parameter) {
+            return Err(CkRv::AEAD_DECRYPT_FAILED);
+        }
         let (key, _) = self.unwrap_key_authenticated(
             session,
             mechanism,
