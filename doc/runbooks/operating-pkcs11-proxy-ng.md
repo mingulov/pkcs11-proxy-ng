@@ -396,7 +396,8 @@ The daemon does not read `proxy.toml` again, so keep the same paths. To renew:
 1. Install all new files under the configured paths, keeping the private key at
    mode `0600`. When the CA changes, first deploy a bundle containing both the
    old and new CA to the daemon and to every client.
-2. Send SIGHUP before the old certificate expires: `kill -HUP <daemon-pid>`, or
+2. Send SIGHUP before the old certificate expires: `kill -HUP <daemon-pid>`,
+   `systemctl reload pkcs11-proxy-ng` with the packaged service, or
    `kill -HUP 1` in each pod. This also reloads the mechanism registry.
 3. Look for `TLS certificates reloaded` in the log. On
    `TLS certificate reload failed`, the daemon keeps using the complete old set.
