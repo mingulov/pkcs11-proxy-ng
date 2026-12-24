@@ -2,7 +2,7 @@
 #
 # Scheduled nightly and dispatchable manually.  Runs the full test matrix
 # inside Dockerfile.test using SoftHSM2, NSS softokn, Kryoptic, pkcs11-tool,
-# p11tool, and optionally OpenSSL pkcs11-provider.
+# p11tool, and OpenSSL pkcs11-provider.
 #
 # This job is intentionally NOT a PR gate:
 #   - It requires Docker, SoftHSM2, and consumer tool installation.
@@ -15,7 +15,7 @@
 #
 # Test tiers exercised here:
 #   Tier 2: real-module workflow tests (SoftHSM2, NSS, Kryoptic)
-#   Tier 3: consumer interoperability (pkcs11-tool, p11tool, OpenSSL pkcs11prov)
+#   Tier 3: consumer interoperability (pkcs11-tool, p11tool, OpenSSL)
 #   Tier 4: multi-client, restart, and failure-path tests (#[ignore] suite)
 #
 # Tier 0 checks are NOT duplicated here — they run on every PR via ci.yml.

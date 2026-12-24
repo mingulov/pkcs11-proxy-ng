@@ -633,7 +633,7 @@ or reconstruct `CKR_BUFFER_TOO_SMALL` from cached output.
 | Google pkcs11test | Curated filter subset | Session, object, crypto, digest operations |
 | OpenSC pkcs11-tool --test | Built-in test suite | Slot/token info, crypto smoke |
 | GnuTLS p11tool | Token listing, object enumeration | URI-driven access |
-| OpenSSL pkcs11prov | CSR generation via PKCS#11 provider | Provider-based crypto workflow |
+| OpenSSL pkcs11-provider | CSR generation and signature check via PKCS#11 provider | Provider-based crypto workflow |
 
 
 Provider testing instructions are in the [test guide](../crates/server/tests/README.md).

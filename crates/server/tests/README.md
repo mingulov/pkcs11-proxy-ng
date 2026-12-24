@@ -283,7 +283,8 @@ That script runs:
   - proxied `pkcs11-tool` against the shim
   - curated `pkcs11test` subset direct and proxied
   - `p11tool` listing via direct and proxied paths
-  - OpenSSL provider smoke via the shim when `pkcs11prov` is installed
+  - OpenSSL certificate request via the shim with `pkcs11-provider`, or with
+    `pkcs11prov` (libp11)
 
 For real software-token backend validation without requiring host-specific
 environment variables, use:

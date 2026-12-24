@@ -25,11 +25,8 @@ RUN dnf install -y \
         sqlite sqlite-devel \
         softhsm \
         nss-tools nss-softokn nss-softokn-freebl \
-        opensc gnutls-utils pkcs11test \
+        opensc gnutls-utils pkcs11test pkcs11-provider \
     && dnf clean all
-
-RUN dnf install -y libp11 || true
-RUN dnf install -y openssl-pkcs11 || true
 
 # W1-L16-09/W1-L16-12: versioned rustup bootstrap (not the floating
 # sh.rustup.rs pipe) installing the rust-toolchain.toml channel, with the

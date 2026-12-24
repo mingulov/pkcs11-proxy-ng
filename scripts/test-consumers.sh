@@ -43,7 +43,7 @@ find_pkcs11_provider_module() {
         /usr/local/lib64/ossl-modules \
         /usr/local/lib/ossl-modules \
         -maxdepth 1 \
-        \( -name 'pkcs11prov.so' -o -name 'pkcs11-provider.so' \) \
+        \( -name 'pkcs11.so' -o -name 'pkcs11prov.so' \) \
         -print \
         2>/dev/null | head -n1 || true
 }
@@ -318,21 +318,28 @@ if [[ -n "${provider_module:-}" && -f "$provider_module" ]] && command -v openss
     provider_name="$(basename "$provider_module" .so)"
     export OPENSSL_MODULES="$provider_dir"
 
-    if [[ "$provider_name" == "pkcs11prov" ]]; then
-        echo "[openssl] provider smoke via pkcs11prov"
-        export PKCS11_MODULE_PATH="$SHIM_LIB"
-        export PKCS11_PIN="1234"
-        openssl req \
-            -new \
-            -provider default \
-            -provider pkcs11prov \
-            -key 'pkcs11:object=consumer-shim-rsa;type=private' \
-            -subj '/CN=pkcs11-proxy-ng-test' \
-            -out "$tmpdir/request.pem" >/dev/null 2>&1
-        test -s "$tmpdir/request.pem"
-    else
-        echo "[openssl] skipping unsupported provider module name: $provider_name"
-    fi
+    # The two common OpenSSL 3 providers: `pkcs11` (package pkcs11-provider) and
+    # `pkcs11prov` (libp11).
+    case "$provider_name" in
+        pkcs11) export PKCS11_PROVIDER_MODULE="$SHIM_LIB" ;;
+        pkcs11prov) export PKCS11_MODULE_PATH="$SHIM_LIB" PKCS11_PIN="1234" ;;
+        *)
+            echo "[openssl] unsupported provider module name: $provider_name" >&2
+            exit 1
+            ;;
+    esac
+    echo "[openssl] certificate request via $provider_name"
+    # The key stays in the token: OpenSSL signs through the shim, and the
+    # default provider alone then checks the signature.
+    openssl req -new \
+        -provider default -provider "$provider_name" \
+        -key 'pkcs11:object=consumer-shim-rsa;type=private?pin-value=1234' \
+        -subj '/CN=pkcs11-proxy-ng-test' \
+        -out "$tmpdir/request.pem"
+    openssl req -in "$tmpdir/request.pem" -verify -noout
+elif [[ -n "${PKCS11_PROXY_FAIL_ON_SKIP:-}" ]]; then
+    echo "[openssl] provider module not found, but this lane requires it" >&2
+    exit 1
 else
     echo "[openssl] provider smoke skipped (provider module not found)"
 fi
