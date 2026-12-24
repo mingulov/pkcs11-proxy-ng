@@ -88,7 +88,7 @@ pub(super) async fn create_object(
     // `.await` may sit between the `spawn_backend` return and the
     // settle calls below (disarm/settle atomic with consumption).
     let (completion_tx, mut completion_owner) =
-        ObjectMintCompletionOwner::arm_for_session(&ctx.backend, session);
+        ObjectMintCompletionOwner::arm_for_session(&ctx.context_manager, &ctx.backend, session);
     let backend = ctx.backend.clone();
     let result = spawn_backend(move || {
         // Atomic mint capture: begun on this minting thread BEFORE
@@ -243,7 +243,7 @@ pub(super) async fn copy_object(
     // post-`Ok` token-state probe below — cancellation during that
     // await must not orphan the already-minted copy.
     let (completion_tx, mut completion_owner) =
-        ObjectMintCompletionOwner::arm_for_session(&ctx.backend, session);
+        ObjectMintCompletionOwner::arm_for_session(&ctx.context_manager, &ctx.backend, session);
     let backend = ctx.backend.clone();
     let result = spawn_backend(move || {
         let capture = pkcs11_proxy_ng_backend::mint_capture::begin(session);
@@ -377,11 +377,12 @@ mod tests {
 
     use tonic::Request;
 
+    use pkcs11_proxy_ng_backend::mock::MockAttributeSlot;
     use pkcs11_proxy_ng_backend::{DestroyPause, MockBackend, Pkcs11Backend};
     use pkcs11_proxy_ng_types::*;
 
     use crate::server::context_manager::{
-        CachedAttr, ClientContextId, ContextManager, ObjectMetadata,
+        CachedAttr, ClientContextId, ContextManager, ObjectDestroyStart, ObjectMetadata,
     };
     use crate::server::grpc_service::HandlerContext;
     use crate::server::handle_map::{BackendHandle, BackendObject, Moment};
@@ -489,10 +490,11 @@ mod tests {
                     &ctx_id,
                     vh,
                     ObjectMetadata {
-                        unique_id: b"tok-uid".to_vec().into(),
+                        unique_id: Some(b"tok-uid".to_vec().into()),
                         class: Some(CkObjectClass::SECRET_KEY),
                         is_token: true,
                     },
+                    ctx_mgr.begin_metadata_read(),
                 )
                 .await;
         }
@@ -1028,6 +1030,271 @@ mod tests {
         })
         .await
         .expect("the handle of a destroyed object must be retired");
+    }
+
+    /// One client with a key in its first session, and a second session.
+    async fn client_with_two_sessions(
+        ctx: &HandlerContext,
+        mock: &MockBackend,
+    ) -> (ClientContextId, u64, u64, BackendHandle) {
+        let slot = crate::server::slot_map::BackendSlotId(CkSlotId(0));
+        ctx.context_manager.register_slot(slot).await;
+        let (client, first) = new_client(ctx, mock).await;
+        let native = mock.open_session(CkSlotId(0), CkSessionFlags::default()).unwrap();
+        let second = ctx
+            .context_manager
+            .get_context(&client, |c| c.register_session(BackendHandle(native.0), slot).0)
+            .await
+            .unwrap();
+        let key = create(ctx, &client, first).await;
+        let number = backend_of(ctx, &client, key).await.unwrap();
+        (client, first, second, number)
+    }
+
+    /// The provider has closed the first session and freed the number of its key,
+    /// but the proxy has not finished the close when an object made in the second
+    /// session gets that number. Making a key pair can take so long that the first
+    /// session's key is younger than the call.
+    #[tokio::test]
+    async fn closing_a_session_spares_a_new_object_with_the_same_number() {
+        for slow in [false, true] {
+            let mock = Arc::new(MockBackend::default_test());
+            mock.set_handle_recycling(true);
+            let backend: Arc<dyn Pkcs11Backend> = mock.clone();
+            let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(300), 0));
+            let ctx = HandlerContext::for_test(&ctx_mgr, &backend);
+            let before = Moment::now();
+            let (client, first, second, number) = client_with_two_sessions(&ctx, &mock).await;
+
+            let mut close = ctx_mgr
+                .begin_close_session(&client, crate::server::handle_map::VirtualHandle(first))
+                .unwrap_or_else(|_| panic!("the session is open"));
+            close.mark_started();
+            let closed = mock.close_session(CkSessionHandle(close.backend_handle().0));
+            let started = if slow { before } else { Moment::now() };
+            let any_session = mock.open_session(CkSlotId(0), CkSessionFlags::default()).unwrap();
+            let native = mock.create_object(any_session, Some(&[])).unwrap();
+            assert_eq!(native.0, number.0, "setup: number reused");
+            let new = crate::server::grpc_service::service_utils::register_session_object_handle(
+                &ctx_mgr,
+                &client,
+                crate::server::handle_map::VirtualHandle(second),
+                native,
+                false,
+                None,
+                started,
+            )
+            .await;
+            close.settle(&closed);
+
+            assert_eq!(backend_of(&ctx, &client, new).await, Some(number), "slow={slow}");
+        }
+    }
+
+    /// Making a key pair can take so long that another thread creates and destroys an
+    /// object meanwhile. The new key can get the freed number before the destroy has
+    /// finished in the proxy.
+    #[tokio::test]
+    async fn a_destroy_spares_the_object_of_a_creation_that_started_earlier() {
+        let mock = Arc::new(MockBackend::default_test());
+        mock.set_handle_recycling(true);
+        let backend: Arc<dyn Pkcs11Backend> = mock.clone();
+        let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(300), 0));
+        let ctx = HandlerContext::for_test(&ctx_mgr, &backend);
+        ctx_mgr.register_slot(crate::server::slot_map::BackendSlotId(CkSlotId(0))).await;
+        let (client, session) = new_client(&ctx, &mock).await;
+        let started = Moment::now();
+        let old = create(&ctx, &client, session).await;
+        let number = backend_of(&ctx, &client, old).await.unwrap();
+
+        let ObjectDestroyStart::Started(destroy) = ctx_mgr.begin_object_destroy(
+            &client,
+            crate::server::handle_map::VirtualHandle(old),
+            number,
+        ) else {
+            panic!("no other destroy is running");
+        };
+        let native = mock.open_session(CkSlotId(0), CkSessionFlags::default()).unwrap();
+        mock.destroy_object(native, CkObjectHandle(number.0)).unwrap();
+        let object = mock.create_object(native, Some(&[])).unwrap();
+        assert_eq!(object.0, number.0, "setup: number reused");
+        let new = crate::server::grpc_service::service_utils::register_session_object_handle(
+            &ctx_mgr,
+            &client,
+            crate::server::handle_map::VirtualHandle(session),
+            object,
+            false,
+            None,
+            started,
+        )
+        .await;
+        destroy.succeeded(|| true);
+
+        assert_eq!(backend_of(&ctx, &client, new).await, Some(number));
+        assert_eq!(backend_of(&ctx, &client, old).await, None);
+    }
+
+    /// C_Logout destroys a private key of the first session. A key made later in
+    /// the second session gets its number, and must survive the first session.
+    #[tokio::test]
+    async fn an_object_outlives_the_session_that_had_its_number_before() {
+        let mock = Arc::new(MockBackend::default_test());
+        mock.set_handle_recycling(true);
+        let backend: Arc<dyn Pkcs11Backend> = mock.clone();
+        let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(300), 0));
+        let ctx = HandlerContext::for_test(&ctx_mgr, &backend);
+        let (client, first, second, number) = client_with_two_sessions(&ctx, &mock).await;
+
+        // The mock keeps private session objects at C_Logout, a provider does not.
+        let any_session = mock.open_session(CkSlotId(0), CkSessionFlags::default()).unwrap();
+        mock.destroy_object(any_session, CkObjectHandle(number.0)).unwrap();
+        let new = create(&ctx, &client, second).await;
+        assert_eq!(backend_of(&ctx, &client, new).await, Some(number), "setup: number reused");
+        ctx_mgr
+            .get_context(&client, |c| {
+                c.remove_session(crate::server::handle_map::VirtualHandle(first))
+            })
+            .await;
+
+        assert_eq!(backend_of(&ctx, &client, new).await, Some(number));
+    }
+
+    /// The same while the session of the old object is just being closed: a search in
+    /// the other session returns a token object that has the number already.
+    #[tokio::test]
+    async fn closing_a_session_spares_a_found_token_object_with_the_same_number() {
+        let mock = Arc::new(MockBackend::default_test());
+        mock.set_handle_recycling(true);
+        let backend: Arc<dyn Pkcs11Backend> = mock.clone();
+        let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(300), 0));
+        let ctx = HandlerContext::for_test(&ctx_mgr, &backend);
+        let (client, first, second, number) = client_with_two_sessions(&ctx, &mock).await;
+
+        let mut close = ctx_mgr
+            .begin_close_session(&client, crate::server::handle_map::VirtualHandle(first))
+            .unwrap_or_else(|_| panic!("the session is open"));
+        close.mark_started();
+        let closed = mock.close_session(CkSessionHandle(close.backend_handle().0));
+        let search = mock.open_session(CkSlotId(0), CkSessionFlags::default()).unwrap();
+        let token = CkAttribute {
+            attr_type: CkAttributeType::TOKEN,
+            value: Some(CkAttributeValue::Bool(true)),
+        };
+        let native = mock.create_object(search, Some(&[token])).unwrap();
+        assert_eq!(native.0, number.0, "setup: number reused");
+        let found = crate::server::grpc_service::service_utils::register_object_handles(
+            &ctx,
+            &client,
+            second,
+            search,
+            &[native],
+        )
+        .await
+        .unwrap()[0];
+        close.settle(&closed);
+
+        assert_eq!(backend_of(&ctx, &client, found).await, Some(number));
+    }
+
+    /// A search reads the facts of its results first and registers them later. In
+    /// between, the session of a found key can close, and its number can go to an
+    /// object that the client may not use.
+    #[tokio::test]
+    async fn a_search_keeps_no_facts_of_an_object_that_is_gone() {
+        let mock = Arc::new(MockBackend::default_test());
+        mock.set_handle_recycling(true);
+        let backend: Arc<dyn Pkcs11Backend> = mock.clone();
+        let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(300), 0));
+        let ctx = HandlerContext::for_test(&ctx_mgr, &backend);
+        let (client, first, second, number) = client_with_two_sessions(&ctx, &mock).await;
+        let native = CkObjectHandle(number.0);
+        let search = mock.open_session(CkSlotId(0), CkSessionFlags::default()).unwrap();
+        let is_now = |class: CkObjectClass, token: bool| {
+            let class = MockAttributeSlot::Value(CkAttributeValue::Ulong(class.0));
+            mock.set_attribute(native, CkAttributeType::CLASS, class);
+            let token = MockAttributeSlot::Value(CkAttributeValue::Bool(token));
+            mock.set_attribute(native, CkAttributeType::TOKEN, token);
+        };
+
+        is_now(CkObjectClass::SECRET_KEY, false);
+        let read = ctx_mgr.begin_metadata_read();
+        let facts =
+            crate::server::grpc_service::authorization::fetch_object_metadata(&ctx, search, native)
+                .await
+                .unwrap();
+        ctx_mgr
+            .get_context(&client, |c| {
+                c.remove_session(crate::server::handle_map::VirtualHandle(first))
+            })
+            .await;
+        is_now(CkObjectClass::PRIVATE_KEY, true);
+        let found = crate::server::grpc_service::service_utils::register_object_handles(
+            &ctx,
+            &client,
+            second,
+            search,
+            &[native],
+        )
+        .await
+        .unwrap()[0];
+        ctx_mgr.cache_object_metadata(&client, found, facts, read).await;
+
+        assert_eq!(backend_of(&ctx, &client, found).await, Some(number));
+        assert!(ctx_mgr.object_metadata(&client, found).await.is_none());
+    }
+
+    /// The number of a private session key may also go to a token key that a search
+    /// returns. That one lives on when the session of the old key closes, while the
+    /// same session key found again does not.
+    #[tokio::test]
+    async fn a_found_token_object_outlives_the_session_that_had_its_number_before() {
+        for token in [true, false] {
+            let mock = Arc::new(MockBackend::default_test());
+            let backend: Arc<dyn Pkcs11Backend> = mock.clone();
+            let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(300), 0));
+            let ctx = HandlerContext::for_test(&ctx_mgr, &backend);
+            let (client, first, second, number) = client_with_two_sessions(&ctx, &mock).await;
+            let slot = crate::server::slot_map::BackendSlotId(CkSlotId(0));
+            ctx_mgr.get_context(&client, |c| c.login_ended(slot)).await;
+            // The object that has the number now.
+            let native = CkObjectHandle(number.0);
+            for (attribute, value) in
+                [(CkAttributeType::TOKEN, token), (CkAttributeType::PRIVATE, false)]
+            {
+                let value = MockAttributeSlot::Value(CkAttributeValue::Bool(value));
+                mock.set_attribute(native, attribute, value);
+            }
+            let search = ctx_mgr
+                .get_context(&client, |c| {
+                    c.session_handles.resolve(crate::server::handle_map::VirtualHandle(second))
+                })
+                .await
+                .flatten()
+                .unwrap();
+            mock.find_objects_init(CkSessionHandle(search.0), Some(&[])).unwrap();
+            mock.set_find_objects_result(vec![native]);
+            let found = super::super::search::find_objects(
+                &ctx,
+                Request::new(pkcs11_proxy_ng_proto::FindObjectsRequest {
+                    client_context_id: client.0.clone(),
+                    session_handle: second,
+                    max_object_count: 10,
+                }),
+            )
+            .await
+            .unwrap()
+            .into_inner()
+            .object_handles;
+            assert_eq!(found.len(), 1, "token={token}");
+            assert_eq!(backend_of(&ctx, &client, found[0]).await, Some(number));
+            ctx_mgr
+                .get_context(&client, |c| {
+                    c.remove_session(crate::server::handle_map::VirtualHandle(first))
+                })
+                .await;
+            let expected = token.then_some(number);
+            assert_eq!(backend_of(&ctx, &client, found[0]).await, expected, "token={token}");
+        }
     }
 
     #[tokio::test]

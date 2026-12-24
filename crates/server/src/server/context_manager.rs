@@ -96,6 +96,8 @@ impl Drop for MessageOperationTransition {
 struct RunningDestroy {
     /// When the client that destroys the object got its handle.
     target_known: Moment,
+    /// That client created the object, instead of finding it.
+    target_created: bool,
     /// Another object was registered under the backend handle since.
     reused: bool,
     /// Closes when the destroy ends.
@@ -238,13 +240,23 @@ impl Drop for CloseSessionTransition {
 pub struct ObjectMetadata {
     /// `CKA_UNIQUE_ID` bytes (ADR-0013: attribute values are secret-classified
     /// and fail closed). Wiping owner; cached copies wipe on eviction, and
-    /// the derived `Debug` redacts via `SecretBytes`.
-    pub unique_id: SecretBytes,
+    /// the derived `Debug` redacts via `SecretBytes`. `None` when the object has
+    /// none, as with providers for PKCS#11 2.40.
+    pub unique_id: Option<SecretBytes>,
     /// `None` when `CKA_CLASS` is absent or unparseable (M2: uid-only deployments must not
     /// fail on a missing class attribute). Class-confined gates treat `None` as fail-closed
     /// (deny); uid-only deployments ignore this field entirely.
     pub class: Option<CkObjectClass>,
     pub is_token: bool,
+}
+
+/// Taken before [`ObjectMetadata`] is read from the provider. A login that ends or
+/// an object that is destroyed during the read makes the result unusable for later
+/// calls.
+#[derive(Debug, Clone, Copy)]
+pub struct MetadataRead {
+    started: Moment,
+    generation: u64,
 }
 
 /// Raw per-attribute backend result stored by the session-scoped coalescer (R2).
@@ -367,6 +379,9 @@ pub struct LogicalClientInstance {
     /// FIND results (`register_object_handles`) are intentionally NOT inserted
     /// here — only minting operations insert.
     pub created_objects: HashSet<VirtualHandle>,
+    /// What was learned about the objects of a slot before this moment may describe
+    /// other objects (see `forget_object_facts`).
+    facts_expired: HashMap<BackendSlotId, Moment>,
     /// Template-declared `CKA_PRIVATE` bit per virtual object handle, recorded
     /// at mint time (create/copy/generate/derive/unwrap/encapsulate/decapsulate)
     /// for the D6(1) logical-login enforcement. `true` = known-private (refuse
@@ -428,6 +443,7 @@ impl LogicalClientInstance {
             token_object_metadata: HashMap::new(),
             session_objects: HashMap::new(),
             created_objects: HashSet::new(),
+            facts_expired: HashMap::new(),
             object_private: HashMap::new(),
             attr_cache: HashMap::new(),
             login_state: HashMap::new(),
@@ -558,6 +574,23 @@ impl LogicalClientInstance {
         self.object_handles.resolve_backend(BackendObject { slot, handle })
     }
 
+    /// [`Self::known_object`], if it is the handle of a session object from before a
+    /// login ended, or of a session that is being closed: `handle` may name another
+    /// object since.
+    pub fn outdated_session_object(
+        &self,
+        session: VirtualHandle,
+        handle: BackendHandle,
+    ) -> Option<VirtualHandle> {
+        let known = self.known_object(session, handle)?;
+        let outdated = self.facts_outdated(known, self.object_handles.registered_at(known)?);
+        let gone = self.session_objects.iter().any(|(session, objects)| {
+            objects.contains(&known)
+                && (outdated || self.session_handles.suspended_backend(*session).is_some())
+        });
+        gone.then_some(known)
+    }
+
     /// The virtual handle of an object that a call on `session` returned. It
     /// stands for nothing if the session was closed meanwhile.
     pub fn register_object(
@@ -599,24 +632,68 @@ impl LogicalClientInstance {
             // virtual handle cannot inherit created-status.
             if let Some(objects) = self.session_objects.remove(&vh) {
                 for object in objects {
-                    self.object_handles.remove(object);
-                    self.object_metadata.remove(&object);
-                    self.token_object_metadata.remove(&object);
-                    self.created_objects.remove(&object);
-                    self.object_private.remove(&object);
-                    // Evict all cached attribute entries for this object (R2). Mirrors
-                    // the object_metadata + created_objects eviction so a recycled
-                    // virtual handle cannot return stale cached attributes.
-                    self.attr_cache.retain(|(attr_vh, _), _| *attr_vh != object);
+                    self.forget_object(object);
                 }
             }
             if let Some(bh) = self.session_handles.remove(vh) {
                 backend_handles.push(bh);
             }
         }
+        self.login_ended(slot);
+        backend_handles
+    }
+
+    /// The login on `slot` ended: by `C_Logout`, or because the last session
+    /// closed.
+    pub fn login_ended(&mut self, slot: BackendSlotId) {
         self.login_state.remove(&slot);
         self.contended_slot_login.remove(&slot);
-        backend_handles
+        self.forget_object_facts(slot);
+    }
+
+    /// When a login ends, the provider drops the private objects, and it may give
+    /// their numbers to other objects. The mappings stay, because some providers
+    /// keep the objects, but nothing learned before may decide what a client can do
+    /// with the object that has the number now.
+    fn forget_object_facts(&mut self, slot: BackendSlotId) {
+        self.facts_expired.insert(slot, Moment::now());
+        let handles = &self.object_handles;
+        let elsewhere = |object: &VirtualHandle| {
+            handles.resolve(*object).is_some_and(|object| object.slot != slot)
+        };
+        self.object_metadata.retain(|object, _| elsewhere(object));
+        self.token_object_metadata.retain(|object, _| elsewhere(object));
+        self.created_objects.retain(elsewhere);
+        self.attr_cache.retain(|(object, _), _| elsewhere(object));
+    }
+
+    /// Whether a login ended after `learned`, so that the number of `object` may name
+    /// another object since. Also true for a handle that stands for nothing.
+    fn facts_outdated(&self, object: VirtualHandle, learned: Moment) -> bool {
+        self.object_handles.resolve(object).is_none_or(|object| {
+            self.facts_expired.get(&object.slot).is_some_and(|expired| learned < *expired)
+        })
+    }
+
+    /// This client created `object` with a call that began at `started`, and may use
+    /// it until its login ends.
+    pub fn record_created(&mut self, object: VirtualHandle, started: Moment) {
+        if !self.facts_outdated(object, started) {
+            self.created_objects.insert(object);
+        }
+    }
+
+    /// Drop everything known about an object that is gone.
+    pub fn forget_object(&mut self, object: VirtualHandle) {
+        self.object_handles.remove(object);
+        for objects in self.session_objects.values_mut() {
+            objects.remove(&object);
+        }
+        self.object_metadata.remove(&object);
+        self.token_object_metadata.remove(&object);
+        self.created_objects.remove(&object);
+        self.object_private.remove(&object);
+        self.attr_cache.retain(|(cached, _), _| *cached != object);
     }
 
     /// Record `object` as a session object (CKA_TOKEN=false) created in
@@ -638,22 +715,13 @@ impl LogicalClientInstance {
         // handle cannot return stale metadata or inherit created-status.
         if let Some(objects) = self.session_objects.remove(&session) {
             for object in objects {
-                self.object_handles.remove(object);
-                self.object_metadata.remove(&object);
-                self.token_object_metadata.remove(&object);
-                self.created_objects.remove(&object);
-                self.object_private.remove(&object);
-                // Evict all cached attribute entries for this object (R2). Mirrors
-                // the object_metadata + created_objects eviction so a recycled
-                // virtual handle cannot return stale cached attributes.
-                self.attr_cache.retain(|(attr_vh, _), _| *attr_vh != object);
+                self.forget_object(object);
             }
         }
         if let Some(slot) = slot {
             let has_remaining_session_for_slot = self.session_slots.values().any(|s| *s == slot);
             if !has_remaining_session_for_slot {
-                self.login_state.remove(&slot);
-                self.contended_slot_login.remove(&slot);
+                self.login_ended(slot);
             }
         }
         backend_handle
@@ -1103,14 +1171,19 @@ impl ContextManager {
         let mut destroys = self.lock_destroys();
         let target = self.contexts.get(client).and_then(|ctx| {
             let object = ctx.object_handles.resolve(handle).filter(|o| o.handle == expected)?;
-            Some((object, ctx.object_handles.registered_at(handle)?))
+            let created = ctx.created_objects.contains(&handle)
+                || ctx.session_objects.values().any(|objects| objects.contains(&handle));
+            Some((object, ctx.object_handles.registered_at(handle)?, created))
         });
-        let Some((object, target_known)) = target else { return ObjectDestroyStart::Stale };
+        let Some((object, target_known, target_created)) = target else {
+            return ObjectDestroyStart::Stale;
+        };
         if let Some(running) = destroys.get(&object) {
             return ObjectDestroyStart::Busy(running.ended.clone());
         }
         let (sender, ended) = watch::channel(());
-        destroys.insert(object, RunningDestroy { target_known, reused: false, ended });
+        let running = RunningDestroy { target_known, target_created, reused: false, ended };
+        destroys.insert(object, running);
         ObjectDestroyStart::Started(ObjectDestroy {
             manager: Arc::clone(self),
             object,
@@ -1124,9 +1197,9 @@ impl ContextManager {
     /// If a destroy of that handle is in flight, the new object is either the one
     /// it destroys, found by another client before this call returned, or a later
     /// one that got the freed handle. It is a later one if the destroying client
-    /// knew the handle before this creation started. Then the mappings that
-    /// exist now are dead: evict them here, and keep the destroy from evicting
-    /// the new one.
+    /// created its object itself, or knew the handle before this creation started.
+    /// Then the mappings that exist now are dead: evict them here, and keep the
+    /// destroy from evicting the new one.
     pub(crate) fn note_object_minted(
         &self,
         client: &ClientContextId,
@@ -1140,10 +1213,27 @@ impl ContextManager {
         let object = BackendObject { slot, handle };
         let mut destroys = self.lock_destroys();
         if let Some(destroy) = destroys.get_mut(&object)
-            && destroy.target_known < started
+            && (destroy.target_created || destroy.target_known < started)
         {
             self.evict_backend_object_everywhere(object);
             destroy.reused = true;
+        }
+        drop(destroys);
+        // The number of a session object is free again only when the object is
+        // gone: with its session, or at C_Logout. So a handle that is older than
+        // this creation, or whose session is being closed, stands for such an
+        // object. Closing its session would take the new object's handle along.
+        for mut entry in self.contexts.iter_mut() {
+            let ctx = entry.value_mut();
+            let Some(old) = ctx.object_handles.resolve_backend(object) else { continue };
+            let older = ctx.object_handles.registered_at(old).is_some_and(|known| known < started);
+            let gone = ctx.session_objects.iter().any(|(session, objects)| {
+                objects.contains(&old)
+                    && (older || ctx.session_handles.suspended_backend(*session).is_some())
+            });
+            if gone {
+                ctx.forget_object(old);
+            }
         }
     }
 
@@ -1169,15 +1259,7 @@ impl ContextManager {
             let Some(virtual_object) = ctx.object_handles.resolve_backend(backend_object) else {
                 continue;
             };
-            ctx.object_handles.remove(virtual_object);
-            for objects in ctx.session_objects.values_mut() {
-                objects.remove(&virtual_object);
-            }
-            ctx.object_metadata.remove(&virtual_object);
-            ctx.token_object_metadata.remove(&virtual_object);
-            ctx.created_objects.remove(&virtual_object);
-            ctx.object_private.remove(&virtual_object);
-            ctx.attr_cache.retain(|(attr_vh, _), _| *attr_vh != virtual_object);
+            ctx.forget_object(virtual_object);
         }
     }
 
@@ -1381,30 +1463,59 @@ impl ContextManager {
     /// cannot cause a stale authorization decision (the I2 never-cache rule,
     /// made generational).
     ///
-    /// No-ops silently when the context no longer exists.
+    /// `read` is from before the metadata was read. No-ops silently when it is out
+    /// of date or the context no longer exists.
     pub async fn cache_object_metadata(
         &self,
         ctx_id: &ClientContextId,
         virtual_object: u64,
         meta: ObjectMetadata,
+        read: MetadataRead,
     ) {
-        if meta.is_token {
-            let generation = self.authz_generation.load(Ordering::SeqCst);
-            let _ = self
-                .get_context(ctx_id, |ctx| {
-                    ctx.token_object_metadata.insert(
-                        VirtualHandle(virtual_object),
-                        GatedObjectMetadata { generation, meta },
-                    );
-                })
-                .await;
-            return;
-        }
+        let object = VirtualHandle(virtual_object);
         let _ = self
             .get_context(ctx_id, |ctx| {
-                ctx.object_metadata.insert(VirtualHandle(virtual_object), meta);
+                if ctx.facts_outdated(object, read.started) {
+                    return;
+                }
+                if meta.is_token {
+                    let generation = read.generation;
+                    ctx.token_object_metadata
+                        .insert(object, GatedObjectMetadata { generation, meta });
+                } else if ctx
+                    .object_handles
+                    .registered_at(object)
+                    .is_some_and(|known| known < read.started)
+                {
+                    // A younger handle may stand for another object, which got the
+                    // number after the read.
+                    ctx.object_metadata.insert(object, meta);
+                }
             })
             .await;
+    }
+
+    /// Take this before reading object metadata from the provider.
+    pub fn begin_metadata_read(&self) -> MetadataRead {
+        MetadataRead { started: Moment::now(), generation: self.authz_generation() }
+    }
+
+    /// `C_Logout` in the provider. It ends the login of every client.
+    pub(crate) fn provider_logout(
+        &self,
+        backend: &dyn pkcs11_proxy_ng_backend::Pkcs11Backend,
+        session: CkSessionHandle,
+        slot: BackendSlotId,
+    ) -> CkResult<()> {
+        backend.logout(session)?;
+        self.provider_login_ended(slot);
+        Ok(())
+    }
+
+    fn provider_login_ended(&self, slot: BackendSlotId) {
+        for mut context in self.contexts.iter_mut() {
+            context.forget_object_facts(slot);
+        }
     }
 
     // --- R2 attribute coalescer accessors ---
@@ -2505,6 +2616,7 @@ impl ContextManager {
             .await;
             match result {
                 Ok(Ok(())) => {
+                    self.provider_login_ended(slot);
                     tracing::debug!("last-holder backend logout succeeded");
                     return true;
                 }
@@ -2624,6 +2736,7 @@ impl ContextManager {
         .await;
         match outcome {
             Ok(Ok(TransientCarrierOutcome::Settled { logout: Ok(()) })) => {
+                self.provider_login_ended(slot);
                 tracing::debug!("last-holder backend logout succeeded");
                 true
             }

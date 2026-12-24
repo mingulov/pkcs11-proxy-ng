@@ -71,9 +71,10 @@ impl TokenGrant {
 ///
 /// Accepted forms:
 /// - Short names: `"data"`, `"certificate"`, `"public_key"`, `"private_key"`,
-///   `"secret_key"`, `"vendor_defined"`
+///   `"secret_key"`, `"domain_parameters"`, `"vendor_defined"`
 /// - CKO_* prefix: `"CKO_DATA"`, `"CKO_CERTIFICATE"`, `"CKO_PUBLIC_KEY"`,
-///   `"CKO_PRIVATE_KEY"`, `"CKO_SECRET_KEY"`, `"CKO_VENDOR_DEFINED"`
+///   `"CKO_PRIVATE_KEY"`, `"CKO_SECRET_KEY"`, `"CKO_DOMAIN_PARAMETERS"`,
+///   `"CKO_VENDOR_DEFINED"`
 /// - Hex integer: `"0x00000003"` or decimal: `"3"`
 pub fn parse_class(s: &str) -> Result<CkObjectClass, String> {
     let t = s.trim();
@@ -83,6 +84,9 @@ pub fn parse_class(s: &str) -> Result<CkObjectClass, String> {
         "public_key" | "CKO_PUBLIC_KEY" => return Ok(CkObjectClass::PUBLIC_KEY),
         "private_key" | "CKO_PRIVATE_KEY" => return Ok(CkObjectClass::PRIVATE_KEY),
         "secret_key" | "CKO_SECRET_KEY" => return Ok(CkObjectClass::SECRET_KEY),
+        "domain_parameters" | "CKO_DOMAIN_PARAMETERS" => {
+            return Ok(CkObjectClass::DOMAIN_PARAMETERS);
+        }
         "vendor_defined" | "CKO_VENDOR_DEFINED" => return Ok(CkObjectClass::VENDOR_DEFINED),
         _ => {}
     }
@@ -98,7 +102,8 @@ pub fn parse_class(s: &str) -> Result<CkObjectClass, String> {
     // (both the short name and the CKO_* form parse successfully above).
     Err(format!(
         "unknown object class '{t}'; expected one of: data, certificate, public_key, \
-         private_key, secret_key, vendor_defined (or CKO_* prefix, or a hex/decimal integer)"
+         private_key, secret_key, domain_parameters, vendor_defined (or CKO_* prefix, or a \
+         hex/decimal integer)"
     ))
 }
 
@@ -295,6 +300,14 @@ pub fn parse_mechanism(s: &str) -> Result<CkMechanismType, String> {
         "CKM_X2RATCHET_ENCRYPT" => Some(CkMechanismType::X2RATCHET_ENCRYPT),
         "CKM_X2RATCHET_DECRYPT" => Some(CkMechanismType::X2RATCHET_DECRYPT),
         "CKM_SALSA20_KEY_GEN" => Some(CkMechanismType::SALSA20_KEY_GEN),
+        "CKM_DSA_PARAMETER_GEN" => Some(CkMechanismType::DSA_PARAMETER_GEN),
+        "CKM_DSA_PROBABILISTIC_PARAMETER_GEN" => {
+            Some(CkMechanismType::DSA_PROBABILISTIC_PARAMETER_GEN)
+        }
+        "CKM_DSA_SHAWE_TAYLOR_PARAMETER_GEN" => {
+            Some(CkMechanismType::DSA_SHAWE_TAYLOR_PARAMETER_GEN)
+        }
+        "CKM_DSA_FIPS_G_GEN" => Some(CkMechanismType::DSA_FIPS_G_GEN),
         "CKM_DH_PKCS_PARAMETER_GEN" => Some(CkMechanismType::DH_PKCS_PARAMETER_GEN),
         "CKM_X9_42_DH_PARAMETER_GEN" => Some(CkMechanismType::X9_42_DH_PARAMETER_GEN),
         "CKM_RSA_PKCS_TPM_1_1" => Some(CkMechanismType::RSA_PKCS_TPM_1_1),
@@ -310,6 +323,9 @@ pub fn parse_mechanism(s: &str) -> Result<CkMechanismType, String> {
         "CKM_SSL3_KEY_AND_MAC_DERIVE" => Some(CkMechanismType::SSL3_KEY_AND_MAC_DERIVE),
         "CKM_SSL3_MASTER_KEY_DERIVE_DH" => Some(CkMechanismType::SSL3_MASTER_KEY_DERIVE_DH),
         "CKM_TLS_PRE_MASTER_KEY_GEN" => Some(CkMechanismType::TLS_PRE_MASTER_KEY_GEN),
+        "CKM_TLS_MASTER_KEY_DERIVE" => Some(CkMechanismType::TLS_MASTER_KEY_DERIVE),
+        "CKM_TLS_KEY_AND_MAC_DERIVE" => Some(CkMechanismType::TLS_KEY_AND_MAC_DERIVE),
+        "CKM_TLS_MASTER_KEY_DERIVE_DH" => Some(CkMechanismType::TLS_MASTER_KEY_DERIVE_DH),
         "CKM_TLS_PRF" => Some(CkMechanismType::TLS_PRF),
         "CKM_SSL3_MD5_MAC" => Some(CkMechanismType::SSL3_MD5_MAC),
         "CKM_SSL3_SHA1_MAC" => Some(CkMechanismType::SSL3_SHA1_MAC),

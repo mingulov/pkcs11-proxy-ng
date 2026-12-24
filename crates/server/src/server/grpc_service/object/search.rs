@@ -3,7 +3,7 @@ use tonic::{Request, Response, Status};
 use pkcs11_proxy_ng_types::CkRv;
 
 use super::super::super::context_manager::ClientContextId;
-use super::super::super::context_manager::ObjectMetadata;
+use super::super::super::context_manager::{MetadataRead, ObjectMetadata};
 use super::super::HandlerContext;
 use super::super::convert_template_opt;
 use super::super::service_utils::{
@@ -94,8 +94,28 @@ async fn find_objects_with_bound(
     let logged_in =
         session_slot_login_state(&ctx.context_manager, &ctx_id, virtual_session).await.is_some();
 
-    // Transparency path: neither per_object_active() nor per_class_active() →
-    // no grant anywhere restricts by uid or class; every principal is unrestricted.
+    // Per-object / per-class enumeration filter (G3-PR2/G3-PR3, ADR-0012): `Some`
+    // when a grant of this identity restricts the objects it may see.
+    // Fail-closed: if the authz context cannot be resolved, return an empty
+    // result with CKR_OK — indistinguishable from "template matched nothing".
+    let policy = &ctx.token_policy;
+    let restricted = if policy.per_object_active() || policy.per_class_active() {
+        let Some(principal) = resolve_object_authz_context(ctx, &ctx_id, virtual_session).await
+        else {
+            return Ok(Response::new(pkcs11_proxy_ng_proto::FindObjectsResponse {
+                ck_rv: CkRv::OK.0,
+                object_handles: vec![],
+            }));
+        };
+        let (identity, label, serial) = &principal;
+        let unrestricted = policy.allows_every_object(identity, label, serial)
+            && policy.allows_every_class(identity, label, serial);
+        (!unrestricted).then_some(principal)
+    } else {
+        None
+    };
+
+    // Transparency path: no grant restricts this principal by uid or class.
     // CROSS-PROC-001: still filters by session-object ownership (a context
     // must not observe another context's session objects — the backend
     // application is shared, so unfiltered enumeration leaks across
@@ -103,7 +123,7 @@ async fn find_objects_with_bound(
     // batches, return empty ONLY on genuine backend exhaustion — or stop
     // past the scan bound (W1-C1-07).
     // (Logged-out callers take the F-04 loop below instead.)
-    if !ctx.token_policy.per_object_active() && !ctx.token_policy.per_class_active() && logged_in {
+    if restricted.is_none() && logged_in {
         let mut kept_backends = Vec::new();
         // Issue #35: sole-holder rediscovery admits, tracked separately
         // so a post-loop sole re-check can discard them if a tenant
@@ -194,13 +214,8 @@ async fn find_objects_with_bound(
         }
         kept_backends.extend(kept_by_sole_holder);
 
-        return match register_object_handles(
-            &ctx.context_manager,
-            &ctx_id,
-            VirtualHandle(virtual_session),
-            &kept_backends,
-        )
-        .await
+        return match register_object_handles(ctx, &ctx_id, virtual_session, session, &kept_backends)
+            .await
         {
             Some(object_handles) => Ok(Response::new(pkcs11_proxy_ng_proto::FindObjectsResponse {
                 ck_rv: CkRv::OK.0,
@@ -213,7 +228,7 @@ async fn find_objects_with_bound(
         };
     }
 
-    // F-04 logged-out transparency path: no uid/class policy is active, but
+    // F-04 logged-out transparency path: no uid/class restriction applies, but
     // the caller is logged out, so each batch is filtered to known-public
     // objects (fail-closed: probe failure hides). Same loop contract as the
     // authz filter below — pull past fully-filtered batches and return empty
@@ -221,7 +236,7 @@ async fn find_objects_with_bound(
     // mistaken for end-of-search. Resilience observes each backend batch
     // (population size), never the kept subset. The scan bound (W1-C1-07)
     // stops the loop past the configured threshold instead of truncating.
-    if !ctx.token_policy.per_object_active() && !ctx.token_policy.per_class_active() {
+    let Some(principal) = restricted else {
         let mut kept_backends = Vec::new();
         let mut scanned: usize = 0;
         loop {
@@ -294,13 +309,8 @@ async fn find_objects_with_bound(
             }
         }
 
-        return match register_object_handles(
-            &ctx.context_manager,
-            &ctx_id,
-            VirtualHandle(virtual_session),
-            &kept_backends,
-        )
-        .await
+        return match register_object_handles(ctx, &ctx_id, virtual_session, session, &kept_backends)
+            .await
         {
             Some(object_handles) => Ok(Response::new(pkcs11_proxy_ng_proto::FindObjectsResponse {
                 ck_rv: CkRv::OK.0,
@@ -311,19 +321,6 @@ async fn find_objects_with_bound(
                 object_handles: vec![],
             })),
         };
-    }
-
-    // Per-object / per-class enumeration filter (G3-PR2/G3-PR3, ADR-0012).
-    // Resolve identity + (label, serial) ONCE before the inner loop.
-    // Fail-closed: if the authz context cannot be resolved, return an empty
-    // result with CKR_OK — indistinguishable from "template matched nothing".
-    let Some((identity, label, serial)) =
-        resolve_object_authz_context(ctx, &ctx_id, virtual_session).await
-    else {
-        return Ok(Response::new(pkcs11_proxy_ng_proto::FindObjectsResponse {
-            ck_rv: CkRv::OK.0,
-            object_handles: vec![],
-        }));
     };
 
     // Inner loop: pull successive backend batches, filtering each.
@@ -337,7 +334,7 @@ async fn find_objects_with_bound(
     // Past the scan bound (W1-C1-07) the loop stops with a loud failure
     // instead of draining an adversarial population unboundedly.
     let mut kept_backends = Vec::new();
-    let mut kept_metas: Vec<ObjectMetadata> = Vec::new();
+    let mut kept_metas: Vec<(ObjectMetadata, MetadataRead)> = Vec::new();
     let mut scanned: usize = 0;
     loop {
         let batch_backend = ctx.backend.clone();
@@ -371,24 +368,18 @@ async fn find_objects_with_bound(
         scanned += batch.len();
 
         for &backend_object in &batch {
+            let read = ctx.context_manager.begin_metadata_read();
             let meta =
                 super::super::authorization::fetch_object_metadata(ctx, session, backend_object)
                     .await;
-            // I2 fix: keep the object only when uid check AND class check both pass.
-            // M2: meta.class is Option — None is fail-closed when per_class_active().
             // (collapsible_match is un-actionable here: the nested F-04 probe
             // awaits, and `.await` is illegal in a match guard.)
             #[allow(clippy::collapsible_match)]
             match meta {
                 Some(meta)
-                    if !meta.unique_id.is_empty()
-                        && meta.unique_id.expose(|raw| {
-                            ctx.token_policy.allows_object_use(&identity, &label, &serial, raw)
-                        })
-                        && (!ctx.token_policy.per_class_active()
-                            || meta.class.is_some_and(|c| {
-                                ctx.token_policy.allows_class(&identity, &label, &serial, c)
-                            })) =>
+                    if super::super::authorization::object_permitted(
+                        policy, &principal, &meta, false,
+                    ) =>
                 {
                     // CROSS-PROC-001: authz-kept session objects additionally
                     // require context ownership (no extra probe: meta already
@@ -419,10 +410,10 @@ async fn find_objects_with_bound(
                             .await)
                     {
                         kept_backends.push(backend_object);
-                        kept_metas.push(meta);
+                        kept_metas.push((meta, read));
                     }
                 }
-                // Fail-closed: empty/absent uid, fetch failure, denied uid, denied/absent class.
+                // Fail-closed: fetch failure, or an ID or class that is not granted.
                 _ => {}
             }
         }
@@ -449,20 +440,13 @@ async fn find_objects_with_bound(
         }
     }
 
-    match register_object_handles(
-        &ctx.context_manager,
-        &ctx_id,
-        VirtualHandle(virtual_session),
-        &kept_backends,
-    )
-    .await
-    {
+    match register_object_handles(ctx, &ctx_id, virtual_session, session, &kept_backends).await {
         Some(virtual_handles) => {
             // Cache each kept object's metadata under its new virtual handle so
             // use-time gates (gate_object_handle) skip the re-fetch. Token
             // objects are cached gated by the authz generation (W1-L13-18).
-            for (&virtual_id, meta) in virtual_handles.iter().zip(kept_metas) {
-                ctx.context_manager.cache_object_metadata(&ctx_id, virtual_id, meta).await;
+            for (&virtual_id, (meta, read)) in virtual_handles.iter().zip(kept_metas) {
+                ctx.context_manager.cache_object_metadata(&ctx_id, virtual_id, meta, read).await;
             }
             Ok(Response::new(pkcs11_proxy_ng_proto::FindObjectsResponse {
                 ck_rv: CkRv::OK.0,
@@ -1143,7 +1127,7 @@ mod tests {
         let virtual_id = resp.object_handles[0];
         let cached = ctx.context_manager.object_metadata(&ctx_id, virtual_id).await;
         assert_eq!(
-            cached.map(|m| m.unique_id),
+            cached.and_then(|m| m.unique_id),
             Some(UID_A_BYTES.to_vec().into()),
             "kept object's uid must be pre-cached under its virtual handle"
         );

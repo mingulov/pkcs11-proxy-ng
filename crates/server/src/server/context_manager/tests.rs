@@ -921,7 +921,7 @@ fn teardown_returns_correct_backend_session_handles() {
 
 fn make_session_meta(uid: Vec<u8>) -> super::ObjectMetadata {
     super::ObjectMetadata {
-        unique_id: uid.into(),
+        unique_id: Some(uid.into()),
         class: Some(pkcs11_proxy_ng_types::CkObjectClass::SECRET_KEY),
         is_token: false,
     }
@@ -929,7 +929,7 @@ fn make_session_meta(uid: Vec<u8>) -> super::ObjectMetadata {
 
 fn make_token_meta(uid: Vec<u8>) -> super::ObjectMetadata {
     super::ObjectMetadata {
-        unique_id: uid.into(),
+        unique_id: Some(uid.into()),
         class: Some(pkcs11_proxy_ng_types::CkObjectClass::SECRET_KEY),
         is_token: true,
     }
@@ -940,7 +940,7 @@ async fn object_metadata_miss_returns_none() {
     let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
     let ctx_id = mgr.create_context(None).await.unwrap();
     assert_eq!(
-        mgr.object_metadata(&ctx_id, 42).await.map(|m| m.unique_id),
+        mgr.object_metadata(&ctx_id, 42).await.and_then(|m| m.unique_id),
         None,
         "a virtual object that was never cached must return None"
     );
@@ -950,10 +950,18 @@ async fn object_metadata_miss_returns_none() {
 async fn object_metadata_session_object_round_trip() {
     let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
     let ctx_id = mgr.create_context(None).await.unwrap();
+    let object =
+        mgr.get_context(&ctx_id, |ctx| ctx.map_test_object(BackendHandle(7))).await.unwrap();
     let uid = vec![0xde, 0xad, 0xbe, 0xef];
-    mgr.cache_object_metadata(&ctx_id, 7, make_session_meta(uid.clone())).await;
+    mgr.cache_object_metadata(
+        &ctx_id,
+        object.0,
+        make_session_meta(uid.clone()),
+        mgr.begin_metadata_read(),
+    )
+    .await;
     assert_eq!(
-        mgr.object_metadata(&ctx_id, 7).await.map(|m| m.unique_id),
+        mgr.object_metadata(&ctx_id, object.0).await.and_then(|m| m.unique_id),
         Some(SecretBytes::new(uid)),
         "a cached session-object metadata must be returned by object_metadata"
     );
@@ -967,27 +975,43 @@ async fn object_metadata_token_object_cached_within_generation() {
     // generation-independent and survive revocation.
     let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
     let ctx_id = mgr.create_context(None).await.unwrap();
+    let token =
+        mgr.get_context(&ctx_id, |ctx| ctx.map_test_object(BackendHandle(9))).await.unwrap();
+    let session =
+        mgr.get_context(&ctx_id, |ctx| ctx.map_test_object(BackendHandle(7))).await.unwrap();
     let uid = vec![0xde, 0xad, 0xbe, 0xef];
-    mgr.cache_object_metadata(&ctx_id, 9, make_token_meta(uid.clone())).await;
+    mgr.cache_object_metadata(
+        &ctx_id,
+        token.0,
+        make_token_meta(uid.clone()),
+        mgr.begin_metadata_read(),
+    )
+    .await;
     assert_eq!(
-        mgr.object_metadata(&ctx_id, 9).await.map(|m| m.unique_id),
+        mgr.object_metadata(&ctx_id, token.0).await.and_then(|m| m.unique_id),
         Some(SecretBytes::new(uid)),
         "token object metadata must be cached within the authz generation"
     );
 
     // A session-object entry in the same context is generation-independent.
-    mgr.cache_object_metadata(&ctx_id, 7, make_session_meta(vec![0xaa])).await;
+    mgr.cache_object_metadata(
+        &ctx_id,
+        session.0,
+        make_session_meta(vec![0xaa]),
+        mgr.begin_metadata_read(),
+    )
+    .await;
 
     // Revocation invalidates the token entry (eagerly dropped: reads as a
     // miss) while the session entry survives.
     mgr.revoke_authz_generation();
     assert_eq!(
-        mgr.object_metadata(&ctx_id, 9).await.map(|m| m.unique_id),
+        mgr.object_metadata(&ctx_id, token.0).await.and_then(|m| m.unique_id),
         None,
         "revoking the authz generation must invalidate cached token metadata"
     );
     assert!(
-        mgr.object_metadata(&ctx_id, 7).await.is_some(),
+        mgr.object_metadata(&ctx_id, session.0).await.is_some(),
         "revocation must not evict session-object entries"
     );
 }
@@ -1012,7 +1036,13 @@ async fn object_metadata_evicted_on_session_close() {
         .unwrap();
 
     // Cache the metadata for the session object.
-    mgr.cache_object_metadata(&ctx_id, obj_vh.0, make_session_meta(vec![1, 2, 3])).await;
+    mgr.cache_object_metadata(
+        &ctx_id,
+        obj_vh.0,
+        make_session_meta(vec![1, 2, 3]),
+        mgr.begin_metadata_read(),
+    )
+    .await;
     assert!(
         mgr.object_metadata(&ctx_id, obj_vh.0).await.is_some(),
         "metadata should be cached before session close"
@@ -1022,10 +1052,70 @@ async fn object_metadata_evicted_on_session_close() {
     mgr.get_context(&ctx_id, |ctx| ctx.remove_session(session_vh)).await;
 
     assert_eq!(
-        mgr.object_metadata(&ctx_id, obj_vh.0).await.map(|m| m.unique_id),
+        mgr.object_metadata(&ctx_id, obj_vh.0).await.and_then(|m| m.unique_id),
         None,
         "metadata must be evicted when the owning session closes"
     );
+}
+
+/// The provider may use the numbers again after a login ended, so what was read
+/// before says nothing about the object that has the number now.
+#[tokio::test]
+async fn object_metadata_read_before_a_login_ended_is_not_kept() {
+    let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
+    let ctx_id = mgr.create_context(None).await.unwrap();
+    let slot = BackendSlotId(CkSlotId(7));
+    let object = mgr
+        .get_context(&ctx_id, |ctx| {
+            let session = ctx.register_session(BackendHandle(1), slot);
+            ctx.register_object(session, BackendHandle(100))
+        })
+        .await
+        .unwrap();
+    for meta in [make_session_meta(vec![1]), make_token_meta(vec![1])] {
+        let read = mgr.begin_metadata_read();
+        mgr.get_context(&ctx_id, |ctx| ctx.login_ended(slot)).await;
+        mgr.cache_object_metadata(&ctx_id, object.0, meta.clone(), read).await;
+        assert!(mgr.object_metadata(&ctx_id, object.0).await.is_none(), "{meta:?}");
+        let read = mgr.begin_metadata_read();
+        mgr.cache_object_metadata(&ctx_id, object.0, meta.clone(), read).await;
+        assert!(mgr.object_metadata(&ctx_id, object.0).await.is_some(), "{meta:?}");
+    }
+}
+
+/// A token object that was destroyed during the read must not stay cached.
+#[tokio::test]
+async fn token_metadata_read_before_a_revocation_is_not_used() {
+    let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
+    let ctx_id = mgr.create_context(None).await.unwrap();
+    let object =
+        mgr.get_context(&ctx_id, |ctx| ctx.map_test_object(BackendHandle(9))).await.unwrap();
+    let read = mgr.begin_metadata_read();
+    mgr.revoke_authz_generation();
+    mgr.cache_object_metadata(&ctx_id, object.0, make_token_meta(vec![1]), read).await;
+    assert!(mgr.object_metadata(&ctx_id, object.0).await.is_none());
+}
+
+/// One slot's login says nothing about the objects of another slot.
+#[test]
+fn a_login_that_ends_keeps_the_other_slots() {
+    let mut ctx = LogicalClientInstance::new(None);
+    let slots = [BackendSlotId(CkSlotId(1)), BackendSlotId(CkSlotId(2))];
+    let [ended, other] = slots.map(|slot| {
+        let session = ctx.register_session(BackendHandle(slot.0.0), slot);
+        let object = ctx.register_object(session, BackendHandle(5));
+        ctx.created_objects.insert(object);
+        ctx.object_metadata.insert(object, make_session_meta(vec![1]));
+        ctx.attr_cache.insert((object, CkAttributeType::CLASS), make_cached_attr(vec![4], 0));
+        object
+    });
+    ctx.login_ended(slots[0]);
+    for (object, known) in [(ended, false), (other, true)] {
+        assert_eq!(ctx.created_objects.contains(&object), known);
+        assert_eq!(ctx.object_metadata.contains_key(&object), known);
+        assert_eq!(ctx.attr_cache.contains_key(&(object, CkAttributeType::CLASS)), known);
+        assert!(ctx.object_handles.resolve(object).is_some(), "some providers keep the object");
+    }
 }
 
 #[tokio::test]
@@ -1033,8 +1123,9 @@ async fn cache_object_metadata_noop_for_missing_context() {
     // Caching metadata for a non-existent context must not panic.
     let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
     let gone = ClientContextId("nonexistent".into());
-    mgr.cache_object_metadata(&gone, 1, make_session_meta(vec![0xff])).await; // must not panic
-    assert_eq!(mgr.object_metadata(&gone, 1).await.map(|m| m.unique_id), None);
+    mgr.cache_object_metadata(&gone, 1, make_session_meta(vec![0xff]), mgr.begin_metadata_read())
+        .await; // must not panic
+    assert_eq!(mgr.object_metadata(&gone, 1).await.and_then(|m| m.unique_id), None);
 }
 
 // --- per-object attribute cache (R2 coalescer, Task 1) ---

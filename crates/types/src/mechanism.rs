@@ -235,8 +235,12 @@ impl CkMechanismType {
     pub const DES_OFB8: Self = Self(0x00000151);
     pub const DES_CFB64: Self = Self(0x00000152);
     pub const DES_CFB8: Self = Self(0x00000153);
+    pub const DSA_PARAMETER_GEN: Self = Self(0x00002000);
     pub const DH_PKCS_PARAMETER_GEN: Self = Self(0x00002001);
     pub const X9_42_DH_PARAMETER_GEN: Self = Self(0x00002002);
+    pub const DSA_PROBABILISTIC_PARAMETER_GEN: Self = Self(0x00002003);
+    pub const DSA_SHAWE_TAYLOR_PARAMETER_GEN: Self = Self(0x00002004);
+    pub const DSA_FIPS_G_GEN: Self = Self(0x00002005);
     pub const AES_KEY_WRAP: Self = Self(0x00002109);
     pub const AES_KEY_WRAP_PAD: Self = Self(0x0000210A);
     pub const AES_KEY_WRAP_KWP: Self = Self(0x0000210B);
@@ -286,6 +290,9 @@ impl CkMechanismType {
     pub const SSL3_KEY_AND_MAC_DERIVE: Self = Self(0x00000372);
     pub const SSL3_MASTER_KEY_DERIVE_DH: Self = Self(0x00000373);
     pub const TLS_PRE_MASTER_KEY_GEN: Self = Self(0x00000374);
+    pub const TLS_MASTER_KEY_DERIVE: Self = Self(0x00000375);
+    pub const TLS_KEY_AND_MAC_DERIVE: Self = Self(0x00000376);
+    pub const TLS_MASTER_KEY_DERIVE_DH: Self = Self(0x00000377);
     pub const TLS_PRF: Self = Self(0x00000378);
     pub const SSL3_MD5_MAC: Self = Self(0x00000380);
     pub const SSL3_SHA1_MAC: Self = Self(0x00000381);
@@ -3986,6 +3993,9 @@ mod tests {
         assert_eq!(CkMechanismType::SSL3_KEY_AND_MAC_DERIVE.0, 0x0000_0372);
         assert_eq!(CkMechanismType::SSL3_MASTER_KEY_DERIVE_DH.0, 0x0000_0373);
         assert_eq!(CkMechanismType::TLS_PRE_MASTER_KEY_GEN.0, 0x0000_0374);
+        assert_eq!(CkMechanismType::TLS_MASTER_KEY_DERIVE.0, 0x0000_0375);
+        assert_eq!(CkMechanismType::TLS_KEY_AND_MAC_DERIVE.0, 0x0000_0376);
+        assert_eq!(CkMechanismType::TLS_MASTER_KEY_DERIVE_DH.0, 0x0000_0377);
         assert_eq!(CkMechanismType::SSL3_MD5_MAC.0, 0x0000_0380);
         assert_eq!(CkMechanismType::SSL3_SHA1_MAC.0, 0x0000_0381);
         assert_eq!(CkMechanismType::WTLS_PRE_MASTER_KEY_GEN.0, 0x0000_03D0);
@@ -4017,6 +4027,10 @@ mod tests {
         assert_eq!(CkMechanismType::X9_42_MQV_DERIVE.0, 0x0000_0033);
         assert_eq!(CkMechanismType::DH_PKCS_PARAMETER_GEN.0, 0x0000_2001);
         assert_eq!(CkMechanismType::X9_42_DH_PARAMETER_GEN.0, 0x0000_2002);
+        assert_eq!(CkMechanismType::DSA_PARAMETER_GEN.0, 0x0000_2000);
+        assert_eq!(CkMechanismType::DSA_PROBABILISTIC_PARAMETER_GEN.0, 0x0000_2003);
+        assert_eq!(CkMechanismType::DSA_SHAWE_TAYLOR_PARAMETER_GEN.0, 0x0000_2004);
+        assert_eq!(CkMechanismType::DSA_FIPS_G_GEN.0, 0x0000_2005);
     }
 
     #[test]

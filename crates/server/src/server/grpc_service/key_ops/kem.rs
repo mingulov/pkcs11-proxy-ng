@@ -198,7 +198,7 @@ pub(crate) async fn encapsulate_key(
     // Only the handle integer is reported to the owner — never the
     // ciphertext.
     let (completion_tx, mut completion_owner) =
-        ObjectMintCompletionOwner::arm_for_session(backend_ref, session);
+        ObjectMintCompletionOwner::arm_for_session(ctx_mgr, backend_ref, session);
     let result = spawn_backend(move || {
         let capture = pkcs11_proxy_ng_backend::mint_capture::begin(session);
         let outcome = backend.encapsulate_key(session, &validated, public_key, template.as_deref());
@@ -406,7 +406,7 @@ pub(crate) async fn decapsulate_key(
     };
     // P2-13: own the late result until registration adopts the key.
     let (completion_tx, mut completion_owner) =
-        ObjectMintCompletionOwner::arm_for_session(backend_ref, session);
+        ObjectMintCompletionOwner::arm_for_session(ctx_mgr, backend_ref, session);
     let result = spawn_backend(move || {
         let capture = pkcs11_proxy_ng_backend::mint_capture::begin(session);
         let outcome = backend.decapsulate_key(
@@ -693,7 +693,7 @@ pub(crate) async fn encapsulate_key_exact(
     // exact health classification is untouched (`ExactCompletion`
     // still captures the raw outcome).
     let (completion_tx, mut completion_owner) =
-        ObjectMintCompletionOwner::arm_for_session(backend_ref, session);
+        ObjectMintCompletionOwner::arm_for_session(ctx_mgr, backend_ref, session);
     let result = spawn_backend_exact(move || {
         let capture = pkcs11_proxy_ng_backend::mint_capture::begin(session);
         let outcome = backend.encapsulate_key_exact(

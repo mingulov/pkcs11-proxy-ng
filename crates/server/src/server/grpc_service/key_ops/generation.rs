@@ -6,8 +6,8 @@ use tonic::{Request, Response, Status};
 use pkcs11_proxy_ng_audit::EventClass;
 use pkcs11_proxy_ng_types::shape_descriptors::Operation;
 use pkcs11_proxy_ng_types::{
-    CkAttribute, CkMechanismParams, CkObjectClass, CkObjectHandle, CkRv, CkSessionHandle,
-    PointerBytes, Sp800108DerivedKey, ValidatedMechanismParams,
+    CkAttribute, CkMechanismParams, CkMechanismType, CkObjectClass, CkObjectHandle, CkRv,
+    CkSessionHandle, PointerBytes, Sp800108DerivedKey, ValidatedMechanismParams,
 };
 
 use super::super::authorization::{UndeclaredClass, class_mint_permitted, mechanism_permitted};
@@ -262,7 +262,7 @@ async fn generate_key_pair_impl(
     // them; no `.await` between the `spawn_backend` return and the
     // settle calls below.
     let (completion_tx, mut completion_owner) =
-        ObjectMintCompletionOwner::arm_for_session(backend_ref, session);
+        ObjectMintCompletionOwner::arm_for_session(ctx_mgr, backend_ref, session);
     let result = spawn_backend(move || {
         let capture = pkcs11_proxy_ng_backend::mint_capture::begin(session);
         let outcome = backend.generate_key_pair(
@@ -472,14 +472,23 @@ async fn generate_key_impl(
         }));
     }
 
-    // W1-L7-05: mint-time class gate (implied SECRET_KEY when CKA_CLASS is
-    // omitted), before the backend runs.
+    // W1-L7-05: mint-time class gate (the class follows from the mechanism when
+    // CKA_CLASS is omitted), before the backend runs.
+    let implied = match validated.mechanism().mechanism_type {
+        CkMechanismType::DSA_PARAMETER_GEN
+        | CkMechanismType::DSA_PROBABILISTIC_PARAMETER_GEN
+        | CkMechanismType::DSA_SHAWE_TAYLOR_PARAMETER_GEN
+        | CkMechanismType::DSA_FIPS_G_GEN
+        | CkMechanismType::DH_PKCS_PARAMETER_GEN
+        | CkMechanismType::X9_42_DH_PARAMETER_GEN => CkObjectClass::DOMAIN_PARAMETERS,
+        _ => CkObjectClass::SECRET_KEY,
+    };
     if !class_mint_permitted(
         ctx,
         &ctx_id,
         req.session_handle,
         template_view,
-        UndeclaredClass::Implied(CkObjectClass::SECRET_KEY),
+        UndeclaredClass::Implied(implied),
     )
     .await
     {
@@ -515,7 +524,7 @@ async fn generate_key_impl(
     // never virtualizes handles out of `mechanism_out`, so none are
     // adopted from it either.
     let (completion_tx, mut completion_owner) =
-        ObjectMintCompletionOwner::arm_for_session(backend_ref, session);
+        ObjectMintCompletionOwner::arm_for_session(ctx_mgr, backend_ref, session);
     let result = spawn_backend(move || {
         let capture = pkcs11_proxy_ng_backend::mint_capture::begin(session);
         let outcome = backend.generate_key_with_output(session, &validated, template.as_deref());
@@ -816,7 +825,7 @@ async fn derive_key_impl(
     // the minted set from the raw backend result (before the
     // virtualize rewrites) under the same `CKR_OK` trust condition.
     let (completion_tx, mut completion_owner) =
-        ObjectMintCompletionOwner::arm_for_session(backend_ref, session);
+        ObjectMintCompletionOwner::arm_for_session(ctx_mgr, backend_ref, session);
     let result = spawn_backend(move || {
         let capture = pkcs11_proxy_ng_backend::mint_capture::begin(session);
         let outcome = backend.derive_key_with_output_result(
