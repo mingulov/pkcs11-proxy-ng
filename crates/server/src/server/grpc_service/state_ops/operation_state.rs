@@ -17,6 +17,7 @@ use super::super::service_utils::{
     check_sanitize, ck_rv_only, ensure_private_use_allowed, gate_object_handle, input_from_wire,
     resolve_session, spawn_backend, spawn_backend_with_optional_timeout,
 };
+use super::sealed_state;
 use crate::server::grpc_service::HandlerContext;
 
 async fn resolve_state_handles(
@@ -95,7 +96,10 @@ pub(super) async fn get_operation_state(
         };
 
     let backend = backend_ref.clone();
-    let result = spawn_backend(move || backend.get_operation_state(session)).await?;
+    let result = spawn_backend(move || {
+        backend.get_operation_state(session).and_then(|state| sealed_state::seal(&state, &ctx_id))
+    })
+    .await?;
     let (ck_rv, operation_state) = ck_result_to_rv(result);
 
     Ok(Response::new(pkcs11_proxy_ng_proto::GetOperationStateResponse {
@@ -198,6 +202,27 @@ async fn set_operation_state_with_timeout(
     if let Err(rv) = check_sanitize(sanitize_inputs, operation_state_null_len) {
         return Ok(Response::new(pkcs11_proxy_ng_proto::SetOperationStateResponse { ck_rv: rv.0 }));
     }
+    // A NULL pointer goes to the provider as it is.
+    let operation_state = if operation_state_null_len.is_some() {
+        operation_state
+    } else {
+        match operation_state.expose(|sealed| sealed_state::open(sealed, &ctx_id)) {
+            Ok(state) => state,
+            Err(CkRv::SAVED_STATE_INVALID) => {
+                let backend = backend_ref.clone();
+                let refusal =
+                    spawn_backend(move || Ok(sealed_state::refusal(&*backend, session))).await?;
+                return Ok(Response::new(pkcs11_proxy_ng_proto::SetOperationStateResponse {
+                    ck_rv: refusal.unwrap_or_else(|rv| rv).0,
+                }));
+            }
+            Err(rv) => {
+                return Ok(Response::new(pkcs11_proxy_ng_proto::SetOperationStateResponse {
+                    ck_rv: rv.0,
+                }));
+            }
+        }
+    };
     let mut transitions = match ctx_mgr
         .begin_message_operation_transitions(
             &ctx_id,
@@ -252,6 +277,11 @@ mod tests {
     use pkcs11_proxy_ng_types::{
         CkAttribute, CkAttributeType, CkAttributeValue, CkMechanismType, CkSessionFlags, CkSlotId,
     };
+
+    /// A provider state as this client would have received it.
+    fn sealed(owner: &ClientContextId, state: &[u8]) -> Vec<u8> {
+        sealed_state::seal(&state.into(), owner).unwrap().expose(<[u8]>::to_vec)
+    }
 
     async fn setup_message_shapes() -> (
         Arc<ContextManager>,
@@ -328,7 +358,7 @@ mod tests {
             Request::new(pkcs11_proxy_ng_proto::SetOperationStateRequest {
                 client_context_id: ctx_id.0.clone(),
                 session_handle: virtual_session.0,
-                operation_state: vec![0xC9, 0xEA, 2],
+                operation_state: sealed(&ctx_id, &[0xC9, 0xEA, 2]),
                 encryption_key_handle: 0,
                 authentication_key_handle: 0,
                 operation_state_null_len: None,
@@ -353,7 +383,7 @@ mod tests {
             Request::new(pkcs11_proxy_ng_proto::SetOperationStateRequest {
                 client_context_id: ctx_id.0.clone(),
                 session_handle: virtual_session.0,
-                operation_state: vec![0xFF],
+                operation_state: sealed(&ctx_id, &[0xFF]),
                 encryption_key_handle: 0,
                 authentication_key_handle: 0,
                 operation_state_null_len: None,
@@ -391,7 +421,7 @@ mod tests {
                 Request::new(pkcs11_proxy_ng_proto::SetOperationStateRequest {
                     client_context_id: ctx_id.0.clone(),
                     session_handle: virtual_session.0,
-                    operation_state: vec![0xC9, 0xEA, 2],
+                    operation_state: sealed(&ctx_id, &[0xC9, 0xEA, 2]),
                     encryption_key_handle,
                     authentication_key_handle,
                     operation_state_null_len: None,
@@ -432,7 +462,7 @@ mod tests {
             Request::new(pkcs11_proxy_ng_proto::SetOperationStateRequest {
                 client_context_id: ctx_id.0.clone(),
                 session_handle: 9_999_999,
-                operation_state: vec![0xC9, 0xEA, 2],
+                operation_state: sealed(&ctx_id, &[0xC9, 0xEA, 2]),
                 encryption_key_handle: 0,
                 authentication_key_handle: 0,
                 operation_state_null_len: None,
@@ -449,7 +479,7 @@ mod tests {
             Request::new(pkcs11_proxy_ng_proto::SetOperationStateRequest {
                 client_context_id: "t7-gone".into(),
                 session_handle: 1,
-                operation_state: vec![0xC9, 0xEA, 2],
+                operation_state: sealed(&ctx_id, &[0xC9, 0xEA, 2]),
                 encryption_key_handle: 0,
                 authentication_key_handle: 0,
                 operation_state_null_len: None,
@@ -497,7 +527,7 @@ mod tests {
             Request::new(pkcs11_proxy_ng_proto::SetOperationStateRequest {
                 client_context_id: ctx_id.0.clone(),
                 session_handle: virtual_session.0,
-                operation_state: vec![0xC9, 0xEA, 2],
+                operation_state: sealed(&ctx_id, &[0xC9, 0xEA, 2]),
                 encryption_key_handle: virtual_encryption_key,
                 authentication_key_handle: virtual_authentication_key,
                 operation_state_null_len: None,
@@ -587,7 +617,7 @@ mod tests {
                     Request::new(pkcs11_proxy_ng_proto::SetOperationStateRequest {
                         client_context_id: ctx_id.0.clone(),
                         session_handle: virtual_session.0,
-                        operation_state: vec![0xC9, 0xEA, 2],
+                        operation_state: sealed(&ctx_id, &[0xC9, 0xEA, 2]),
                         encryption_key_handle,
                         authentication_key_handle,
                         operation_state_null_len: None,
@@ -644,7 +674,7 @@ mod tests {
                 Request::new(pkcs11_proxy_ng_proto::SetOperationStateRequest {
                     client_context_id: ctx_id.0.clone(),
                     session_handle: virtual_session.0,
-                    operation_state: vec![0xC9, 0xEA, 2],
+                    operation_state: sealed(&ctx_id, &[0xC9, 0xEA, 2]),
                     encryption_key_handle: 0,
                     authentication_key_handle: 0,
                     operation_state_null_len: None,

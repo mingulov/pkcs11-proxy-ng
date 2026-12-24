@@ -1394,6 +1394,7 @@ dependencies = [
  "pkcs11-proxy-ng-types",
  "prost",
  "rcgen",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

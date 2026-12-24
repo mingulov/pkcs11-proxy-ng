@@ -95,8 +95,9 @@ async fn operation_state_export_import_end_to_end() {
 
     let blob = client.get_operation_state(session).await.unwrap();
     let bytes = blob.expose(|raw| raw.to_vec());
-    // Mock encoding: 0xC9 0xEA prefix + op byte (Sign = 1).
-    assert_eq!(bytes, vec![0xC9, 0xEA, 0x01]);
+    // The provider's own state (0xC9 0xEA prefix + op byte in the mock) must not
+    // leave the daemon in the clear, because it may hold daemon addresses.
+    assert!(!bytes.windows(2).any(|part| part == [0xC9, 0xEA]));
 
     // Restore onto a fresh session (the restore target must have no
     // active operation); no auxiliary keys needed (wire 0 = no key).
@@ -111,14 +112,32 @@ async fn operation_state_export_import_end_to_end() {
     let signature = client.sign_final(restored).await.unwrap();
     assert!(!signature.is_empty());
 
-    // Negative: a garbage blob is refused loudly, on a session with no
-    // active operation so the blob (not the session state) is blamed.
+    // Refused, on a session without an active operation: garbage, a state that the
+    // provider would accept, a changed state, and the state of another client.
     let probe = client.open_session(slots[0], rw_session_flags()).await.unwrap();
+    let mut changed = bytes.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    for state in [&[0x00][..], &[], &[0xC9, 0xEA, 0x01], &changed] {
+        assert_eq!(
+            client
+                .set_operation_state(
+                    probe,
+                    CkInBuf::Bytes(state),
+                    CkObjectHandle(0),
+                    CkObjectHandle(0),
+                )
+                .await
+                .unwrap_err(),
+            CkRv::SAVED_STATE_INVALID
+        );
+    }
+    let mut other = init_client(&endpoint).await;
+    let foreign = other.open_session(slots[0], rw_session_flags()).await.unwrap();
     assert_eq!(
-        client
+        other
             .set_operation_state(
-                probe,
-                CkInBuf::Bytes(&[0x00]),
+                foreign,
+                CkInBuf::Bytes(&bytes),
                 CkObjectHandle(0),
                 CkObjectHandle(0),
             )
@@ -126,5 +145,6 @@ async fn operation_state_export_import_end_to_end() {
             .unwrap_err(),
         CkRv::SAVED_STATE_INVALID
     );
+    other.finalize().await.unwrap();
     client.finalize().await.unwrap();
 }

@@ -44,6 +44,23 @@ pub(super) fn check_operator_exclusion(
     Ok(())
 }
 
+/// Refuses to generate one-time passwords. The signature would be a
+/// `CK_OTP_SIGNATURE_INFO`: a structure with pointers into the daemon's memory.
+/// Verifying takes only the password and works.
+pub(super) fn check_signature_is_bytes(
+    registry: &MechanismRegistry,
+    mech_type: CkMechanismType,
+) -> Result<(), CkRv> {
+    let standard = matches!(
+        mech_type,
+        CkMechanismType::SECURID | CkMechanismType::HOTP | CkMechanismType::ACTI
+    );
+    if standard || registry.param_shape(mech_type.0) == Some("otp") {
+        return Err(CkRv::MECHANISM_INVALID);
+    }
+    Ok(())
+}
+
 /// The ABIs transport validation decides under (R13): local is this
 /// daemon's compiled native ABI; backend is the in-process provider's
 /// `CK_ULONG` width (the backend FFI runs in this process, so the
