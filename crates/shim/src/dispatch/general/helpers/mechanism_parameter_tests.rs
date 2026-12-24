@@ -4071,6 +4071,7 @@ fn gcm_compat_union_routing() {
     );
 }
 
+#[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
 #[test]
 fn wrap_key_operation_context() {
     // Operation context is load-bearing (S2 §4, R7
@@ -5098,6 +5099,7 @@ fn nested_core_skips_exclusion() {
     }
 }
 
+#[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
 #[test]
 fn production_entry_gathers_global_snapshots() {
     // The pointer-level production entry consumes the R5/R10 snapshot API
@@ -8421,6 +8423,7 @@ fn tls_prf_v1_output_bits() {
 /// fail with `PARAM_INVALID`; truncated extents keep their existing
 /// `PARAM_INVALID` (same RV, now from the router's Flat-deny); exact
 /// native sizes keep routing typed (pinned by the neighboring tests).
+#[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
 #[test]
 fn nested_or_output_inexact_extent_rejected() {
     let registry = tail_shape_matrix_registry();
@@ -8510,6 +8513,7 @@ fn nested_or_output_inexact_extent_rejected() {
 /// F4 alternate-layout rule: the SSL3/TLS12 key-mat union keeps routing
 /// typed at BOTH supported native sizes (the legitimate alternate
 /// layout), while a between-sizes extent rejects.
+#[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
 #[test]
 fn key_mat_union_exact_sizes_stay_typed() {
     let registry = tail_shape_matrix_registry();
@@ -9410,6 +9414,7 @@ fn sp800_108_feedback_v1_iv_null() {
 /// `tls_mac` is scalar (not nested/output): a short image rides
 /// struct-prefix Flat under same-ABI pairs by design (S2 §5 width
 /// rule), pinned below.
+#[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
 #[test]
 fn tail_short_buffers_fail_closed() {
     let registry = tail_shape_matrix_registry();

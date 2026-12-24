@@ -1578,6 +1578,7 @@ mod issue3031_null_e2e {
     /// without the proxy in the middle — and both must equal the
     /// pinned terminating-provider script (AB, CNI follow-up, clean
     /// reinit; never a retained op, never a wedged 0x90).
+    #[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
     #[test]
     #[allow(clippy::unnecessary_cast)] // `as u64` is load-bearing on 32-bit CK_ULONG targets
     fn terminating_dual_and_recover_direct_matches_proxied() {

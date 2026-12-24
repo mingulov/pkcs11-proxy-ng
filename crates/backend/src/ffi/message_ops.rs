@@ -4201,6 +4201,7 @@ mod tests {
     /// S1 defect 1: opaque message params (e.g. a CBC IV) reconstruct into
     /// a daemon-owned byte copy, mirroring the classic-path Iv arm. Client
     /// addresses are never imported.
+    #[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
     #[test]
     fn raw_message_init_reconstructs_daemon_owned_bytes() {
         let param = MessageParameter::Raw(RAW_CBC_IV.to_vec().into());
@@ -4322,6 +4323,7 @@ mod tests {
     /// empty-param Begin/Next/Final sequence returns the same RV + bytes as
     /// direct (NIST SP 800-38A F.2.1 block 2 for the Next part).
     #[cfg(unix)]
+    #[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
     #[test]
     fn raw_cbc_multipart_init_begin_next_final_matches_direct() {
         let _guard = RAW_CBC_TEST_LOCK.lock().unwrap();
@@ -4779,6 +4781,7 @@ mod tests {
             .expect("mechanism validates against default registry")
     }
 
+    #[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
     #[test]
     fn message_init_refuses_struct_shaped_raw_at_last_mile() {
         // Review F-01: a struct image smuggled in as `Raw` must be refused
@@ -4796,6 +4799,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_endian = "little")] // v1 parameter layouts are little-endian
     #[test]
     fn message_init_still_forwards_admitted_byte_buffer_raw() {
         // Positive control for the F-01 backstop: admitted byte-buffer

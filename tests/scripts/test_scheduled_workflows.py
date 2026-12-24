@@ -114,6 +114,12 @@ class RealProviderTests(unittest.TestCase):
         self.assertLess(install, ignored)
         self.assertIn("--ignored", scripts[ignored])
 
+    def test_nightly_runs_the_big_endian_suites(self):
+        steps = load(ROOT / ".github/workflows/nightly.yml")["jobs"]["big-endian"]["steps"]
+        self.assertIn("qemu-user-binfmt", "\n".join(step.get("run", "") for step in steps))
+        self.assertEqual(steps[-1]["run"], "scripts/run-be-qemu-test.sh")
+        self.assertEqual(steps[-1]["env"], {"BE_QEMU_MODE": "host"})
+
     def test_nightly_runs_the_tests_that_need_a_special_provider(self):
         steps = load(ROOT / ".github/workflows/nightly.yml")["jobs"]["special-providers"]["steps"]
         self.assertIn("python3-pykcs11", "\n".join(step.get("run", "") for step in steps))

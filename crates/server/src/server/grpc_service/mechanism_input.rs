@@ -126,7 +126,7 @@ pub fn sanitize_mechanism_input(
     Ok(validated)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_endian = "little"))] // v1 parameter layouts are little-endian
 mod transport_validation_tests {
     use super::*;
     use pkcs11_proxy_ng_types::mechanism_registry::DiscoveryMode;
