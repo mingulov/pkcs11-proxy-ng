@@ -448,6 +448,10 @@ surfaces as `CKR_CRYPTOKI_NOT_INITIALIZED`.
    `kubectl -n <ns> logs deploy/<daemon> | jq -c '. | select(.fields.message | startswith("Backend circuit breaker"))'`.
 4. If breakers are tripping, check backend (HSM) capacity vs.
    `proxy.max_concurrent_backend_calls`.
+5. With `resilience.metrics_socket` set, the same signals are metrics:
+   `curl --unix-socket <socket> http://localhost/metrics`. A growing
+   `pkcs11_proxy_backend_stuck_calls` points at a wedged token;
+   `pkcs11_proxy_breaker_open` with no stuck calls points at overload.
 
 **Recovery.** The shim reconnects after a transient transport failure. For
 persistent errors, inspect the provider and recent changes before deciding
@@ -750,7 +754,7 @@ another program replaces such an object, end the client's login afterwards.
 | Knob | Default | Notes |
 | --- | --- | --- |
 | `resilience.find_result_warn_threshold` | unset (unbounded) | `C_FindObjects` result size above which a pathological-population event is counted and logged; also bounds each filter scan (loud failure past it instead of draining unboundedly). |
-| `resilience.metrics_socket` | unset | Unix-domain metrics endpoint path (mode 0600), serving Prometheus text on `GET /metrics`. |
+| `resilience.metrics_socket` | unset | Unix-domain metrics endpoint path (mode 0600), serving Prometheus text on `GET /metrics`. Besides the request counters it exports `pkcs11_proxy_backend_timeouts_total`, `pkcs11_proxy_breaker_trips_total`, `pkcs11_proxy_backend_stuck_calls`, `pkcs11_proxy_backend_in_flight` and `pkcs11_proxy_breaker_open`; the full list is in the [health contract](../release/health-contract.md). |
 | `resilience.coalesce_attributes` | `false` | Opt-in session-scoped cache of repeated non-secret `C_GetAttributeValue` results. Read-heavy single-writer workloads only — a second writer's mutations are not invalidated. Secret attributes are never cached. Hits/misses surface as `pkcs11_proxy_attr_coalesce_{hits,misses}_total`. |
 
 ### [audit]

@@ -52,6 +52,11 @@ fn prometheus_render_contains_all_series() {
         login_budget_tripped_total: 3,
         attr_coalesce_hits_total: 42,
         attr_coalesce_misses_total: 7,
+        backend_timeouts_total: 13,
+        breaker_trips_total: 17,
+        backend_stuck_calls: 4,
+        backend_in_flight: 200,
+        breaker_open: true,
     };
     let text = render_prometheus(&s);
     assert!(text.contains("pkcs11_proxy_find_objects_total 3\n"));
@@ -76,4 +81,14 @@ fn prometheus_render_contains_all_series() {
     assert!(text.contains("pkcs11_proxy_attr_coalesce_misses_total 7\n"));
     assert!(text.contains("# TYPE pkcs11_proxy_attr_coalesce_hits_total counter"));
     assert!(text.contains("# TYPE pkcs11_proxy_attr_coalesce_misses_total counter"));
+    // Backend guard series
+    for series in [
+        "# TYPE pkcs11_proxy_backend_timeouts_total counter\npkcs11_proxy_backend_timeouts_total 13\n",
+        "# TYPE pkcs11_proxy_breaker_trips_total counter\npkcs11_proxy_breaker_trips_total 17\n",
+        "# TYPE pkcs11_proxy_backend_stuck_calls gauge\npkcs11_proxy_backend_stuck_calls 4\n",
+        "# TYPE pkcs11_proxy_backend_in_flight gauge\npkcs11_proxy_backend_in_flight 200\n",
+        "# TYPE pkcs11_proxy_breaker_open gauge\npkcs11_proxy_breaker_open 1\n",
+    ] {
+        assert!(text.contains(series), "missing {series:?} in:\n{text}");
+    }
 }

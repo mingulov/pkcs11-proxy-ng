@@ -63,6 +63,9 @@ static RATE_LIMIT_REJECTED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static SESSION_QUOTA_REJECTED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static LOGIN_BUDGET_TRIPPED_TOTAL: AtomicU64 = AtomicU64::new(0);
 
+static BACKEND_TIMEOUTS_TOTAL: AtomicU64 = AtomicU64::new(0);
+static BREAKER_TRIPS_TOTAL: AtomicU64 = AtomicU64::new(0);
+
 /// Attribute coalescer cache hits (R2). Incremented by the serving path.
 static ATTR_COALESCE_HITS: AtomicU64 = AtomicU64::new(0);
 /// Attribute coalescer cache misses (R2). Incremented by the serving path.
@@ -160,6 +163,16 @@ pub fn record_login_budget_tripped() {
     LOGIN_BUDGET_TRIPPED_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Record one guarded backend call that outlived its timeout.
+pub fn record_backend_timeout() {
+    BACKEND_TIMEOUTS_TOTAL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Record one call refused by the global circuit breaker.
+pub fn record_breaker_trip() {
+    BREAKER_TRIPS_TOTAL.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Immutable counter snapshot for the metrics endpoint.
 #[derive(Debug, Clone, Copy)]
 pub struct Snapshot {
@@ -176,9 +189,18 @@ pub struct Snapshot {
     pub attr_coalesce_hits_total: u64,
     /// R2 attribute coalescer: cacheable reads that missed and hit the backend.
     pub attr_coalesce_misses_total: u64,
+    pub backend_timeouts_total: u64,
+    pub breaker_trips_total: u64,
+    /// Timed-out calls that are still running in the backend.
+    pub backend_stuck_calls: usize,
+    /// Calls holding a slot of the global budget, stuck ones included.
+    pub backend_in_flight: usize,
+    /// The global breaker is refusing new calls right now.
+    pub breaker_open: bool,
 }
 
 pub fn snapshot() -> Snapshot {
+    use super::grpc_service::service_utils;
     Snapshot {
         find_objects_total: FIND_OBJECTS_TOTAL.load(Ordering::Relaxed),
         find_objects_over_threshold_total: FIND_OBJECTS_OVER_THRESHOLD_TOTAL
@@ -192,6 +214,11 @@ pub fn snapshot() -> Snapshot {
         login_budget_tripped_total: LOGIN_BUDGET_TRIPPED_TOTAL.load(Ordering::Relaxed),
         attr_coalesce_hits_total: ATTR_COALESCE_HITS.load(Ordering::Relaxed),
         attr_coalesce_misses_total: ATTR_COALESCE_MISSES.load(Ordering::Relaxed),
+        backend_timeouts_total: BACKEND_TIMEOUTS_TOTAL.load(Ordering::Relaxed),
+        breaker_trips_total: BREAKER_TRIPS_TOTAL.load(Ordering::Relaxed),
+        backend_stuck_calls: service_utils::stuck_backend_calls(),
+        backend_in_flight: service_utils::backend_in_flight(),
+        breaker_open: service_utils::backend_breaker_open(),
     }
 }
 
@@ -257,5 +284,43 @@ pub fn render_prometheus(s: &Snapshot) -> String {
         "pkcs11_proxy_attr_coalesce_misses_total {}\n",
         s.attr_coalesce_misses_total
     ));
+    for (name, kind, help, value) in [
+        (
+            "backend_timeouts_total",
+            "counter",
+            "Backend calls that outlived proxy.request_timeout_secs.",
+            s.backend_timeouts_total,
+        ),
+        (
+            "breaker_trips_total",
+            "counter",
+            "Calls refused because the global backend-call budget was full.",
+            s.breaker_trips_total,
+        ),
+        (
+            "backend_stuck_calls",
+            "gauge",
+            "Timed-out backend calls that are still running.",
+            s.backend_stuck_calls as u64,
+        ),
+        (
+            "backend_in_flight",
+            "gauge",
+            "Backend calls holding a slot of the global budget.",
+            s.backend_in_flight as u64,
+        ),
+        (
+            "breaker_open",
+            "gauge",
+            "1 while the global backend-call budget is full, else 0.",
+            u64::from(s.breaker_open),
+        ),
+    ] {
+        o.push_str(&format!(
+            "# HELP pkcs11_proxy_{name} {help}\n\
+             # TYPE pkcs11_proxy_{name} {kind}\n\
+             pkcs11_proxy_{name} {value}\n"
+        ));
+    }
     o
 }
