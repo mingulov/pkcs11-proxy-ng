@@ -1704,7 +1704,10 @@ fn template_declares(template: &[CkAttribute], flag: CkAttributeType) -> bool {
         Some(CkAttributeValue::Bytes(raw) | CkAttributeValue::String(raw)) => {
             raw.expose(|raw| raw.first().is_some_and(|&b| b != 0))
         }
-        Some(CkAttributeValue::NestedTemplate(_)) | None => false,
+        // Only a modified client sends a template here, and what a provider reads
+        // from one is unknown: assume the stricter case.
+        Some(CkAttributeValue::NestedTemplate(_)) => flag == CkAttributeType::PRIVATE,
+        None => false,
     })
 }
 
@@ -2336,6 +2339,14 @@ mod tests {
                     value: Some(CkAttributeValue::Bytes(vec![0u8].into())),
                 }],
                 false,
+            ),
+            // Only a modified client can send this.
+            (
+                vec![CkAttribute {
+                    attr_type: CkAttributeType::PRIVATE,
+                    value: Some(CkAttributeValue::NestedTemplate(vec![])),
+                }],
+                true,
             ),
             (vec![], false),
             (
