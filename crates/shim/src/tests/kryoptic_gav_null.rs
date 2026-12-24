@@ -300,6 +300,7 @@ fn kryoptic_gav_null_zero_matches_native() {
     let slot = *backend.get_slot_list(false).expect("slots").first().expect("one slot");
     let flags = CkSessionFlags(CkSessionFlags::SERIAL_SESSION.0 | CkSessionFlags::RW_SESSION.0);
     let session = backend.open_session(slot, flags).expect("native session");
+    #[allow(clippy::unnecessary_cast)] // CK_ULONG has 32 bits on Windows
     let template = [
         (CkAttributeType::CLASS, CkAttributeValue::Ulong(CKO_SECRET_KEY as u64)),
         (CkAttributeType::KEY_TYPE, CkAttributeValue::Ulong(CKK_GENERIC_SECRET as u64)),
