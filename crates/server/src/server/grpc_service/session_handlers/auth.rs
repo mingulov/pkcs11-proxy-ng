@@ -168,7 +168,9 @@ pub(super) async fn login(
             );
             drop(_login_lock);
             let backend = backend_ref.clone();
-            if let Err(rv) = spawn_backend(move || backend.logout(session)).await? {
+            let manager = Arc::clone(ctx_mgr);
+            let logout = move || manager.provider_logout(&*backend, session, slot);
+            if let Err(rv) = spawn_backend(logout).await? {
                 warn!(
                     context_id = %ctx_id.0,
                     rv = rv.0,
@@ -358,12 +360,7 @@ pub(super) async fn logout(
     }
 
     if current_login_state.is_some() && other_login_state.is_some() {
-        let _ = ctx_mgr
-            .get_context(&ctx_id, |ctx| {
-                ctx.login_state.remove(&slot);
-                ctx.contended_slot_login.remove(&slot);
-            })
-            .await;
+        let _ = ctx_mgr.get_context(&ctx_id, |ctx| ctx.login_ended(slot)).await;
         // W1-L13-17: sync the holder index with the release.
         ctx_mgr.note_login_released(&ctx_id, slot);
         // C1: per PKCS#11 §11.6, C_Logout invalidates the application's handles to
@@ -375,17 +372,14 @@ pub(super) async fn logout(
         return Ok(Response::new(pkcs11_proxy_ng_proto::LogoutResponse { ck_rv: CkRv::OK.0 }));
     }
 
+    // In the closure, which runs to its end even if the request times out.
     let backend = backend_ref.clone();
-    let result = spawn_backend(move || backend.logout(session)).await?;
+    let manager = Arc::clone(ctx_mgr);
+    let result = spawn_backend(move || manager.provider_logout(&*backend, session, slot)).await?;
 
     let ck_rv = match result {
         Ok(()) => {
-            let _ = ctx_mgr
-                .get_context(&ctx_id, |ctx| {
-                    ctx.login_state.remove(&slot);
-                    ctx.contended_slot_login.remove(&slot);
-                })
-                .await;
+            let _ = ctx_mgr.get_context(&ctx_id, |ctx| ctx.login_ended(slot)).await;
             // W1-L13-17: sync the holder index with the release.
             ctx_mgr.note_login_released(&ctx_id, slot);
             // C1: per PKCS#11 §11.6, C_Logout invalidates the application's handles to

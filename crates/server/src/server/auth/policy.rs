@@ -462,8 +462,8 @@ impl TokenPolicy {
         token_serial: &str,
         class: CkObjectClass,
     ) -> bool {
-        self.class_grant_matches(identity, token_label, token_serial, |classes| {
-            classes.as_ref().is_none_or(|list| list.contains(&class))
+        self.any_grant_allows(identity, token_label, token_serial, |grant| {
+            grant.classes.as_ref().is_none_or(|list| list.contains(&class))
         })
     }
 
@@ -475,15 +475,15 @@ impl TokenPolicy {
         token_label: &str,
         token_serial: &str,
     ) -> bool {
-        self.class_grant_matches(identity, token_label, token_serial, Option::is_none)
+        self.any_grant_allows(identity, token_label, token_serial, |grant| grant.classes.is_none())
     }
 
-    fn class_grant_matches(
+    fn any_grant_allows(
         &self,
         identity: &AuthenticatedIdentity,
         token_label: &str,
         token_serial: &str,
-        allows: impl Fn(&Option<Vec<CkObjectClass>>) -> bool,
+        allows: impl Fn(&TokenGrant) -> bool,
     ) -> bool {
         if matches!(identity, AuthenticatedIdentity::Unauthenticated) {
             return true;
@@ -499,7 +499,7 @@ impl TokenPolicy {
                 if matching.is_empty() {
                     return true; // no grants matched → no restriction
                 }
-                matching.iter().any(|g| allows(&g.classes))
+                matching.into_iter().any(allows)
             }
         }
     }
@@ -604,26 +604,23 @@ impl TokenPolicy {
         token_serial: &str,
         unique_id: &[u8],
     ) -> bool {
-        if matches!(identity, AuthenticatedIdentity::Unauthenticated) {
-            return true;
-        }
-        if self.allow_all_authenticated {
-            return true;
-        }
-        match self.resolve_access(identity) {
-            None | Some(TokenAccess::All) => true,
-            Some(TokenAccess::Specific(grants)) => {
-                let matching: Vec<&TokenGrant> =
-                    grants.iter().filter(|g| g.matches_token(token_label, token_serial)).collect();
-                if matching.is_empty() {
-                    return true; // no grants matched → no restriction
-                }
-                matching.iter().any(|g| match &g.objects {
-                    None => true, // unrestricted grant permits all objects
-                    Some(list) => list.iter().any(|acl| acl.unique_id.as_slice() == unique_id),
-                })
-            }
-        }
+        self.any_grant_allows(identity, token_label, token_serial, |grant| {
+            grant
+                .objects
+                .as_ref()
+                .is_none_or(|list| list.iter().any(|acl| acl.unique_id.as_slice() == unique_id))
+        })
+    }
+
+    /// Whether the identity is allowed every object on the matched token, for an
+    /// object without a `CKA_UNIQUE_ID`.
+    pub fn allows_every_object(
+        &self,
+        identity: &AuthenticatedIdentity,
+        token_label: &str,
+        token_serial: &str,
+    ) -> bool {
+        self.any_grant_allows(identity, token_label, token_serial, |grant| grant.objects.is_none())
     }
 
     // -----------------------------------------------------------------------

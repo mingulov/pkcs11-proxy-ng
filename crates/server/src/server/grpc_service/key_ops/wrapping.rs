@@ -271,7 +271,7 @@ async fn unwrap_key_impl(
     };
     // P2-13: own the late result until registration adopts the key.
     let (completion_tx, mut completion_owner) =
-        ObjectMintCompletionOwner::arm_for_session(backend_ref, session);
+        ObjectMintCompletionOwner::arm_for_session(ctx_mgr, backend_ref, session);
     let result = spawn_backend(move || {
         let capture = pkcs11_proxy_ng_backend::mint_capture::begin(session);
         let outcome = wrapped_key.expose(|raw| {
@@ -545,10 +545,11 @@ mod tests {
                 &ctx_id,
                 object_vh.0,
                 ObjectMetadata {
-                    unique_id: object_uid.into(),
+                    unique_id: Some(object_uid.into()),
                     class: Some(CkObjectClass::SECRET_KEY),
                     is_token: false,
                 },
+                ctx_mgr.begin_metadata_read(),
             )
             .await;
 

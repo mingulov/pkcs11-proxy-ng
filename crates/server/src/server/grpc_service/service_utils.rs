@@ -13,9 +13,7 @@ use tonic::Status;
 use pkcs11_proxy_ng_types::*;
 
 use super::super::auth::identity::AuthenticatedIdentity;
-use super::super::context_manager::{
-    ClientContextId, ContextManager, LoginState, ObjectMetadata, OperationGuard,
-};
+use super::super::context_manager::{ClientContextId, ContextManager, LoginState, OperationGuard};
 use super::super::handle_map::{BackendHandle, Moment, VirtualHandle};
 use super::HandlerContext;
 
@@ -757,6 +755,9 @@ pub(super) struct MintCompletionOwner<P: LateMintSettlement> {
     /// Session incarnation captured at arm time for object payloads
     /// (P2-13); `None` for session payloads and unbound owners.
     incarnation: Option<u64>,
+    /// For object payloads: a search may have returned a late object already, so
+    /// cached facts must be dropped when the settlement destroys it.
+    context_manager: Option<Arc<ContextManager>>,
     armed_at: Moment,
 }
 
@@ -779,6 +780,7 @@ impl<P: LateMintSettlement> MintCompletionOwner<P> {
             backend: backend.clone(),
             runtime: tokio::runtime::Handle::current(),
             incarnation: None,
+            context_manager: None,
             armed_at: Moment::now(),
         };
         (tx, owner)
@@ -790,6 +792,7 @@ impl<P: LateMintSettlement> MintCompletionOwner<P> {
     /// form; the session form above needs no binding (a late session
     /// close settles a handle nobody else can name).
     pub(super) fn arm_for_session(
+        context_manager: &Arc<ContextManager>,
         backend: &Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend>,
         session: CkSessionHandle,
     ) -> (oneshot::Sender<CkResult<P>>, Self) {
@@ -799,6 +802,7 @@ impl<P: LateMintSettlement> MintCompletionOwner<P> {
             backend: backend.clone(),
             runtime: tokio::runtime::Handle::current(),
             incarnation: backend.session_incarnation(session),
+            context_manager: Some(Arc::clone(context_manager)),
             armed_at: Moment::now(),
         };
         (tx, owner)
@@ -842,6 +846,7 @@ impl<P: LateMintSettlement> MintCompletionOwner<P> {
                     self.backend.clone(),
                     payload,
                     self.incarnation,
+                    self.context_manager.clone(),
                 );
             }
             // Worker still out: the primary is the proxy timeout RV.
@@ -864,6 +869,7 @@ impl<P: LateMintSettlement> MintCompletionOwner<P> {
         backend: Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend>,
         payload: P,
         incarnation: Option<u64>,
+        context_manager: Option<Arc<ContextManager>>,
     ) {
         let mut payload = payload;
         payload.bind_incarnation(incarnation);
@@ -877,7 +883,14 @@ impl<P: LateMintSettlement> MintCompletionOwner<P> {
                 handle = log_handle,
                 "settling late mint result with no consumer"
             );
-            match spawn_backend(move || payload.settle(&*backend)).await {
+            let settle = move || {
+                let result = payload.settle(&*backend);
+                if let Some(context_manager) = context_manager {
+                    context_manager.revoke_authz_generation();
+                }
+                result
+            };
+            match spawn_backend(settle).await {
                 Ok(Ok(())) => {}
                 Ok(Err(rv)) => tracing::warn!(
                     op = P::LABEL,
@@ -911,13 +924,14 @@ impl<P: LateMintSettlement> Drop for MintCompletionOwner<P> {
         let backend = self.backend.clone();
         let runtime = self.runtime.clone();
         let incarnation = self.incarnation;
+        let context_manager = self.context_manager.take();
         self.runtime.spawn(async move {
             // Only a late success settles. A late backend error owns no
             // handle; a dropped sender (worker panic) leaves the outcome
             // unknown, and no blind settlement runs — same terminal
             // semantics as the `Status` path, now explicit.
             if let Ok(Ok(payload)) = rx.await {
-                Self::spawn_settlement(&runtime, backend, payload, incarnation);
+                Self::spawn_settlement(&runtime, backend, payload, incarnation, context_manager);
             }
         });
     }
@@ -1397,8 +1411,9 @@ pub(super) async fn resolve_object_authz_context(
 /// - Identity unavailable → deny (handle 0).
 /// - Session's slot unknown → deny.
 /// - Token info fetch fails → deny.
-/// - `CKA_UNIQUE_ID` absent or empty → deny.
-/// - `allows_object_use` returns false → deny.
+/// - `CKA_UNIQUE_ID` absent or empty and the identity has an `objects` grant → deny.
+/// - `CKA_CLASS` absent and the identity has a `classes` grant → deny.
+/// - `object_permitted` returns false → deny.
 ///
 /// NOTE: enumeration-time filtering of `find_objects` results is implemented
 /// by G3-PR2 (`find_objects` in `object/search.rs`).  This gate covers
@@ -1414,102 +1429,54 @@ pub(super) async fn gate_object_handle(
 ) -> CkObjectHandle {
     let backend_session = CkSessionHandle(backend_session.0 as u64);
 
-    // --- 1+2: Resolve identity and (label, serial) via shared helper ---
-    let Some((identity, label, serial)) =
-        resolve_object_authz_context(ctx, ctx_id, virtual_session).await
-    else {
+    // --- 1. Resolve identity and (label, serial) via shared helper ---
+    let Some(principal) = resolve_object_authz_context(ctx, ctx_id, virtual_session).await else {
         return CkObjectHandle(0); // fail-closed
     };
+    let (identity, label, serial) = &principal;
 
-    // --- 2. Early creator bypass (I3/M1 fix) ---
-    // A principal can always use an object it minted this session (generate /
-    // create / unwrap), even when its backend-assigned CKA_UNIQUE_ID is not in
-    // the pre-configured `objects` grant. This is the minimal, correct ACL
-    // inheritance: creator-owns-what-it-mints.
-    //
-    // The check is EARLY (before the metadata fetch) so that uid-only deployments
-    // avoid the entire C_GetAttributeValue round-trip for created objects (M1).
-    //
-    // The check is per-context: context B's created_objects set is independent
-    // of A's, so B is still gated by its own policy for any object it did NOT
-    // mint. A recycled virtual handle cannot inherit created-status because the
-    // removal hooks that evict object_metadata also evict created_objects.
-    if ctx.context_manager.object_was_created_here(ctx_id, virtual_object).await {
-        if !ctx.token_policy.per_class_active() {
-            // No class gate: creator bypass is unconditional. No metadata fetch
-            // needed for uid-only deployments (M1 — no overhead for creators).
-            return backend_object;
-        }
-        // Class gate is active (I3 fix): fetch metadata for the class check only;
-        // the uid check is still skipped (creator-owns-what-it-mints for uid).
-        let fetched =
-            super::authorization::fetch_object_metadata(ctx, backend_session, backend_object).await;
-        if let Some(ref m) = fetched {
-            ctx.context_manager.cache_object_metadata(ctx_id, virtual_object, m.clone()).await;
-        }
-        return match fetched {
-            Some(meta)
-                if meta.class.is_some_and(|c| {
-                    ctx.token_policy.allows_class(&identity, &label, &serial, c)
-                }) =>
-            {
-                backend_object
-            }
-            // fail-closed: class denied, class unknown (None), or metadata fetch failed
-            _ => CkObjectHandle(0),
-        };
+    // --- 2. Nothing to check ---
+    // A client can always use an object that it created, although an `objects`
+    // grant cannot list its provider-assigned CKA_UNIQUE_ID in advance (I3). That
+    // holds for this client only, and until its login ends (see `login_ended`).
+    let created = ctx.context_manager.object_was_created_here(ctx_id, virtual_object).await;
+    let policy = &ctx.token_policy;
+    if policy.allows_every_class(identity, label, serial)
+        && (created || policy.allows_every_object(identity, label, serial))
+    {
+        return backend_object;
     }
 
-    // --- 3. Resolve ObjectMetadata from cache or backend (non-created objects) ---
+    // --- 3. Resolve ObjectMetadata from cache or backend ---
     // Session objects are cached for the lifetime of the virtual handle;
     // token objects are cached gated by the authz generation (W1-L13-18:
     // cross-client backend handle recycling immunity via revocation).
-    let meta: Option<ObjectMetadata> =
-        ctx.context_manager.object_metadata(ctx_id, virtual_object).await;
-    let meta = match meta {
+    let meta = match ctx.context_manager.object_metadata(ctx_id, virtual_object).await {
         Some(cached) => cached,
         None => {
-            // Cache miss: fetch uid + class + token in one C_GetAttributeValue call.
-            let fetched =
+            let read = ctx.context_manager.begin_metadata_read();
+            let Some(fetched) =
                 super::authorization::fetch_object_metadata(ctx, backend_session, backend_object)
-                    .await;
-            // cache_object_metadata tags token objects with the current
-            // authz generation (W1-L13-18).
-            if let Some(ref m) = fetched {
-                ctx.context_manager.cache_object_metadata(ctx_id, virtual_object, m.clone()).await;
-            }
-            match fetched {
-                Some(m) => m,
-                None => return CkObjectHandle(0), // fail-closed
-            }
+                    .await
+            else {
+                return CkObjectHandle(0); // fail-closed
+            };
+            ctx.context_manager
+                .cache_object_metadata(ctx_id, virtual_object, fetched.clone(), read)
+                .await;
+            fetched
         }
     };
 
-    // Fail-closed: absent or empty CKA_UNIQUE_ID on a real object → deny.
-    if meta.unique_id.is_empty() {
-        return CkObjectHandle(0);
+    // --- 4. Policy check ---
+    // Constant-work deny: substitute the NOT-FOUND sentinel. The handler
+    // forwards handle 0 to the backend which returns CKR_OBJECT_HANDLE_INVALID,
+    // IDENTICAL to a genuinely-nonexistent object. No log, no audit, no metric.
+    if super::authorization::object_permitted(policy, &principal, &meta, created) {
+        backend_object
+    } else {
+        CkObjectHandle(0)
     }
-
-    // --- 4. Policy checks ---
-    // Per-object uid check (opt-in; pass-through when no objects grant configured).
-    if !meta
-        .unique_id
-        .expose(|raw| ctx.token_policy.allows_object_use(&identity, &label, &serial, raw))
-    {
-        // Constant-work deny: substitute the NOT-FOUND sentinel. The handler
-        // forwards handle 0 to the backend which returns CKR_OBJECT_HANDLE_INVALID,
-        // IDENTICAL to a genuinely-nonexistent object. No log, no audit, no metric.
-        return CkObjectHandle(0);
-    }
-    // Per-class check (opt-in; skipped when no classes grant is configured).
-    // M2: class is Option — None is fail-closed when per_class_active() (deny).
-    if ctx.token_policy.per_class_active()
-        && !meta.class.is_some_and(|c| ctx.token_policy.allows_class(&identity, &label, &serial, c))
-    {
-        return CkObjectHandle(0);
-    }
-
-    backend_object
 }
 
 /// [`resolve_session_and_object`] for a key handle.
@@ -1683,30 +1650,41 @@ pub(super) async fn resolve_session_and_two_objects(
 /// object, whose handle persists across the application's sessions and must NOT
 /// be evicted on session close. The bool may arrive as a typed `Bool`, a raw
 /// `CK_BBOOL` byte, or a ulong, so all encodings are accepted (B2).
+///
+/// If the template is not clear, the provider may make a session object. Then this
+/// is `false`: a handle that outlives its object could name another one.
 pub(super) fn template_declares_token_object(template: &[CkAttribute]) -> bool {
-    template_declares(template, CkAttributeType::TOKEN)
+    let is_true = |attr: &CkAttribute| match &attr.value {
+        Some(CkAttributeValue::Bool(b)) => *b,
+        Some(CkAttributeValue::Ulong(u)) => {
+            (*u as std::ffi::c_ulong).to_ne_bytes().first().is_some_and(|&b| b != 0)
+        }
+        Some(CkAttributeValue::Bytes(raw) | CkAttributeValue::String(raw)) => {
+            raw.expose(|raw| raw.first().is_some_and(|&b| b != 0))
+        }
+        Some(CkAttributeValue::NestedTemplate(_)) | None => false,
+    };
+    let mut values =
+        template.iter().filter(|attr| attr.attr_type == CkAttributeType::TOKEN).peekable();
+    values.peek().is_some() && values.all(is_true)
 }
 
 /// True when `template` declares `CKA_PRIVATE` as a true value — i.e. a private
 /// object, which natively requires the calling application to be logged in.
-/// Accepts every bool encoding (`Bool`, raw `CK_BBOOL` byte, ulong) exactly
-/// like [`template_declares_token_object`] (D6(1)).
+/// Accepts every bool encoding (`Bool`, raw `CK_BBOOL` byte, ulong), because the
+/// provider gets the same bytes from each. If the template is not clear, this is
+/// `true`, the stricter case (D6(1)).
 pub(super) fn template_declares_private_object(template: &[CkAttribute]) -> bool {
-    template_declares(template, CkAttributeType::PRIVATE)
-}
-
-/// Whether any `flag` entry is true. The value may arrive in any wire type, and
-/// the provider gets the same bytes from each.
-fn template_declares(template: &[CkAttribute], flag: CkAttributeType) -> bool {
-    template.iter().filter(|attr| attr.attr_type == flag).any(|attr| match &attr.value {
+    let is_private = |attr: &&CkAttribute| attr.attr_type == CkAttributeType::PRIVATE;
+    template.iter().filter(is_private).any(|attr| match &attr.value {
         Some(CkAttributeValue::Bool(b)) => *b,
         Some(CkAttributeValue::Ulong(u)) => *u != 0,
         Some(CkAttributeValue::Bytes(raw) | CkAttributeValue::String(raw)) => {
             raw.expose(|raw| raw.first().is_some_and(|&b| b != 0))
         }
         // Only a modified client sends a template here, and what a provider reads
-        // from one is unknown: assume the stricter case.
-        Some(CkAttributeValue::NestedTemplate(_)) => flag == CkAttributeType::PRIVATE,
+        // from one is unknown.
+        Some(CkAttributeValue::NestedTemplate(_)) => true,
         None => false,
     })
 }
@@ -2189,7 +2167,7 @@ pub(super) async fn register_session_object_handle(
                 ctx.record_session_object(session, virtual_object);
             }
             // Minting: the creating context can always use what it generated.
-            ctx.created_objects.insert(virtual_object);
+            ctx.record_created(virtual_object, started);
             if let Some(private) = is_private {
                 ctx.object_private.insert(virtual_object, private);
             }
@@ -2235,8 +2213,8 @@ pub(super) async fn register_session_object_pair(
                 ctx.record_session_object(session, second);
             }
             // Minting: the creating context can always use both generated keys.
-            ctx.created_objects.insert(first);
-            ctx.created_objects.insert(second);
+            ctx.record_created(first, started);
+            ctx.record_created(second, started);
             ctx.object_private.insert(first, first_is_private);
             ctx.object_private.insert(second, second_is_private);
             (first.0, second.0)
@@ -2255,18 +2233,39 @@ pub(super) async fn register_session_handle(
         .await
 }
 
+/// Register what a search in `virtual_session` returned.
+///
+/// The number of a private session object may go to a token object after a logout.
+/// The old handle dies with its session, so such a token object gets a new one.
 pub(super) async fn register_object_handles(
-    ctx_mgr: &Arc<ContextManager>,
+    ctx: &HandlerContext,
     ctx_id: &ClientContextId,
-    session: VirtualHandle,
-    backend_handles: &[CkObjectHandle],
+    virtual_session: u64,
+    session: CkSessionHandle,
+    objects: &[CkObjectHandle],
 ) -> Option<Vec<u64>> {
-    ctx_mgr
-        .get_context(ctx_id, |ctx| {
-            backend_handles
-                .iter()
-                .map(|handle| ctx.register_object(session, BackendHandle(handle.0)).0)
-                .collect()
+    let virtual_session = VirtualHandle(virtual_session);
+    let outdated: Vec<(CkObjectHandle, VirtualHandle)> = ctx
+        .context_manager
+        .get_context(ctx_id, |c| {
+            let old = |object: &CkObjectHandle| {
+                let handle = BackendHandle(object.0);
+                Some((*object, c.outdated_session_object(virtual_session, handle)?))
+            };
+            objects.iter().filter_map(old).collect()
+        })
+        .await?;
+    for (object, old) in outdated {
+        if backend_object_token_state(ctx, session, object).await == Some(true) {
+            ctx.context_manager.get_context(ctx_id, |c| c.forget_object(old)).await;
+        }
+    }
+    ctx.context_manager
+        .get_context(ctx_id, |c| {
+            let register = |object: &CkObjectHandle| {
+                c.register_object(virtual_session, BackendHandle(object.0)).0
+            };
+            objects.iter().map(register).collect()
         })
         .await
 }
@@ -2378,7 +2377,7 @@ mod tests {
             for byte in [0u8, 1] {
                 for value in [
                     CkAttributeValue::Bool(byte == 1),
-                    CkAttributeValue::Ulong(byte.into()),
+                    CkAttributeValue::Ulong(u64::from_ne_bytes([byte; 8])),
                     CkAttributeValue::Bytes(vec![byte].into()),
                     CkAttributeValue::String(vec![byte].into()),
                 ] {
@@ -2386,6 +2385,28 @@ mod tests {
                     assert_eq!(declares(&template), byte == 1, "{template:?}");
                 }
             }
+        }
+    }
+
+    /// Providers differ in which of several values they use, and read only the first
+    /// byte of a long one. A handle that outlives its object could name another one.
+    #[test]
+    fn only_a_clear_template_declares_a_token_object() {
+        let no_first_byte = u64::from_ne_bytes([0, 1, 1, 1, 1, 1, 1, 0]);
+        let yes = CkAttributeValue::Bool(true);
+        let no = CkAttributeValue::Bool(false);
+        for (values, expected) in [
+            (vec![], false),
+            (vec![Some(yes.clone()), Some(yes.clone())], true),
+            (vec![Some(yes.clone()), Some(no.clone())], false),
+            (vec![Some(no), Some(yes.clone())], false),
+            (vec![Some(yes), None], false),
+            (vec![Some(CkAttributeValue::Bytes(vec![0, 1].into()))], false),
+            (vec![Some(CkAttributeValue::Ulong(no_first_byte))], false),
+        ] {
+            let attribute = |value| CkAttribute { attr_type: CkAttributeType::TOKEN, value };
+            let template: Vec<_> = values.into_iter().map(attribute).collect();
+            assert_eq!(template_declares_token_object(&template), expected, "{template:?}");
         }
     }
 
@@ -3848,6 +3869,122 @@ mod tests {
         );
     }
 
+    fn no_clients() -> Arc<ContextManager> {
+        Arc::new(ContextManager::new(Duration::from_secs(60), 0))
+    }
+
+    /// A client with a class grant cancels C_CreateObject. A search in another thread
+    /// returns the new token key before the cleanup destroys it. What was read about
+    /// that key must not count for the object that gets its number.
+    #[tokio::test]
+    async fn a_late_destroy_drops_what_a_search_learned() {
+        use pkcs11_proxy_ng_backend::{MockBackend, mock::MockAttributeSlot};
+        let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![]));
+        mock.set_handle_recycling(true);
+        mock.initialize().unwrap();
+        let backend: Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend> = mock.clone();
+        let flags = CkSessionFlags::RW_SESSION | CkSessionFlags::SERIAL_SESSION;
+        let session = mock.open_session(CkSlotId(0), flags).unwrap();
+        let slot = crate::server::slot_map::BackendSlotId(CkSlotId(0));
+        let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(60), 0));
+        ctx_mgr.register_slot(slot).await;
+        ctx_mgr.cache_token_info(slot, "MockToken".into(), "0001".into());
+        let client = ctx_mgr.create_context(Some(IDENTITY.into())).await.unwrap();
+        let virtual_session = ctx_mgr
+            .get_context(&client, |c| c.register_session(BackendHandle(session.0), slot).0)
+            .await
+            .unwrap();
+        let mut ctx = HandlerContext::for_test(&ctx_mgr, &backend);
+        ctx.token_policy = per_class_policy(IDENTITY, "MockToken", vec!["secret_key"]);
+        let is_token_object_of = |object, class: CkObjectClass| {
+            let class = MockAttributeSlot::Value(CkAttributeValue::Ulong(class.0));
+            mock.set_attribute(object, CkAttributeType::CLASS, class);
+            let token = MockAttributeSlot::Value(CkAttributeValue::Bool(true));
+            mock.set_attribute(object, CkAttributeType::TOKEN, token);
+        };
+
+        // The handler of C_CreateObject, cancelled while the provider works.
+        let (tx, owner) = ObjectMintCompletionOwner::arm_for_session(&ctx_mgr, &backend, session);
+        drop(owner);
+        let capture = pkcs11_proxy_ng_backend::mint_capture::begin(session);
+        let late = mock.create_object(session, Some(&[])).unwrap();
+        let captured = capture.captured();
+        drop(capture);
+        is_token_object_of(late, CkObjectClass::SECRET_KEY);
+        // A search in another thread returns the key, and the client uses it.
+        let found = register_object_handles(&ctx, &client, virtual_session, session, &[late])
+            .await
+            .unwrap()[0];
+        let (_, used) =
+            resolve_session_and_object(&ctx, &client, virtual_session, found).await.unwrap();
+        assert_eq!(used, late, "setup: the grant allows this key");
+        // The background task destroys the key. A denied object gets the number.
+        tx.send(Ok(LateMintedObjects::from_captured(session, [late], &captured)))
+            .expect("settler awaiting");
+        while mock.live_object_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(mock.create_object(session, Some(&[])).unwrap(), late, "setup: number reused");
+        is_token_object_of(late, CkObjectClass::PRIVATE_KEY);
+
+        let (_, used) =
+            resolve_session_and_object(&ctx, &client, virtual_session, found).await.unwrap();
+        assert_eq!(used, CkObjectHandle(0), "the grant denies private keys");
+    }
+
+    /// A client may use what it created until its login ends, also if the creation was
+    /// still running at that moment: the number may name another object already.
+    #[tokio::test]
+    async fn an_object_created_across_the_end_of_a_login_has_no_created_status() {
+        let mgr = Arc::new(ContextManager::new(Duration::from_secs(300), 0));
+        let ctx_id = mgr.create_context(None).await.unwrap();
+        let slots = [BackendSlotId(CkSlotId(1)), BackendSlotId(CkSlotId(2))];
+        let sessions = mgr
+            .get_context(&ctx_id, |ctx| {
+                slots.map(|slot| ctx.register_session(BackendHandle(slot.0.0), slot))
+            })
+            .await
+            .unwrap();
+        let before = Moment::now();
+        mgr.get_context(&ctx_id, |ctx| ctx.login_ended(slots[0])).await;
+        let after = Moment::now();
+
+        let cases =
+            [(sessions[0], before, false), (sessions[0], after, true), (sessions[1], before, true)];
+        for (case, (session, started, created)) in cases.into_iter().enumerate() {
+            let number = |n: u64| CkObjectHandle(case as u64 * 10 + n);
+            let one = register_session_object_handle(
+                &mgr,
+                &ctx_id,
+                session,
+                number(1),
+                true,
+                None,
+                started,
+            )
+            .await;
+            let (public, private) = register_session_object_pair(
+                &mgr,
+                &ctx_id,
+                session,
+                number(2),
+                true,
+                false,
+                number(3),
+                true,
+                true,
+                started,
+            )
+            .await
+            .unwrap();
+            for object in [one, public, private] {
+                assert_ne!(object, 0);
+                let known = mgr.object_was_created_here(&ctx_id, object).await;
+                assert_eq!(known, created, "case {case}");
+            }
+        }
+    }
+
     // --- I3/M1: created-object class-gate + no-metadata-fetch for uid-only ---
 
     /// I3 fix: a principal confined to SECRET_KEY objects cannot use a
@@ -4807,7 +4944,8 @@ mod tests {
 
         // Timed-out mint: arm (capturing incarnation A), mint the late
         // object, then stay armed through the error arm and Drop.
-        let (tx, mut owner) = ObjectMintCompletionOwner::arm_for_session(&backend, session);
+        let (tx, mut owner) =
+            ObjectMintCompletionOwner::arm_for_session(&no_clients(), &backend, session);
         let minted = mock.create_object(session, Some(&[])).unwrap();
         owner.settle_on_error();
         assert!(owner.completion.is_some(), "pending worker must stay armed");
@@ -4852,7 +4990,8 @@ mod tests {
         let backend: Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend> = mock.clone();
         let session = mock.open_session(CkSlotId(0), CkSessionFlags::SERIAL_SESSION).unwrap();
 
-        let (tx, mut owner) = ObjectMintCompletionOwner::arm_for_session(&backend, session);
+        let (tx, mut owner) =
+            ObjectMintCompletionOwner::arm_for_session(&no_clients(), &backend, session);
         // Handler shape: capture begun before the mint.
         let capture = pkcs11_proxy_ng_backend::mint_capture::begin(session);
         let minted = mock.create_object(session, Some(&[])).unwrap();
@@ -4893,7 +5032,8 @@ mod tests {
         let backend: Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend> = mock.clone();
         let session = mock.open_session(CkSlotId(0), CkSessionFlags::SERIAL_SESSION).unwrap();
 
-        let (tx, mut owner) = ObjectMintCompletionOwner::arm_for_session(&backend, session);
+        let (tx, mut owner) =
+            ObjectMintCompletionOwner::arm_for_session(&no_clients(), &backend, session);
         // Handler shape: capture begun BEFORE the mint, so the
         // payload binds the mint's own lifetime atomically.
         let capture = pkcs11_proxy_ng_backend::mint_capture::begin(session);

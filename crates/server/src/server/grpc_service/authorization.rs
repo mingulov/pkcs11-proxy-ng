@@ -212,7 +212,7 @@ async fn resolve_uid_for_extract(
     // Fast path: metadata already in cache — session objects per-handle,
     // token objects while their authz generation is current (W1-L13-18).
     if let Some(cached) = ctx.context_manager.object_metadata(ctx_id, virtual_object).await {
-        return Some(cached.unique_id);
+        return cached.unique_id;
     }
 
     // Cache miss: resolve backend handles in one context lock.
@@ -230,11 +230,11 @@ async fn resolve_uid_for_extract(
     let backend_object_bh = bo_opt?;
     let backend_object = CkObjectHandle(backend_object_bh.0 as u64);
 
-    let fetched = fetch_object_metadata(ctx, backend_session, backend_object).await;
-    if let Some(ref m) = fetched {
-        ctx.context_manager.cache_object_metadata(ctx_id, virtual_object, m.clone()).await;
-    }
-    fetched.map(|m| m.unique_id)
+    let read = ctx.context_manager.begin_metadata_read();
+    let fetched = fetch_object_metadata(ctx, backend_session, backend_object).await?;
+    let unique_id = fetched.unique_id.clone();
+    ctx.context_manager.cache_object_metadata(ctx_id, virtual_object, fetched, read).await;
+    unique_id
 }
 
 /// Per-mechanism authorization gate (G3-PR3 Task 3, ADR-0012).
@@ -380,24 +380,39 @@ pub(super) async fn enforce_context_owner<T>(
     }
 }
 
+/// Whether the grants of `identity` allow using the object. `created`: this client
+/// created it, so an `objects` grant does not have to list it.
+pub(super) fn object_permitted(
+    policy: &crate::server::auth::policy::TokenPolicy,
+    (identity, label, serial): &(AuthenticatedIdentity, String, String),
+    object: &ObjectMetadata,
+    created: bool,
+) -> bool {
+    let id_allowed = created
+        || match &object.unique_id {
+            Some(id) => id.expose(|raw| policy.allows_object_use(identity, label, serial, raw)),
+            None => policy.allows_every_object(identity, label, serial),
+        };
+    let class_allowed = match object.class {
+        Some(class) => policy.allows_class(identity, label, serial, class),
+        None => policy.allows_every_class(identity, label, serial),
+    };
+    id_allowed && class_allowed
+}
+
 /// Fetch object metadata (`CKA_UNIQUE_ID`, `CKA_CLASS`, `CKA_TOKEN`) from the
-/// backend in a single `C_GetAttributeValue` round-trip.
+/// backend.
 ///
-/// Uses a 3-element template. `CKA_CLASS` (always 8 bytes on 64-bit) and
-/// `CKA_TOKEN` (always 1 byte — `CK_BBOOL`) have known fixed sizes and are
-/// pre-allocated so real FFI backends fill them in the first call.
-/// `CKA_UNIQUE_ID` is variable-length and may require a second call if the
-/// first call (size-probe) does not fill it (FFI backends); mock-style backends
-/// fill it directly.
+/// The first call asks for all three. `CKA_CLASS` (a ulong) and `CKA_TOKEN` (one
+/// byte) have a known size, so real FFI backends fill them at once. They only
+/// report the size of `CKA_UNIQUE_ID` and need a second call for its value;
+/// mock-style backends fill it directly. Providers for PKCS#11 2.40 do not know
+/// `CKA_UNIQUE_ID`: they are asked again for the other two alone, because not every
+/// provider fills those when it rejects one attribute.
 ///
-/// Returns `None` (fail-closed) when:
-/// - The backend call fails with a non-transient error.
-/// - `CKA_UNIQUE_ID` is absent, sensitive, or empty.
-/// - Transport or timeout error.
-///
-/// `CKA_CLASS` absence or parse failure does NOT cause `None` (M2): the returned
-/// `ObjectMetadata.class` is `None` in that case. Class-confined gates treat
-/// a `None` class as fail-closed (deny); uid-only deployments are unaffected.
+/// What the provider does not tell is `None` in the result, and the grants decide
+/// what that means (see [`object_permitted`]). Returns `None` when the object or
+/// session is gone and on every other error.
 ///
 /// The unique-id bytes are **not** logged.
 ///
@@ -409,38 +424,32 @@ pub(super) async fn fetch_object_metadata(
     object: CkObjectHandle,
 ) -> Option<ObjectMetadata> {
     let backend = ctx.backend.clone();
-    let result = spawn_backend(move || -> CkResult<Option<ObjectMetadata>> {
-        // One 3-element template: UNIQUE_ID (size-probe/None), CLASS (pre-alloc
-        // Ulong), TOKEN (pre-alloc 1-byte Bytes). CLASS and TOKEN have known
-        // sizes and will be filled in this first call by all conforming backends.
+    let result = spawn_backend(move || -> CkResult<ObjectMetadata> {
+        let attribute = |attr_type, value| CkAttribute { attr_type, value };
         let mut template = [
-            CkAttribute { attr_type: CkAttributeType::UNIQUE_ID, value: None },
-            CkAttribute {
-                attr_type: CkAttributeType::CLASS,
-                value: Some(CkAttributeValue::Ulong(0)),
-            },
-            CkAttribute {
-                attr_type: CkAttributeType::TOKEN,
-                value: Some(CkAttributeValue::Bytes(vec![0u8; 1].into())),
-            },
+            attribute(CkAttributeType::CLASS, Some(CkAttributeValue::Ulong(0))),
+            attribute(CkAttributeType::TOKEN, Some(CkAttributeValue::Bytes(vec![0u8; 1].into()))),
+            attribute(CkAttributeType::UNIQUE_ID, None),
         ];
-
-        match backend.get_attribute_value(session, object, &mut template) {
-            Ok(()) => {}
-            // Any of the three attributes being absent/sensitive, or invalid
-            // session/object handle — not usable; fail-closed.
-            Err(
-                CkRv::ATTRIBUTE_TYPE_INVALID
-                | CkRv::ATTRIBUTE_SENSITIVE
-                | CkRv::OBJECT_HANDLE_INVALID
-                | CkRv::SESSION_HANDLE_INVALID,
-            ) => return Ok(None),
+        let has_id = match backend.get_attribute_value(session, object, &mut template) {
+            Ok(()) => true,
+            Err(CkRv::ATTRIBUTE_TYPE_INVALID | CkRv::ATTRIBUTE_SENSITIVE) => false,
             Err(rv) => return Err(rv),
+        };
+        let [class, token, unique_id] = &mut template;
+        if !has_id {
+            let mut known = [
+                attribute(CkAttributeType::CLASS, Some(CkAttributeValue::Ulong(0))),
+                attribute(
+                    CkAttributeType::TOKEN,
+                    Some(CkAttributeValue::Bytes(vec![0u8; 1].into())),
+                ),
+            ];
+            backend.get_attribute_value(session, object, &mut known)?;
+            [*class, *token] = known;
         }
 
-        // Parse CLASS — tolerate absent/unparseable (M2): uid-only deployments must not
-        // fail on a missing class attribute. Class-confined gates treat None as fail-closed.
-        let class: Option<CkObjectClass> = match template[1].value.take() {
+        let class = match class.value.take() {
             Some(CkAttributeValue::Ulong(u)) => Some(CkObjectClass(u)),
             Some(CkAttributeValue::Bytes(ref bytes)) if bytes.len() == 8 => {
                 let arr: [u8; 8] = bytes.expose(|raw| raw[..8].try_into().unwrap());
@@ -450,11 +459,11 @@ pub(super) async fn fetch_object_metadata(
                 let arr: [u8; 4] = bytes.expose(|raw| raw[..4].try_into().unwrap());
                 Some(CkObjectClass(u32::from_ne_bytes(arr) as u64))
             }
-            _ => None, // M2: CLASS absent or unrecognised → None, not fail-closed here
+            _ => None,
         };
 
         // Parse TOKEN (absent → session object; any non-zero byte → token object).
-        let is_token = match template[2].value.take() {
+        let is_token = match token.value.take() {
             Some(CkAttributeValue::Bool(b)) => b,
             Some(CkAttributeValue::Bytes(bytes)) => {
                 bytes.expose(|raw| raw.first().is_some_and(|&b| b != 0))
@@ -464,43 +473,29 @@ pub(super) async fn fetch_object_metadata(
             None | Some(_) => false,
         };
 
-        // UNIQUE_ID: mock-style backends fill it in the first call; FFI backends
-        // need a pre-allocated buffer (Call 2).
-        if let Some(CkAttributeValue::Bytes(bytes)) = template[0].value.take()
-            && !bytes.is_empty()
-        {
-            return Ok(Some(ObjectMetadata { unique_id: bytes, class, is_token }));
-        }
-
-        // Call 2: provide a pre-allocated 256-byte buffer for UNIQUE_ID.
-        let mut uid_template = [CkAttribute {
-            attr_type: CkAttributeType::UNIQUE_ID,
-            value: Some(CkAttributeValue::Bytes(vec![0u8; 256].into())),
-        }];
-        match backend.get_attribute_value(session, object, &mut uid_template) {
-            Ok(()) => {}
-            Err(
-                CkRv::ATTRIBUTE_TYPE_INVALID
-                | CkRv::ATTRIBUTE_SENSITIVE
-                | CkRv::BUFFER_TOO_SMALL
-                | CkRv::OBJECT_HANDLE_INVALID
-                | CkRv::SESSION_HANDLE_INVALID,
-            ) => return Ok(None),
-            Err(rv) => return Err(rv),
-        }
-        match uid_template[0].value.take() {
-            Some(CkAttributeValue::Bytes(bytes)) if !bytes.is_empty() => {
-                Ok(Some(ObjectMetadata { unique_id: bytes, class, is_token }))
+        let mut id = unique_id.value.take();
+        if has_id && !matches!(&id, Some(CkAttributeValue::Bytes(bytes)) if !bytes.is_empty()) {
+            let buffer = CkAttributeValue::Bytes(vec![0u8; 256].into());
+            let mut template = [attribute(CkAttributeType::UNIQUE_ID, Some(buffer))];
+            match backend.get_attribute_value(session, object, &mut template) {
+                Ok(()) => id = template[0].value.take(),
+                Err(
+                    CkRv::ATTRIBUTE_TYPE_INVALID
+                    | CkRv::ATTRIBUTE_SENSITIVE
+                    | CkRv::BUFFER_TOO_SMALL,
+                ) => id = None,
+                Err(rv) => return Err(rv),
             }
-            _ => Ok(None),
         }
+        let unique_id = match id {
+            Some(CkAttributeValue::Bytes(bytes)) if has_id && !bytes.is_empty() => Some(bytes),
+            _ => None,
+        };
+        Ok(ObjectMetadata { unique_id, class, is_token })
     })
     .await;
     // Collapse transport/timeout errors to None (fail-closed).
-    match result {
-        Ok(Ok(opt)) => opt,
-        _ => None,
-    }
+    result.ok()?.ok()
 }
 
 #[cfg(test)]
@@ -1334,7 +1329,7 @@ mod tests {
             let result = fetch_object_metadata(&ctx, session, object).await;
             let meta = result.expect("must return metadata when all attrs present");
             assert_eq!(
-                meta.unique_id,
+                meta.unique_id.unwrap(),
                 SecretBytes::new(uid),
                 "uid must match the registered value"
             );
@@ -1343,21 +1338,22 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn returns_none_when_uid_attr_type_invalid() {
-            let (mock, session, object) = mock_with_session_and_object();
-            mock.set_attribute(object, CkAttributeType::UNIQUE_ID, MockAttributeSlot::InvalidType);
-            let ctx = make_ctx(mock);
-            let result = fetch_object_metadata(&ctx, session, object).await;
-            assert!(result.is_none(), "CKR_ATTRIBUTE_TYPE_INVALID must map to None");
+        async fn an_object_without_a_unique_id_still_has_its_class() {
+            for unavailable in [MockAttributeSlot::InvalidType, MockAttributeSlot::Sensitive] {
+                let (mock, session, object) = mock_with_session_and_object();
+                mock.set_attribute(object, CkAttributeType::UNIQUE_ID, unavailable);
+                let ctx = make_ctx(mock);
+                let meta = fetch_object_metadata(&ctx, session, object).await.unwrap();
+                assert_eq!(meta.unique_id, None);
+                assert_eq!(meta.class, Some(CkObjectClass::SECRET_KEY));
+            }
         }
 
         #[tokio::test]
-        async fn returns_none_when_uid_attr_sensitive() {
+        async fn returns_none_for_an_object_that_is_gone() {
             let (mock, session, object) = mock_with_session_and_object();
-            mock.set_attribute(object, CkAttributeType::UNIQUE_ID, MockAttributeSlot::Sensitive);
-            let ctx = make_ctx(mock);
-            let result = fetch_object_metadata(&ctx, session, object).await;
-            assert!(result.is_none(), "CKR_ATTRIBUTE_SENSITIVE must map to None");
+            mock.destroy_object(session, object).unwrap();
+            assert!(fetch_object_metadata(&make_ctx(mock), session, object).await.is_none());
         }
 
         #[tokio::test]
@@ -1389,23 +1385,39 @@ mod tests {
 
             let ctx_mgr = Arc::new(ContextManager::new(std::time::Duration::from_secs(300), 0));
             let ctx_id = ctx_mgr.create_context(None).await.unwrap();
+            let [session, token] = ctx_mgr
+                .get_context(&ctx_id, |ctx| {
+                    [1, 2]
+                        .map(|n| ctx.map_test_object(crate::server::handle_map::BackendHandle(n)).0)
+                })
+                .await
+                .unwrap();
 
             let session_meta = ObjectMetadata {
-                unique_id: b"ses-uid".to_vec().into(),
+                unique_id: Some(b"ses-uid".to_vec().into()),
                 class: Some(CkObjectClass::SECRET_KEY),
                 is_token: false,
             };
-            ctx_mgr.cache_object_metadata(&ctx_id, 1, session_meta.clone()).await;
-            let cached = ctx_mgr.object_metadata(&ctx_id, 1).await;
+            ctx_mgr
+                .cache_object_metadata(
+                    &ctx_id,
+                    session,
+                    session_meta.clone(),
+                    ctx_mgr.begin_metadata_read(),
+                )
+                .await;
+            let cached = ctx_mgr.object_metadata(&ctx_id, session).await;
             assert!(cached.is_some(), "session object metadata must be cached");
 
             let token_meta = ObjectMetadata {
-                unique_id: b"tok-uid".to_vec().into(),
+                unique_id: Some(b"tok-uid".to_vec().into()),
                 class: Some(CkObjectClass::SECRET_KEY),
                 is_token: true,
             };
-            ctx_mgr.cache_object_metadata(&ctx_id, 2, token_meta).await;
-            let cached_token = ctx_mgr.object_metadata(&ctx_id, 2).await;
+            ctx_mgr
+                .cache_object_metadata(&ctx_id, token, token_meta, ctx_mgr.begin_metadata_read())
+                .await;
+            let cached_token = ctx_mgr.object_metadata(&ctx_id, token).await;
             assert!(
                 cached_token.is_some(),
                 "token object metadata must be cached within the generation"
@@ -1413,11 +1425,11 @@ mod tests {
 
             ctx_mgr.revoke_authz_generation();
             assert!(
-                ctx_mgr.object_metadata(&ctx_id, 2).await.is_none(),
+                ctx_mgr.object_metadata(&ctx_id, token).await.is_none(),
                 "revocation must invalidate cached token metadata"
             );
             assert!(
-                ctx_mgr.object_metadata(&ctx_id, 1).await.is_some(),
+                ctx_mgr.object_metadata(&ctx_id, session).await.is_some(),
                 "revocation must not evict session-object entries"
             );
         }
@@ -1464,7 +1476,7 @@ mod tests {
             // M2: must return Some (not None) even though CLASS cannot be parsed.
             let meta = result.expect("M2: unrecognised CLASS format must NOT fail the fetch");
             assert_eq!(
-                meta.unique_id,
+                meta.unique_id.unwrap(),
                 SecretBytes::new(uid),
                 "uid must still be populated when CLASS unrecognised"
             );

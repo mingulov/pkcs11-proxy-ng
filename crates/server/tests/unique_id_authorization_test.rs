@@ -455,3 +455,143 @@ async fn unrestricted_policy_performs_no_metadata_fetch() {
         "unrestricted policy must not read object metadata"
     );
 }
+
+async fn log_in(c: &mut Client) {
+    let login = LoginRequest {
+        client_context_id: c.context.clone(),
+        session_handle: c.session,
+        user_type: CkUserType::User as u64,
+        pin: Some(b"1234".to_vec()),
+    };
+    assert_eq!(c.rpc.login(login).await.unwrap().into_inner().ck_rv, CkRv::OK.0);
+}
+
+async fn log_out(c: &mut Client) {
+    let logout = LogoutRequest { client_context_id: c.context.clone(), session_handle: c.session };
+    assert_eq!(c.rpc.logout(logout).await.unwrap().into_inner().ck_rv, CkRv::OK.0);
+}
+
+/// `C_Logout` ends the life of handles to private objects, and the provider may
+/// give their numbers to other objects, as openCryptoki does. A handle from before
+/// must not reach an object that the grant denies.
+async fn old_handle_does_not_reach_a_denied_object(grant: RichGrantConfig, created: bool) {
+    let f = fixture(grant).await;
+    f.backend.set_handle_recycling(true);
+    let mut c = open(&f, false).await;
+    let (wrapping, _) = mapped_object(&f, &c, CkObjectClass::SECRET_KEY, Some(UID_A)).await;
+    let (key, _) = mapped_object(&f, &c, CkObjectClass::SECRET_KEY, Some(UID_A)).await;
+    let old = if created {
+        mint_session_object(&mut c).await
+    } else {
+        mapped_object(&f, &c, CkObjectClass::SECRET_KEY, Some(UID_A)).await.0
+    };
+    assert_eq!(wrap_embedded(&mut c, wrapping, key, old).await, CkRv::OK.0);
+    let number = resolve_native(&f, &c, old).await;
+    log_in(&mut c).await;
+    log_out(&mut c).await;
+    log_in(&mut c).await;
+    // The mock keeps its objects at C_Logout. Do what the provider does.
+    let session = CkSessionHandle(c.native_session);
+    f.backend.destroy_object(session, CkObjectHandle(number)).unwrap();
+    let attribute = |attr_type, value| CkAttribute { attr_type, value: Some(value) };
+    let denied = [
+        attribute(CkAttributeType::CLASS, CkAttributeValue::Ulong(CkObjectClass::PRIVATE_KEY.0)),
+        attribute(CkAttributeType::TOKEN, CkAttributeValue::Bool(true)),
+        attribute(CkAttributeType::PRIVATE, CkAttributeValue::Bool(true)),
+        attribute(CkAttributeType(ORACLE_UNIQUE_ID), CkAttributeValue::Bytes(vec![UID_B].into())),
+    ];
+    let denied = f.backend.create_object(session, Some(&denied)).unwrap();
+    assert_eq!(denied.0, number, "setup: number reused");
+    assert_eq!(
+        wrap_embedded(&mut c, wrapping, key, old).await,
+        CkRv::OBJECT_HANDLE_INVALID.0,
+        "the grant denies the object that the old handle names now"
+    );
+}
+
+fn secret_key_grant() -> RichGrantConfig {
+    RichGrantConfig { classes: Some(vec!["CKO_SECRET_KEY".into()]), objects: None, ..uid_grant() }
+}
+
+#[tokio::test]
+async fn objects_grant_holds_for_own_handles_after_logout() {
+    old_handle_does_not_reach_a_denied_object(uid_grant(), true).await;
+}
+
+#[tokio::test]
+async fn classes_grant_holds_for_old_handles_after_logout() {
+    old_handle_does_not_reach_a_denied_object(secret_key_grant(), false).await;
+}
+
+/// A logout by one client ends the provider's login for all of them.
+#[tokio::test]
+async fn objects_grant_holds_after_the_logout_of_another_client() {
+    let f = fixture(uid_grant()).await;
+    let mut c = open(&f, false).await;
+    let (wrapping, _) = mapped_object(&f, &c, CkObjectClass::SECRET_KEY, Some(UID_A)).await;
+    let (key, _) = mapped_object(&f, &c, CkObjectClass::SECRET_KEY, Some(UID_A)).await;
+    let own = mint_session_object(&mut c).await;
+    assert_eq!(wrap_embedded(&mut c, wrapping, key, own).await, CkRv::OK.0);
+    let mut other = open(&f, true).await;
+    log_in(&mut other).await;
+    log_out(&mut other).await;
+    assert_eq!(
+        wrap_embedded(&mut c, wrapping, key, own).await,
+        CkRv::OBJECT_HANDLE_INVALID.0,
+        "the number may name an object that the grant denies"
+    );
+}
+
+/// Providers for PKCS#11 2.40, such as SoftHSM2, have no `CKA_UNIQUE_ID`. Only an
+/// `objects` grant needs it.
+#[tokio::test]
+async fn classes_grant_works_without_unique_ids() {
+    let f = fixture(secret_key_grant()).await;
+    let mut c = open(&f, false).await;
+    let (secret, _) = mapped_object(&f, &c, CkObjectClass::SECRET_KEY, None).await;
+    let (private, _) = mapped_object(&f, &c, CkObjectClass::PRIVATE_KEY, None).await;
+    assert_eq!(wrap_embedded(&mut c, secret, secret, secret).await, CkRv::OK.0);
+    assert_eq!(
+        wrap_embedded(&mut c, secret, secret, private).await,
+        CkRv::OBJECT_HANDLE_INVALID.0,
+        "the grant denies this class"
+    );
+}
+
+#[tokio::test]
+async fn a_grant_for_one_identity_leaves_others_alone() {
+    let f = fixture(uid_grant()).await;
+    let mut c = open(&f, true).await;
+    let (key, _) = mapped_object(&f, &c, CkObjectClass::SECRET_KEY, None).await;
+    assert_eq!(wrap_embedded(&mut c, key, key, key).await, CkRv::OK.0);
+}
+
+/// Generating domain parameters makes an object of the class
+/// `CKO_DOMAIN_PARAMETERS`, although the template does not have to say so.
+#[tokio::test]
+async fn classes_grant_covers_parameter_generation() {
+    let parameters = RichGrantConfig {
+        classes: Some(vec!["CKO_DOMAIN_PARAMETERS".into()]),
+        ..secret_key_grant()
+    };
+    for (grant, expected) in
+        [(secret_key_grant(), CkRv::ATTRIBUTE_VALUE_INVALID), (parameters, CkRv::OK)]
+    {
+        let f = fixture(grant).await;
+        let mut c = open(&f, false).await;
+        // CKM_DSA_PARAMETER_GEN to CKM_DSA_FIPS_G_GEN, with the ones for DH.
+        for mechanism in 0x2000..=0x2005 {
+            let mechanism =
+                CkMechanism { mechanism_type: CkMechanismType(mechanism), params: None };
+            let generate = GenerateKeyRequest {
+                client_context_id: c.context.clone(),
+                session_handle: c.session,
+                mechanism: Some(Mechanism::try_from(&mechanism).unwrap()),
+                template: vec![],
+                template_null: false,
+            };
+            let rv = c.rpc.generate_key(generate).await.unwrap().into_inner().ck_rv;
+            assert_eq!(rv, expected.0, "{mechanism:?}");
+        }
+    }
+}

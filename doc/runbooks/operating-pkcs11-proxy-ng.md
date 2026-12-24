@@ -719,12 +719,24 @@ At least one of `[listener.local]` / `[listener.remote]` must be configured.
 | `auth.policy.identity` | (required) | `uid=<n>` (Unix `peer_cred`) or `x509:spki=<hex>` / legacy `x509:issuer=<dn>;subject=<dn>` (mTLS). Must be producible by a configured authenticated listener; duplicates rejected. |
 | `auth.policy.tokens` | (required) | `"all"` (or `"*"` alias) for blanket access, or a list of bare selectors (`"label:X"`, `"serial:Y"`) and/or rich grant tables (rows below; the forms mix). |
 | `auth.policy.tokens.token` | (required in a rich grant) | Token selector, same syntax as bare strings. |
-| `auth.policy.tokens.classes` | all | Object-class allow-list (e.g. `secret_key`, `private_key`). Absent = all classes. Applies to using objects and to creating them, including by unwrap and decapsulate. With a class list, templates for unwrap, derive, encapsulate and decapsulate must name `CKA_CLASS`. |
+| `auth.policy.tokens.classes` | all | Object-class allow-list (e.g. `secret_key`, `private_key`, `domain_parameters`). Absent = all classes. Applies to using objects and to creating them, including by unwrap and decapsulate. With a class list, templates for unwrap, derive, encapsulate and decapsulate must name `CKA_CLASS`, and so must the template of every additional key of an SP 800-108 derivation. |
 | `auth.policy.tokens.mechanisms` | all | Mechanism allow-list (e.g. `CKM_AES_GCM`). Absent = all mechanisms. |
 | `auth.policy.tokens.extract` | `allow` | `allow` or `deny` extraction of sensitive key material. |
-| `auth.policy.tokens.objects` | all | `CKA_UNIQUE_ID` allow-list (bare hex strings or rich `{ id, extract }` tables). Absent = all objects. Requires a v3.0+ backend; refused with any `auth = "none"` listener (silently inert there). |
+| `auth.policy.tokens.objects` | all | `CKA_UNIQUE_ID` allow-list (bare hex strings or rich `{ id, extract }` tables). Absent = all objects. A client can also use objects that it created itself, but only until its login on the token ends: by `C_Logout` or because its last session closes. Requires a v3.0+ backend; refused with any `auth = "none"` listener (silently inert there). |
 | `auth.policy.tokens.objects.id` | (required in a rich object entry) | `CKA_UNIQUE_ID` as hex bytes. |
 | `auth.policy.tokens.objects.extract` | inherit | Per-object `allow`/`deny` override. Absent = inherit the grant-level extract policy. |
+
+Put all limits for one token into one grant. If several grants of an identity
+match a token, `classes`, `mechanisms` and `objects` are looked up separately, and
+a grant without one of these lists lifts that limit. For `extract`, a `deny` in any
+of these grants wins, unless an `objects` entry for that object has its own
+`extract`.
+
+If another program deletes or replaces objects on the token while a client is
+logged in, end that client's login (`C_Logout`, or restart the client) afterwards.
+Some providers, such as openCryptoki, give the handle number of a deleted key to a
+new one. The client could then use the new key through its old handle, although its
+grant denies it.
 
 ### [mechanisms]
 

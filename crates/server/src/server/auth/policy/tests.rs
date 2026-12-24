@@ -1203,8 +1203,15 @@ fn parse_class_error_lists_vendor_defined() {
     assert_eq!(parse_class("vendor_defined").unwrap(), CkObjectClass::VENDOR_DEFINED);
     assert_eq!(parse_class("CKO_VENDOR_DEFINED").unwrap(), CkObjectClass::VENDOR_DEFINED);
     let err = parse_class("not_a_class").unwrap_err();
-    for name in ["data", "certificate", "public_key", "private_key", "secret_key", "vendor_defined"]
-    {
+    for name in [
+        "data",
+        "certificate",
+        "public_key",
+        "private_key",
+        "secret_key",
+        "domain_parameters",
+        "vendor_defined",
+    ] {
         assert!(err.contains(name), "error must list '{name}': {err}");
     }
 }
@@ -1214,6 +1221,24 @@ fn parse_mechanism_named_forms() {
     assert_eq!(parse_mechanism("CKM_AES_GCM").unwrap(), CkMechanismType::AES_GCM);
     assert_eq!(parse_mechanism("CKM_RSA_PKCS").unwrap(), CkMechanismType::RSA_PKCS);
     assert_eq!(parse_mechanism("CKM_ECDSA_SHA256").unwrap(), CkMechanismType::ECDSA_SHA256);
+}
+
+/// Every name in the grant list must mean the mechanism with that number.
+#[test]
+fn parse_mechanism_knows_tls_derivation_and_parameter_generation() {
+    for (name, number) in [
+        ("CKM_TLS_MASTER_KEY_DERIVE", 0x375),
+        ("CKM_TLS_KEY_AND_MAC_DERIVE", 0x376),
+        ("CKM_TLS_MASTER_KEY_DERIVE_DH", 0x377),
+        ("CKM_DSA_PARAMETER_GEN", 0x2000),
+        ("CKM_DH_PKCS_PARAMETER_GEN", 0x2001),
+        ("CKM_X9_42_DH_PARAMETER_GEN", 0x2002),
+        ("CKM_DSA_PROBABILISTIC_PARAMETER_GEN", 0x2003),
+        ("CKM_DSA_SHAWE_TAYLOR_PARAMETER_GEN", 0x2004),
+        ("CKM_DSA_FIPS_G_GEN", 0x2005),
+    ] {
+        assert_eq!(parse_mechanism(name), Ok(CkMechanismType(number)), "{name}");
+    }
 }
 
 #[test]
@@ -2029,4 +2054,44 @@ fn sustained_unique_legacy_peers_keep_warned_set_bounded() {
         super::warned_legacy_len() <= super::LOG_DEDUP_CAP,
         "WARNED_LEGACY must stay bounded under sustained unique peers"
     );
+}
+
+/// An object without a `CKA_UNIQUE_ID` is off limits only for identities whose
+/// grants list objects.
+#[test]
+fn allows_every_object_unless_the_matching_grants_list_objects() {
+    use crate::config::{
+        AuthConfig, ExtractPolicyConfig, GrantSpec, ObjectAclSpec, PolicyEntry, RichGrantConfig,
+        TokenAccessSpec,
+    };
+    let policy = TokenPolicy::from_config(&AuthConfig {
+        allow_all_authenticated: false,
+        anonymous_principal: None,
+        policy: [
+            (1, Some(vec![ObjectAclSpec::Bare("a1".into())]), None),
+            (2, None, Some(vec!["secret_key".to_string()])),
+        ]
+        .into_iter()
+        .map(|(uid, objects, classes)| PolicyEntry {
+            identity: format!("uid={uid}"),
+            tokens: TokenAccessSpec::Specific(vec![GrantSpec::Rich(RichGrantConfig {
+                token: "label:Prod".into(),
+                classes,
+                mechanisms: None,
+                extract: ExtractPolicyConfig::Allow,
+                objects,
+            })]),
+        })
+        .chain([PolicyEntry {
+            identity: "uid=3".into(),
+            tokens: TokenAccessSpec::All("all".into()),
+        }])
+        .collect(),
+    })
+    .unwrap();
+    for (uid, every_object, every_class) in [(1, false, true), (2, true, false), (3, true, true)] {
+        let identity = AuthenticatedIdentity::PeerCred { uid };
+        assert_eq!(policy.allows_every_object(&identity, "Prod", "1"), every_object, "uid={uid}");
+        assert_eq!(policy.allows_every_class(&identity, "Prod", "1"), every_class, "uid={uid}");
+    }
 }
