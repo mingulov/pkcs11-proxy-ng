@@ -333,9 +333,7 @@ lower it to fit a change — add tests instead.
 tree): fuzzing covers the wire and TOML decoders, the native mechanism
 conversion, and one forged reply per shim call; the daemon's request
 handlers and native provider outputs are outside the fuzz corpus.
-`fuzz_mechanism_ffi` skips legacy SKIPJACK and KEA values whose declared
-length exceeds the buffer (see `has_known_overlong_length`). Nightly runs a
-90 s/target smoke, with longer campaigns on demand. Kani covers the
+Nightly runs a 90 s/target smoke, with longer campaigns on demand. Kani covers the
 types crate only (31 harnesses over bounded models); registry-query
 and proto proofs were attempted and removed as CBMC-intractable (see
 `kani_proofs.rs`), leaving those edges to fuzzing. Miri runs three

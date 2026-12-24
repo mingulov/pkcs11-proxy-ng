@@ -17,7 +17,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use pkcs11_proxy_ng_backend::ffi::fuzz_support::{
-    exercise_mechanism_to_ffi, fuzz_validate_mechanism, has_known_overlong_length,
+    exercise_mechanism_to_ffi, fuzz_validate_mechanism,
 };
 use pkcs11_proxy_ng_proto::pkcs11_proxy_ng::v1 as proto;
 use pkcs11_proxy_ng_types::CkMechanism;
@@ -26,9 +26,6 @@ use prost::Message;
 fuzz_target!(|data: &[u8]| {
     let Ok(wire) = proto::Mechanism::decode(data) else { return };
     let Ok(mechanism) = CkMechanism::try_from(&wire) else { return };
-    if mechanism.params.as_ref().is_some_and(has_known_overlong_length) {
-        return;
-    }
     if let Ok(validated) = fuzz_validate_mechanism(&mechanism) {
         let _ = exercise_mechanism_to_ffi(&validated);
     }

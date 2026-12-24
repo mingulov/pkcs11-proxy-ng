@@ -3013,9 +3013,11 @@ fn mechanism_to_ffi_at_depth(
             // strict agreement (`check_shared_len_agreement`), and a
             // directly-constructed legacy value with mismatched legs
             // converts with the length following leg A (pinned by
-            // `reconstruct_kea_derive_legacy_mismatch_uses_a`).
+            // `reconstruct_kea_derive_legacy_mismatch_uses_a`), unless leg B
+            // is shorter than that.
             let random_a = input_leg(&p.random_a_presence)?;
             let random_b = input_leg(&p.random_b_presence)?;
+            random_b.must_hold(random_a.len)?;
             let public_data = input_leg(&p.public_data_presence)?;
             let kea = Box::new(cryptoki_sys::CK_KEA_DERIVE_PARAMS {
                 isSender: if p.is_sender { cryptoki_sys::CK_TRUE } else { cryptoki_sys::CK_FALSE },
@@ -3567,16 +3569,21 @@ fn mechanism_to_ffi_at_depth(
             // strict agreement (`check_shared_len_agreement`), and a
             // directly-constructed legacy value with mismatched legs
             // converts with the length following PrimeP (pinned by
-            // `reconstruct_skipjack_private_wrap_legacy_mismatch_uses_prime_p`).
-            // `ulPasswordLen` stays scalar-authoritative (pinned).
+            // `reconstruct_skipjack_private_wrap_legacy_mismatch_uses_prime_p`),
+            // unless BaseG is shorter than that.
+            // `ulPasswordLen` stays scalar-authoritative (pinned) within the
+            // password that was sent.
+            let password_len = narrow_wire_ulong(p.password_length)?;
             let password = input_leg(&p.password_presence)?;
+            password.must_hold(password_len)?;
             let public_data = input_leg(&p.public_data_presence)?;
             let random_a = input_leg(&p.random_a_presence)?;
             let prime_p = input_leg(&p.prime_p_presence)?;
             let base_g = input_leg(&p.base_g_presence)?;
+            base_g.must_hold(prime_p.len)?;
             let subprime_q = input_leg(&p.subprime_q_presence)?;
             let sj = Box::new(cryptoki_sys::CK_SKIPJACK_PRIVATE_WRAP_PARAMS {
-                ulPasswordLen: narrow_wire_ulong(p.password_length)?,
+                ulPasswordLen: password_len,
                 pPassword: password.ptr,
                 ulPublicDataLen: public_data.len,
                 pPublicData: public_data.ptr,
@@ -3680,6 +3687,18 @@ struct InputLeg {
     backing: Zeroizing<Vec<u8>>,
     ptr: *mut u8,
     len: cryptoki_sys::CK_ULONG,
+}
+
+impl InputLeg {
+    /// Checks a length that does not come from this leg itself. The provider
+    /// reads `declared` bytes, so a leg that is not NULL must hold as many.
+    /// Only a malformed message says otherwise.
+    fn must_hold(&self, declared: cryptoki_sys::CK_ULONG) -> CkResult<()> {
+        if !self.ptr.is_null() && (self.backing.len() as u64) < declared as u64 {
+            return Err(CkRv::MECHANISM_PARAM_INVALID);
+        }
+        Ok(())
+    }
 }
 
 /// Reconstruct one S2 §6 input byte-leg from its presence peer.

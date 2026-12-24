@@ -211,7 +211,8 @@ pub(crate) fn null_bit_to_wire(is_null: bool) -> Option<bool> {
 /// (Enforced here at version-threaded decode only: transport
 /// validation sees version-blind domain values, so a validator-side
 /// check would newly reject legal v0 traffic with mismatched legacy
-/// lengths.)
+/// lengths. For v0 the backend refuses only a length that is larger than
+/// the bytes behind it.)
 pub(crate) fn check_shared_len_agreement(version: u32, legs: &[&PointerBytes]) -> Result<(), CkRv> {
     if version != MECHANISM_PARAMETER_TRANSPORT_VERSION {
         return Ok(());
