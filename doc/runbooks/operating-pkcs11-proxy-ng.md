@@ -769,7 +769,7 @@ another program replaces such an object, end the client's login afterwards.
 
 | Knob | Default | Notes |
 | --- | --- | --- |
-| `audit.dir` | unset (disabled) | Directory for rotated JSONL audit logs + anchor. Unset = audit off. Enabled audit with an `auth = "none"` listener requires `auth.anonymous_principal` (else refuse-to-start). |
+| `audit.dir` | unset (disabled) | Directory for rotated JSONL audit logs + anchor ([verifying them](#8e-verifying-the-audit-log)). Unset = audit off. Enabled audit with an `auth = "none"` listener requires `auth.anonymous_principal` (else refuse-to-start). |
 | `audit.signing_key` | unset (hash-chain only) | Ed25519 private-key file (raw 32-byte seed) for signed checkpoints. Loaded, never generated. |
 | `audit.rotate_max_bytes` | `67108864` (64 MiB) | Rotation size trigger. Must be > 0. |
 | `audit.rotate_keep_files` | `10` | Retained rotated files. Must be > 0. |
@@ -792,6 +792,100 @@ another program replaces such an object, end the client's login afterwards.
 | Knob | Default | Notes |
 | --- | --- | --- |
 | `test_hooks.control_socket` | unset (inert) | Hook-gated control endpoint path (mode 0600) for fault-injection tests. Requires a `native-owner-test-hooks` build; default builds fail closed. |
+
+## 8e. Verifying the audit log
+
+`pkcs11-proxy-ng-cli audit verify <dir>` checks the files in `audit.dir`. It
+reads them from disk and does not contact the daemon.
+
+**Verify a stopped daemon's directory, or a copy taken after it stopped.** The
+daemon updates `audit.anchor.json` only at a checkpoint (every 100 records,
+every `audit.checkpoint_interval_secs` when a signing key is set), at a
+rotation and at shutdown. A running daemon, or one that was killed, usually
+has records newer than the anchor, and the check then fails as shown below
+although nothing was tampered with.
+
+Pass the public key to check the checkpoint signatures. It is the public half
+of the 32-byte seed in `audit.signing_key`; derive it where the seed already
+is, and keep it somewhere the daemon host cannot change:
+
+```bash
+{ printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; cat audit.key; } |
+  openssl pkey -inform DER -pubout -outform DER | tail -c 32 |
+  od -An -tx1 -v | tr -d ' \n'
+```
+
+A log that passes:
+
+```text
+$ pkcs11-proxy-ng-cli audit verify audit --public-key-hex "$PUB"
+Audit directory: audit
+  files       : 1
+  records     : 12
+  seq range   : 0..=11
+  chain_ok    : true
+  anchor      : matches
+  gaps        : 0
+  checkpoints : 2 verified, 0 failed
+  dropped     : 0
+OK
+```
+
+The same log after one record was edited (a failed `C_Login`, `ck_rv` 160,
+rewritten to 0). The report goes to stdout, the last line to stderr:
+
+```text
+Audit directory: audit
+  files       : 1
+  records     : 12
+  seq range   : 0..=11
+  chain_ok    : false
+  anchor      : MISMATCH
+  gaps        : 0
+  checkpoints : 1 verified, 1 failed
+  dropped     : 0
+Error: "audit verify: hash chain is broken"
+```
+
+A removed record also shows in `gaps`, with the missing numbers listed:
+
+```text
+  records     : 3
+  seq range   : 0..=3
+  chain_ok    : false
+  anchor      : MISMATCH
+  gaps        : 1
+  gap seqs    : [2]
+  checkpoints : 1 verified, 1 failed
+  dropped     : 0
+```
+
+A wrong public key leaves `anchor : matches` and fails every checkpoint. A line
+that is not a record stops the check before any report:
+
+```text
+Error: "audit verify failed: malformed audit record: audit/audit.jsonl:5: expected ident at line 1 column 2"
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | All checks passed (`OK`). |
+| `1` | A check failed, or the directory or a file could not be read or parsed. |
+| `2` | Wrong command line. |
+
+What `OK` does not prove:
+
+- An existing but empty directory passes, with `records : 0`. Check the record
+  count and that you named the right directory.
+- Without `--public-key-hex` no signature is checked. The hash chain and anchor
+  are unkeyed, so anyone who can write the directory can recompute them.
+- Records at the end of the log can be removed without detection, even with a
+  key, by also rewriting the anchor: checkpoints past the new end are ignored.
+  Records removed from the start look like normal rotation pruning. Ship the
+  log or its checkpoints to another host, and compare `seq range` with what you
+  saw there.
+- `dropped` above 0 does not fail the check: data-plane records are fail-open,
+  and a sentinel record counts the lost ones.
 
 ## 9. Known limitations
 
