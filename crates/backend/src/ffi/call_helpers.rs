@@ -454,8 +454,7 @@ impl FfiBackend {
     }
 
     /// Evict one session's mechanism-cache entries: every family slot
-    /// plus the last-Init marker. Shared by single-session close and
-    /// the per-slot loop below so both stay O(families)-per-session.
+    /// plus the last-Init marker, in O(families).
     fn evict_session_mech_entries(
         mech_cache: &dashmap::DashMap<(u64, OperationFamily), super::ffi_conversion::FfiMechanism>,
         last_init_family: &dashmap::DashMap<u64, OperationFamily>,
@@ -487,25 +486,6 @@ impl FfiBackend {
                 sessions.remove(&session.0);
             }
             self.slot_sessions.remove_if(&slot, |_, sessions| sessions.is_empty());
-        }
-    }
-
-    /// Drop all `mech_cache` entries belonging to sessions on `slot_id`,
-    /// and remove those session-slot mappings. Called from
-    /// `C_CloseAllSessions` so the underlying lib's session invalidation
-    /// is reflected in our Rust-owned caches.
-    pub(super) fn drop_mech_cache_for_slot(&self, slot_id: CkSlotId) {
-        // O(sessions-on-slot): take the slot's session set from the reverse
-        // index, then evict exactly those sessions' entries — every family
-        // slot plus the last-Init marker — from the mechanism cache and
-        // the forward map — no full scan of every open session (L4), and no
-        // per-session full scan either (W1-L13-16).
-        let Some((_, sessions)) = self.slot_sessions.remove(&slot_id.0) else {
-            return;
-        };
-        for session in sessions {
-            Self::evict_session_mech_entries(&self.mech_cache, &self.last_init_family, session);
-            self.session_slot_map.remove(&session);
         }
     }
 

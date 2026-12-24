@@ -3460,46 +3460,6 @@ mod tests {
     }
 
     #[test]
-    fn drop_mech_cache_for_slot_evicts_only_that_slots_sessions() {
-        // L4: per-slot eviction drops exactly the sessions open on the target
-        // slot (resolved via the reverse index) and leaves other slots intact.
-        let (backend, _functions) = backend_with_finalize(Some(finalize_ok));
-        for (session, slot) in [(7u64, 11u64), (8, 11), (9, 22)] {
-            let mechanism = CkMechanism { mechanism_type: CkMechanismType::RSA_PKCS, params: None };
-            backend.mech_cache.insert(
-                (session, OperationFamily::Sign),
-                ffi_conversion::mechanism_to_ffi(&ffi_conversion::validated_mechanism_for_tests(
-                    &mechanism,
-                ))
-                .unwrap(),
-            );
-            backend.remember_session_slot(CkSessionHandle(session as u64), CkSlotId(slot as u64));
-        }
-        // Session 7 holds a second family slot: per-slot eviction must drop
-        // every family of the evicted sessions, not just one entry.
-        backend.mech_cache.insert(
-            (7, OperationFamily::Encrypt),
-            ffi_conversion::mechanism_to_ffi(&ffi_conversion::validated_mechanism_for_tests(
-                &CkMechanism { mechanism_type: CkMechanismType::RSA_PKCS, params: None },
-            ))
-            .unwrap(),
-        );
-
-        backend.drop_mech_cache_for_slot(CkSlotId(11));
-
-        for evicted in [7u64, 8] {
-            assert!(!backend.mech_cache.contains_key(&(evicted, OperationFamily::Sign)));
-            assert!(backend.session_slot_map.get(&evicted).is_none());
-        }
-        assert!(!backend.mech_cache.contains_key(&(7, OperationFamily::Encrypt)));
-        assert!(backend.mech_cache.contains_key(&(9, OperationFamily::Sign)));
-        assert_eq!(backend.session_slot_map.get(&9).as_deref(), Some(&22));
-        // The emptied slot-11 reverse entry is pruned; slot 22 still maps to {9}.
-        assert!(backend.slot_sessions.get(&11).is_none());
-        assert!(backend.slot_sessions.get(&22).is_some());
-    }
-
-    #[test]
     fn drop_mech_cache_session_evicts_all_families_only_for_that_session() {
         // W1-L13-16 pin: single-session eviction drops every family slot
         // plus the last-Init marker of exactly that session; sibling
