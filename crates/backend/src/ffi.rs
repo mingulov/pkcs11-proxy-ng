@@ -22,6 +22,9 @@ pub(crate) mod ffi_conversion;
 // trait/entries (typed/`None` test mechanisms pass the local backstop).
 #[cfg(test)]
 pub(crate) use ffi_conversion::mechanism::validated_mechanism_for_tests;
+#[doc(hidden)]
+#[path = "ffi/fuzz_support.rs"]
+pub mod fuzz_support;
 #[path = "ffi/interface_caps.rs"]
 mod interface_caps;
 #[path = "ffi/kem_ops.rs"]

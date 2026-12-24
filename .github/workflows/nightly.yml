@@ -469,15 +469,20 @@ jobs:
             --skip oracle_retains_init_root_across_native_calls --test-threads=1
 
   # ── Fuzz smoke (cargo-fuzz, libFuzzer) ────────────────────────────────────
-  # Short time-boxed smoke over the five harnesses in fuzz/fuzz_targets:
+  # Short time-boxed smoke over the eight harnesses in fuzz/fuzz_targets:
   # width translation, registry TOML, attribute proto edge, mechanism
-  # wire edge, and the pre-decode wire scanner. Any crash fails the job
-  # and uploads the artifact for triage. Longer campaigns run on demand
-  # locally (see doc/development.md).
+  # wire edge, the pre-decode wire scanner, native mechanism memory, the
+  # daemon configuration, and daemon responses in the shim. Any crash fails
+  # the job and uploads the artifact for triage. Longer campaigns run on
+  # demand locally (see doc/development.md).
   fuzz-smoke:
-    name: Fuzz smoke (5 targets x 90 s)
+    name: Fuzz smoke (8 targets x 90 s)
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 75
+    env:
+      FUZZ_TARGETS: >-
+        fuzz_width fuzz_registry fuzz_attribute fuzz_protected_decode
+        fuzz_mechanism fuzz_mechanism_ffi fuzz_daemon_config fuzz_shim_response
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -500,22 +505,24 @@ jobs:
 
       - name: Seed corpora from checked-in seeds
         run: |
-          for target in fuzz_width fuzz_registry fuzz_attribute fuzz_protected_decode fuzz_mechanism; do
+          for target in ${FUZZ_TARGETS}; do
             mkdir -p "fuzz/corpus/$target"
             cp fuzz/seeds/$target/* "fuzz/corpus/$target/"
           done
 
       - name: Fuzz smoke (90 s per target)
         run: |
-          for target in fuzz_width fuzz_registry fuzz_attribute fuzz_protected_decode fuzz_mechanism; do
-            dict=""
+          for target in ${FUZZ_TARGETS}; do
+            extra=""
             case "$target" in
-              fuzz_registry) dict="-dict=fuzz/dict/registry.dict" ;;
-              fuzz_attribute) dict="-dict=fuzz/dict/attribute.dict" ;;
-              fuzz_protected_decode) dict="-dict=fuzz/dict/rpc_paths.dict" ;;
+              fuzz_registry) extra="-dict=fuzz/dict/registry.dict" ;;
+              fuzz_attribute) extra="-dict=fuzz/dict/attribute.dict" ;;
+              fuzz_protected_decode) extra="-dict=fuzz/dict/rpc_paths.dict" ;;
+              # Replies are at most 64 MiB: a larger request is a defect.
+              fuzz_shim_response) extra="-malloc_limit_mb=128" ;;
             esac
             # shellcheck disable=SC2086
-            cargo +nightly fuzz run "$target" -- -max_total_time=90 -print_final_stats=1 $dict
+            cargo +nightly fuzz run "$target" -- -max_total_time=90 -print_final_stats=1 $extra
           done
 
       - name: Upload crash artifacts on failure

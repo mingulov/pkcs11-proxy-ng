@@ -54,6 +54,8 @@ windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", 
 # (`ffi_conversion::tests::narrow_wire_proptests`). 1.12 carries
 # rust-version 1.88, matching the workspace MSRV.
 proptest = "1"
+# Decodes the `fuzz_mechanism_ffi` seeds (tests/fuzz_seed_semantics.rs).
+prost.workspace = true
 
 [lints]
 workspace = true

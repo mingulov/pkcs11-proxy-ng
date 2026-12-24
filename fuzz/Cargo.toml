@@ -11,6 +11,25 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 prost = "0.14"
+# fuzz_shim_response: PKCS#11 types plus an in-process daemon to impersonate.
+cryptoki-sys = "0.5"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+libc = "0.2"
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = { version = "0.14", default-features = false, features = ["server", "router", "codegen"] }
+tower-service = "0.3"
+
+[dependencies.pkcs11-proxy-ng]
+path = "../crates/server"
+
+[dependencies.pkcs11-proxy-ng-backend]
+path = "../crates/backend"
+
+[dependencies.pkcs11-proxy-ng-shim]
+path = "../crates/shim"
 
 [dependencies.pkcs11-proxy-ng-types]
 path = "../crates/types"
@@ -49,6 +68,27 @@ bench = false
 [[bin]]
 name = "fuzz_mechanism"
 path = "fuzz_targets/fuzz_mechanism.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_mechanism_ffi"
+path = "fuzz_targets/fuzz_mechanism_ffi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_daemon_config"
+path = "fuzz_targets/fuzz_daemon_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_shim_response"
+path = "fuzz_targets/fuzz_shim_response.rs"
 test = false
 doc = false
 bench = false
