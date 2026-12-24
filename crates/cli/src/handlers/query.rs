@@ -90,13 +90,21 @@ pub(crate) async fn list_mechanisms(client: &mut Pkcs11Client, slot_id: u64) -> 
 }
 
 pub(crate) async fn get_info(client: &mut Pkcs11Client) -> CliResult {
-    let info = client.get_info().await.map_err(crate::handlers::cli_err("C_GetInfo"))?;
+    let (info, daemon_version) = client
+        .get_info_with_daemon_version()
+        .await
+        .map_err(crate::handlers::cli_err("C_GetInfo"))?;
     println!("Cryptoki version: {}.{}", info.cryptoki_version.0, info.cryptoki_version.1);
     println!("Manufacturer:     {}", info.manufacturer_id);
     println!("Library:          {}", info.library_description);
     println!("Library version:  {}.{}", info.library_version.0, info.library_version.1);
     println!("Flags:            0x{:08X}", info.flags.0);
+    println!("Daemon version:   {}", daemon_version_label(daemon_version.as_deref()));
     Ok(())
+}
+
+fn daemon_version_label(version: Option<&str>) -> &str {
+    version.unwrap_or("unknown (older than 0.3.4)")
 }
 
 pub(crate) async fn session_info(
@@ -245,5 +253,16 @@ mod tests {
         assert!(err.contains("b64"), "must echo the bad value: {err}");
         assert!(err.contains("hex"), "must list valid formats: {err}");
         assert!(err.contains("base64"), "must list valid formats: {err}");
+    }
+}
+
+#[cfg(test)]
+mod daemon_version_tests {
+    use super::daemon_version_label;
+
+    #[test]
+    fn a_daemon_that_sends_no_version_is_reported_as_old() {
+        assert_eq!(daemon_version_label(None), "unknown (older than 0.3.4)");
+        assert_eq!(daemon_version_label(Some("0.3.4")), "0.3.4");
     }
 }

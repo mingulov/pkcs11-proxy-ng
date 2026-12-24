@@ -20,6 +20,7 @@ pub(super) async fn get_info(
         return Ok(Response::new(pkcs11_proxy_ng_proto::GetInfoResponse {
             ck_rv: CkRv::CRYPTOKI_NOT_INITIALIZED.0,
             info: None,
+            daemon_version: None,
         }));
     }
 
@@ -29,5 +30,30 @@ pub(super) async fn get_info(
         Ok(info) => (CkRv::OK.0, Some(pkcs11_proxy_ng_proto::CryptokiInfo::from(&info))),
         Err(error) => (error.0, None),
     };
-    Ok(Response::new(pkcs11_proxy_ng_proto::GetInfoResponse { ck_rv, info }))
+    let daemon_version = info.is_some().then(|| env!("CARGO_PKG_VERSION").to_string());
+    Ok(Response::new(pkcs11_proxy_ng_proto::GetInfoResponse { ck_rv, info, daemon_version }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pkcs11_proxy_ng_backend::mock::MockBackend;
+
+    #[tokio::test]
+    async fn daemon_version_is_not_told_to_a_caller_without_a_context() {
+        let ctx_mgr = Arc::new(ContextManager::new(std::time::Duration::from_secs(300), 0));
+        let backend: Arc<dyn Pkcs11Backend> = Arc::new(MockBackend::default_test());
+        let response = get_info(
+            &ctx_mgr,
+            &backend,
+            Request::new(pkcs11_proxy_ng_proto::GetInfoRequest {
+                client_context_id: "no such context".into(),
+            }),
+        )
+        .await
+        .expect("answered in band")
+        .into_inner();
+        assert_eq!(response.ck_rv, CkRv::CRYPTOKI_NOT_INITIALIZED.0);
+        assert_eq!(response.daemon_version, None);
+    }
 }

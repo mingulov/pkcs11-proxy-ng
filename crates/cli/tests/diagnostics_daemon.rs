@@ -217,3 +217,17 @@ async fn diagnostics_not_serving_survives_stalled_discovery() {
     );
     daemon.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_info_reports_the_daemon_version() {
+    let daemon = mock_daemon().await;
+    let output = Command::new(env!("CARGO_BIN_EXE_pkcs11-proxy-ng-cli"))
+        .args(["--endpoint", &daemon.endpoint, "get-info"])
+        .output()
+        .expect("run cli");
+    assert!(output.status.success(), "get-info failed: {output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let expected = format!("Daemon version:   {}\n", env!("CARGO_PKG_VERSION"));
+    assert!(stdout.contains(&expected), "missing {expected:?} in:\n{stdout}");
+    daemon.stop().await;
+}
