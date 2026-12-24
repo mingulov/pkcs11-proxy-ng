@@ -145,6 +145,7 @@ supported = [
 notes = "Mechanism list varies by Kryoptic version and build features."
 
 [providers.kryoptic.quirks]
+crash_note = "Secret keys with an extreme CKA_VALUE_LEN exhaust the memory or abort the provider, and with it the daemon"
 fork_unsafe = true
 container_build_required = true
 container_note = "Must be built from source with pinned revision for reproducibility"
@@ -172,6 +173,16 @@ status = "compared"  # see release/parity-validation.md
 [providers.wolfpkcs11.quirks]
 session_state_note = "A digest that is still active when its session closes goes on in the next new session, also in one of another client"
 crash_note = "EC keys without CKA_EC_PARAMS, and an AES key destroyed during an operation, crash the provider, and with it the daemon"
+
+# ─── TPM2 (tpm2-pkcs11) ──────────────────────────────────────────────
+
+[providers.tpm2_pkcs11]
+display_name = "tpm2-pkcs11"
+status = "compared"  # see release/parity-validation.md
+
+[providers.tpm2_pkcs11.quirks]
+object_handle_note = "After an object is destroyed, a new object can get the handle of another live object. Attributes and derived secrets are then those of the wrong key. Destroy all objects of a session before you create new ones"
+crash_note = "C_DigestInit with a NULL mechanism crashes the provider, and with it the daemon"
 
 # ─── Proxy shim (meta-provider for shim-level quirks) ─────────────────
 
