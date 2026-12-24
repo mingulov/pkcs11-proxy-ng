@@ -177,11 +177,20 @@ impl FfiBackend {
                 function(h_slot, flags, std::ptr::null_mut(), None, handle)
             },
         )?;
-        // Record the session->slot binding so we can drop per-slot
-        // `mech_cache` entries in `C_CloseAllSessions`.
-        self.remember_session_slot(handle, slot_id);
+        // Record the session->slot binding so that `C_CloseAllSessions` knows
+        // which sessions to forget.
+        self.session_fences.begin_session(handle, || {
+            self.forget_session(handle);
+            self.remember_session_slot(handle, slot_id);
+        });
         self.lifecycle.note_session_opened();
         Ok(handle)
+    }
+
+    /// Drop the retained mechanisms and the slot of a session that is gone.
+    fn forget_session(&self, session: CkSessionHandle) {
+        self.drop_mech_cache_session(session);
+        self.forget_session_slot(session);
     }
 
     pub(super) fn ffi_close_session(&self, session: CkSessionHandle) -> CkResult<()> {
@@ -250,9 +259,8 @@ impl FfiBackend {
         );
         match outcome {
             Ok(()) => {
-                self.session_fences.commit_close(&close_fence);
-                self.drop_mech_cache_session(session);
-                self.forget_session_slot(session);
+                self.session_fences
+                    .commit_close_with(&close_fence, || self.forget_session(session));
                 // Count only provider-confirmed closes.
                 self.lifecycle.note_sessions_closed(1);
                 Ok(())
@@ -306,8 +314,8 @@ impl FfiBackend {
         drop(lifetimes);
         match outcome {
             Ok(()) => {
-                self.session_fences.commit_close_all(&close_fences);
-                self.drop_mech_cache_for_slot(slot_id);
+                self.session_fences
+                    .commit_close_all_with(&close_fences, |session| self.forget_session(session));
                 self.lifecycle.note_sessions_closed(known_open);
                 Ok(())
             }
@@ -533,6 +541,101 @@ mod tests {
         assert_eq!(backend.last_init_family.get(&other.0).as_deref(), Some(&OperationFamily::Sign));
         assert_eq!(backend.session_slot_map.get(&other.0).as_deref(), Some(&22));
         assert!(backend.slot_sessions.get(&22).is_some());
+    }
+
+    #[test]
+    fn successful_close_all_forgets_only_that_slots_sessions() {
+        unsafe extern "C" fn close_all_ok(_slot: cryptoki_sys::CK_SLOT_ID) -> cryptoki_sys::CK_RV {
+            cryptoki_sys::CKR_OK
+        }
+        let (backend, mut functions) = backend_with_close(Some(close_session_ok));
+        functions.C_CloseAllSessions = Some(close_all_ok);
+        for (session, slot) in [(7, 11), (8, 11), (9, 22)] {
+            seed_sign_slot(&backend, CkSessionHandle(session), CkSlotId(slot));
+        }
+
+        backend.ffi_close_all_sessions(CkSlotId(11)).unwrap();
+
+        for (session, known) in [(7, false), (8, false), (9, true)] {
+            let owner = (session, OperationFamily::Sign);
+            assert_eq!(backend.mech_cache.contains_key(&owner), known);
+            assert_eq!(backend.last_init_family.contains_key(&session), known);
+            assert_eq!(backend.session_slot_map.contains_key(&session), known);
+        }
+        assert!(backend.slot_sessions.get(&11).is_none());
+        assert!(backend.slot_sessions.get(&22).is_some());
+    }
+
+    /// The provider has closed a session and given its number to a new one, which
+    /// another thread uses before the first close has returned.
+    #[test]
+    fn close_spares_a_new_session_with_the_same_number() {
+        static GATE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
+        unsafe extern "C" fn close_then_wait(
+            _session: cryptoki_sys::CK_SESSION_HANDLE,
+        ) -> cryptoki_sys::CK_RV {
+            let (freed, go_on) = GATE.lock().unwrap().take().unwrap();
+            freed.send(()).unwrap();
+            let _ = go_on.recv_timeout(Duration::from_secs(10));
+            cryptoki_sys::CKR_OK
+        }
+        unsafe extern "C" fn close_all_then_wait(
+            _slot: cryptoki_sys::CK_SLOT_ID,
+        ) -> cryptoki_sys::CK_RV {
+            unsafe { close_then_wait(7) }
+        }
+        unsafe extern "C" fn open_seven(
+            _slot: cryptoki_sys::CK_SLOT_ID,
+            _flags: cryptoki_sys::CK_FLAGS,
+            _application: cryptoki_sys::CK_VOID_PTR,
+            _notify: cryptoki_sys::CK_NOTIFY,
+            session: cryptoki_sys::CK_SESSION_HANDLE_PTR,
+        ) -> cryptoki_sys::CK_RV {
+            unsafe { *session = 7 };
+            cryptoki_sys::CKR_OK
+        }
+        unsafe extern "C" fn init_ok(
+            _session: cryptoki_sys::CK_SESSION_HANDLE,
+            _mechanism: *mut cryptoki_sys::CK_MECHANISM,
+            _key: cryptoki_sys::CK_OBJECT_HANDLE,
+        ) -> cryptoki_sys::CK_RV {
+            cryptoki_sys::CKR_OK
+        }
+        let mechanism = super::super::ffi_conversion::validated_mechanism_for_tests(&CkMechanism {
+            mechanism_type: CkMechanismType::RSA_PKCS,
+            params: None,
+        });
+        let slot = CkSlotId(11);
+        let flags = CkSessionFlags::SERIAL_SESSION;
+        for close_all in [false, true] {
+            let (backend, mut functions) = backend_with_close(Some(close_then_wait));
+            functions.C_CloseAllSessions = Some(close_all_then_wait);
+            functions.C_OpenSession = Some(open_seven);
+            functions.C_SignInit = Some(init_ok);
+            let old = backend.open_session(slot, flags).unwrap();
+            let (freed_tx, freed) = mpsc::channel();
+            let (go_on, go_on_rx) = mpsc::channel();
+            *GATE.lock().unwrap() = Some((freed_tx, go_on_rx));
+            let (new, used) = std::thread::scope(|scope| {
+                let close = scope.spawn(|| match close_all {
+                    false => backend.close_session(old),
+                    true => backend.close_all_sessions(slot),
+                });
+                freed.recv().unwrap();
+                let new = backend.open_session(slot, flags).unwrap();
+                let used = backend.sign_init(new, &mechanism, CkObjectHandle(1)).map(drop);
+                go_on.send(()).unwrap();
+                close.join().unwrap().unwrap();
+                (new, used)
+            });
+            assert_eq!(new, old, "setup: number reused");
+            assert_eq!(used, Ok(()), "close_all={close_all}: first call on the new session");
+            assert!(
+                backend.mech_cache.contains_key(&(new.0, OperationFamily::Sign)),
+                "close_all={close_all}: the provider may still read the mechanism parameters"
+            );
+            assert_eq!(backend.session_slot_map.get(&new.0).as_deref(), Some(&slot.0));
+        }
     }
 
     #[test]

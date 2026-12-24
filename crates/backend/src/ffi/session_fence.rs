@@ -110,6 +110,9 @@ impl SessionFence {
 #[derive(Debug, Default)]
 pub(in crate::ffi) struct SessionFenceTable {
     fences: DashMap<u64, Arc<SessionFence>>,
+    /// Orders the bookkeeping of a close against that of an open that got the
+    /// same number from the provider. Held for in-memory work only.
+    numbers: std::sync::Mutex<()>,
 }
 
 /// How a [`SessionFenceGuard`] holds its fence.
@@ -375,7 +378,27 @@ impl SessionFenceTable {
     /// Commit a successful close: record the closing epoch as the terminal
     /// state and remove the entry (memory hygiene; the provider arbitrates
     /// the numeric handle from here). Must pair with `enter_write`.
+    #[cfg(test)]
     pub(in crate::ffi) fn commit_close(&self, guard: &SessionFenceGuard<'_>) {
+        self.commit_close_with(guard, || {});
+    }
+
+    /// The provider returned `session` from `C_OpenSession`. Whatever is known
+    /// under this number belongs to a session that is gone: `reset` replaces it.
+    pub(in crate::ffi) fn begin_session(&self, session: CkSessionHandle, reset: impl FnOnce()) {
+        let _order = self.numbers.lock().unwrap_or_else(|poison| poison.into_inner());
+        self.fences.insert(session.0, Arc::new(SessionFence::new()));
+        reset();
+    }
+
+    /// [`Self::commit_close`]. `cleanup` drops what is known about the session. It
+    /// does not run if the provider gave the number to a new session meanwhile.
+    pub(in crate::ffi) fn commit_close_with(
+        &self,
+        guard: &SessionFenceGuard<'_>,
+        cleanup: impl FnOnce(),
+    ) {
+        let _order = self.numbers.lock().unwrap_or_else(|poison| poison.into_inner());
         debug_assert_eq!(guard.mode, FenceMode::Write);
         debug_assert!(!guard.settled.get());
         // Clamp the terminal epoch below the sentinels: raw epochs
@@ -384,8 +407,11 @@ impl SessionFenceTable {
         // matches the codebase's own `checked_add` standard).
         let terminal = guard.epoch.min(FENCE_CLOSING - 1);
         guard.fence.lifecycle.store(terminal, SeqCst);
-        self.fences.remove(&guard.session);
         guard.settled.set(true);
+        let own = |_: &u64, fence: &Arc<SessionFence>| Arc::ptr_eq(fence, &guard.fence);
+        if self.fences.remove_if(&guard.session, own).is_some() {
+            cleanup();
+        }
     }
 
     /// Reopen after a failed close: the failure proves nothing, so the
@@ -399,9 +425,18 @@ impl SessionFenceTable {
 
     /// Commit a successful close-all over every entered fence. Must pair
     /// with `enter_write_all`.
+    #[cfg(test)]
     pub(in crate::ffi) fn commit_close_all(&self, guards: &[SessionFenceGuard<'_>]) {
+        self.commit_close_all_with(guards, |_| {});
+    }
+
+    pub(in crate::ffi) fn commit_close_all_with(
+        &self,
+        guards: &[SessionFenceGuard<'_>],
+        cleanup: impl Fn(CkSessionHandle),
+    ) {
         for guard in guards {
-            self.commit_close(guard);
+            self.commit_close_with(guard, || cleanup(CkSessionHandle(guard.session)));
         }
     }
 
