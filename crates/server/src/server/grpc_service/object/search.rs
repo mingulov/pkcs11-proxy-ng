@@ -3,7 +3,8 @@ use tonic::{Request, Response, Status};
 use pkcs11_proxy_ng_types::CkRv;
 
 use super::super::super::context_manager::ClientContextId;
-use super::super::super::context_manager::{MetadataRead, ObjectMetadata};
+use super::super::super::context_manager::ObjectMetadata;
+use super::super::super::handle_map::Moment;
 use super::super::HandlerContext;
 use super::super::convert_template_opt;
 use super::super::service_utils::{
@@ -108,9 +109,7 @@ async fn find_objects_with_bound(
             }));
         };
         let (identity, label, serial) = &principal;
-        let unrestricted = policy.allows_every_object(identity, label, serial)
-            && policy.allows_every_class(identity, label, serial);
-        (!unrestricted).then_some(principal)
+        (!policy.allows_every_object(identity, label, serial)).then_some(principal)
     } else {
         None
     };
@@ -334,7 +333,7 @@ async fn find_objects_with_bound(
     // Past the scan bound (W1-C1-07) the loop stops with a loud failure
     // instead of draining an adversarial population unboundedly.
     let mut kept_backends = Vec::new();
-    let mut kept_metas: Vec<(ObjectMetadata, MetadataRead)> = Vec::new();
+    let mut kept_metas: Vec<(ObjectMetadata, Moment)> = Vec::new();
     let mut scanned: usize = 0;
     loop {
         let batch_backend = ctx.backend.clone();
@@ -368,7 +367,7 @@ async fn find_objects_with_bound(
         scanned += batch.len();
 
         for &backend_object in &batch {
-            let read = ctx.context_manager.begin_metadata_read();
+            let read = Moment::now();
             let meta =
                 super::super::authorization::fetch_object_metadata(ctx, session, backend_object)
                     .await;
@@ -442,9 +441,8 @@ async fn find_objects_with_bound(
 
     match register_object_handles(ctx, &ctx_id, virtual_session, session, &kept_backends).await {
         Some(virtual_handles) => {
-            // Cache each kept object's metadata under its new virtual handle so
-            // use-time gates (gate_object_handle) skip the re-fetch. Token
-            // objects are cached gated by the authz generation (W1-L13-18).
+            // Cache the metadata of kept session objects under their virtual handles,
+            // so that use-time gates (gate_object_handle) skip the re-fetch.
             for (&virtual_id, (meta, read)) in virtual_handles.iter().zip(kept_metas) {
                 ctx.context_manager.cache_object_metadata(&ctx_id, virtual_id, meta, read).await;
             }

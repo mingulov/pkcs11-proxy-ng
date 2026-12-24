@@ -9,10 +9,10 @@ use tonic::Status;
 use crate::config::{TcpAuthMode, UnixAuthMode};
 
 use super::super::auth::identity::AuthenticatedIdentity;
-use super::super::auth::policy::TokenPolicy;
+use super::super::auth::policy::{GrantedObject, TokenPolicy};
 use super::super::auth::request_identity::identity_from_request;
 use super::super::context_manager::{ClientContextId, ContextManager, ObjectMetadata};
-use super::super::handle_map::VirtualHandle;
+use super::super::handle_map::{Moment, VirtualHandle};
 use super::HandlerContext;
 use super::service_utils::{context_exists, resolve_object_authz_context, spawn_backend};
 
@@ -91,9 +91,8 @@ pub(super) async fn slot_is_authorized(
 /// **Per-object gate (when `per_object_active()` is true):** If any grant in
 /// the policy has an `objects` list, the gate also checks for a per-object
 /// extract override for `virtual_object`. The object's `CKA_UNIQUE_ID` is
-/// resolved from the metadata cache (`object_metadata` — session objects
-/// per-handle, token objects gated by the authz generation) when available,
-/// otherwise fetched from the backend and cached.
+/// resolved from the metadata cache (`object_metadata`, session objects only)
+/// when available, otherwise fetched from the backend.
 ///
 /// On uid-resolution failure (I1 fix — fail-closed when overrides exist):
 /// - If the principal has ANY per-object extract override (`extract.is_some()`)
@@ -209,8 +208,7 @@ async fn resolve_uid_for_extract(
     virtual_session: u64,
     virtual_object: u64,
 ) -> Option<SecretBytes> {
-    // Fast path: metadata already in cache — session objects per-handle,
-    // token objects while their authz generation is current (W1-L13-18).
+    // Fast path: metadata already in cache (session objects only).
     if let Some(cached) = ctx.context_manager.object_metadata(ctx_id, virtual_object).await {
         return cached.unique_id;
     }
@@ -230,7 +228,7 @@ async fn resolve_uid_for_extract(
     let backend_object_bh = bo_opt?;
     let backend_object = CkObjectHandle(backend_object_bh.0 as u64);
 
-    let read = ctx.context_manager.begin_metadata_read();
+    let read = Moment::now();
     let fetched = fetch_object_metadata(ctx, backend_session, backend_object).await?;
     let unique_id = fetched.unique_id.clone();
     ctx.context_manager.cache_object_metadata(ctx_id, virtual_object, fetched, read).await;
@@ -330,9 +328,8 @@ pub(super) async fn class_mint_permitted(
     else {
         return false; // fail-closed: context/slot/token unavailable
     };
-    classes.into_iter().all(|class| match class {
-        Some(class) => ctx.token_policy.allows_class(&identity, &label, &serial, class),
-        None => ctx.token_policy.allows_every_class(&identity, &label, &serial),
+    classes.into_iter().all(|class| {
+        ctx.token_policy.allows_object(&identity, &label, &serial, class, GrantedObject::Created)
     })
 }
 
@@ -382,22 +379,19 @@ pub(super) async fn enforce_context_owner<T>(
 
 /// Whether the grants of `identity` allow using the object. `created`: this client
 /// created it, so an `objects` grant does not have to list it.
-pub(super) fn object_permitted(
+pub(crate) fn object_permitted(
     policy: &crate::server::auth::policy::TokenPolicy,
     (identity, label, serial): &(AuthenticatedIdentity, String, String),
     object: &ObjectMetadata,
     created: bool,
 ) -> bool {
-    let id_allowed = created
-        || match &object.unique_id {
-            Some(id) => id.expose(|raw| policy.allows_object_use(identity, label, serial, raw)),
-            None => policy.allows_every_object(identity, label, serial),
-        };
-    let class_allowed = match object.class {
-        Some(class) => policy.allows_class(identity, label, serial, class),
-        None => policy.allows_every_class(identity, label, serial),
-    };
-    id_allowed && class_allowed
+    let allowed =
+        |id: GrantedObject<'_>| policy.allows_object(identity, label, serial, object.class, id);
+    match &object.unique_id {
+        _ if created => allowed(GrantedObject::Created),
+        Some(id) => id.expose(|raw| allowed(GrantedObject::Id(raw))),
+        None => allowed(GrantedObject::Unidentified),
+    }
 }
 
 /// Fetch object metadata (`CKA_UNIQUE_ID`, `CKA_CLASS`, `CKA_TOKEN`) from the
@@ -1374,74 +1368,6 @@ mod tests {
             let ctx = make_ctx(mock);
             let meta = fetch_object_metadata(&ctx, session, object).await.unwrap();
             assert!(meta.is_token, "CKA_TOKEN=true must parse as is_token=true");
-        }
-
-        #[tokio::test]
-        async fn session_object_metadata_is_cached_token_object_is_gated() {
-            // W1-L13-18: a session object (is_token=false) caches per-handle,
-            // while a token object (is_token=true) caches gated by the authz
-            // generation — revocation invalidates the token entry only.
-            use crate::server::context_manager::ContextManager;
-
-            let ctx_mgr = Arc::new(ContextManager::new(std::time::Duration::from_secs(300), 0));
-            let ctx_id = ctx_mgr.create_context(None).await.unwrap();
-            let [session, token] = ctx_mgr
-                .get_context(&ctx_id, |ctx| {
-                    [1, 2]
-                        .map(|n| ctx.map_test_object(crate::server::handle_map::BackendHandle(n)).0)
-                })
-                .await
-                .unwrap();
-
-            let session_meta = ObjectMetadata {
-                unique_id: Some(b"ses-uid".to_vec().into()),
-                class: Some(CkObjectClass::SECRET_KEY),
-                is_token: false,
-            };
-            ctx_mgr
-                .cache_object_metadata(
-                    &ctx_id,
-                    session,
-                    session_meta.clone(),
-                    ctx_mgr.begin_metadata_read(),
-                )
-                .await;
-            let cached = ctx_mgr.object_metadata(&ctx_id, session).await;
-            assert!(cached.is_some(), "session object metadata must be cached");
-
-            let token_meta = ObjectMetadata {
-                unique_id: Some(b"tok-uid".to_vec().into()),
-                class: Some(CkObjectClass::SECRET_KEY),
-                is_token: true,
-            };
-            ctx_mgr
-                .cache_object_metadata(&ctx_id, token, token_meta, ctx_mgr.begin_metadata_read())
-                .await;
-            let cached_token = ctx_mgr.object_metadata(&ctx_id, token).await;
-            assert!(
-                cached_token.is_some(),
-                "token object metadata must be cached within the generation"
-            );
-
-            ctx_mgr.revoke_authz_generation();
-            assert!(
-                ctx_mgr.object_metadata(&ctx_id, token).await.is_none(),
-                "revocation must invalidate cached token metadata"
-            );
-            assert!(
-                ctx_mgr.object_metadata(&ctx_id, session).await.is_some(),
-                "revocation must not evict session-object entries"
-            );
-        }
-
-        #[tokio::test]
-        async fn token_object_refetched_after_revocation() {
-            // W1-L13-18 proof via mock call count: a token object (is_token=true)
-            // is cached within the authz generation (repeated gated uses issue
-            // one backend fetch) and re-fetched after revocation. We verify by
-            // counting get_attribute_value calls against the mock backend.
-            // This is tested in service_utils::tests as
-            // per_object_gate_token_object_cached_until_revoked.
         }
 
         // --- M2: unrecognised CLASS format yields class=None, not fail-closed ---

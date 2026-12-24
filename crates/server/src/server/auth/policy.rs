@@ -9,6 +9,17 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 
+/// What the per-object limits of a grant compare.
+#[derive(Debug, Clone, Copy)]
+pub enum GrantedObject<'a> {
+    /// The client created it, so no list has to name it.
+    Created,
+    /// Its `CKA_UNIQUE_ID`.
+    Id(&'a [u8]),
+    /// It has no `CKA_UNIQUE_ID`, or none is known.
+    Unidentified,
+}
+
 #[derive(Debug)]
 pub struct TokenPolicy {
     pub(crate) rules: HashMap<String, TokenAccess>,
@@ -308,8 +319,8 @@ impl TokenPolicy {
     //   extract_allowed   — false if ANY matching grant has `extract = Deny`
     //   allows_mechanism  — true if ANY matching grant has `mechanisms = None`
     //                        OR contains the given mechanism
-    //   allows_class      — true if ANY matching grant has `classes = None`
-    //                        OR contains the given class
+    //   allows_object     — true if ANY matching grant allows both the class
+    //                        and the object
     //
     // For `TokenAccess::All`, unauthenticated peers, and `allow_all_authenticated`
     // all three methods return `true` (no sub-token restrictions).
@@ -449,33 +460,41 @@ impl TokenPolicy {
         }
     }
 
-    /// Whether the identity is allowed to access objects of the given class on the
-    /// matched token.
+    /// Whether the identity may use an object of `class` (`None`: cannot be
+    /// determined) on the matched token.
     ///
-    /// Returns `true` when `classes = None` in all matching grants (no restriction)
-    /// or at least one matching grant explicitly lists this class.
-    /// `TokenAccess::All` / no matching grant → `true`.
-    pub fn allows_class(
+    /// One grant has to allow both the class and the object. A list that a grant
+    /// does not have allows everything, so `classes` and `objects` only ever limit
+    /// identities whose grants for this token all have them.
+    pub fn allows_object(
         &self,
         identity: &AuthenticatedIdentity,
         token_label: &str,
         token_serial: &str,
-        class: CkObjectClass,
+        class: Option<CkObjectClass>,
+        object: GrantedObject<'_>,
     ) -> bool {
         self.any_grant_allows(identity, token_label, token_serial, |grant| {
-            grant.classes.as_ref().is_none_or(|list| list.contains(&class))
+            let class_listed =
+                |list: &Vec<CkObjectClass>| class.is_some_and(|class| list.contains(&class));
+            let object_listed = |list: &Vec<ObjectAcl>| match object {
+                GrantedObject::Created => true,
+                GrantedObject::Id(id) => list.iter().any(|acl| acl.unique_id.as_slice() == id),
+                GrantedObject::Unidentified => false,
+            };
+            grant.classes.as_ref().is_none_or(class_listed)
+                && grant.objects.as_ref().is_none_or(object_listed)
         })
     }
 
-    /// Whether the identity is allowed objects of every class on the matched
-    /// token, for an object whose class cannot be determined.
-    pub fn allows_every_class(
+    /// Whether the identity may use every object on the matched token.
+    pub fn allows_every_object(
         &self,
         identity: &AuthenticatedIdentity,
         token_label: &str,
         token_serial: &str,
     ) -> bool {
-        self.any_grant_allows(identity, token_label, token_serial, |grant| grant.classes.is_none())
+        self.allows_object(identity, token_label, token_serial, None, GrantedObject::Unidentified)
     }
 
     fn any_grant_allows(
@@ -507,7 +526,7 @@ impl TokenPolicy {
     /// Whether any grant in any policy rule has a non-`None` `objects` list.
     ///
     /// When `false`, the per-object authorization layer is entirely dormant and
-    /// the `allows_object_use` check can be skipped. When `true`, at least one
+    /// the `allows_object` check can be skipped. When `true`, at least one
     /// grant restricts access to specific objects by `CKA_UNIQUE_ID`, so the
     /// enforcement path must be consulted.
     ///
@@ -525,7 +544,7 @@ impl TokenPolicy {
     ///
     /// When `false`, the per-class authorization check inside the object gate
     /// is skipped entirely (transparent). When `true`, at least one grant
-    /// restricts access by `CKA_CLASS`, so the `allows_class` check is enforced
+    /// restricts access by `CKA_CLASS`, so the `allows_object` check is enforced
     /// after the unique-id check passes.
     ///
     /// Like `per_object_active`, this is opt-in and pre-computed at `from_config`
@@ -585,51 +604,13 @@ impl TokenPolicy {
         }
     }
 
-    /// Whether the identity is allowed to use an object with the given
-    /// `CKA_UNIQUE_ID` value on the matched token.
-    ///
-    /// Per-object authorization is **opt-in** (an additive refinement of the
-    /// token-level grant): a grant without an `objects` list permits all objects,
-    /// preserving backward compatibility. Principals without a matching grant,
-    /// `TokenAccess::All`, `allow_all_authenticated`, and unauthenticated peers
-    /// all receive `true` — per-object is never a new denial for principals
-    /// who have no `objects` restriction configured.
-    ///
-    /// When a grant DOES have `Some(list)`, only objects whose `unique_id`
-    /// byte slice appears in `list` are permitted by that grant.
-    pub fn allows_object_use(
-        &self,
-        identity: &AuthenticatedIdentity,
-        token_label: &str,
-        token_serial: &str,
-        unique_id: &[u8],
-    ) -> bool {
-        self.any_grant_allows(identity, token_label, token_serial, |grant| {
-            grant
-                .objects
-                .as_ref()
-                .is_none_or(|list| list.iter().any(|acl| acl.unique_id.as_slice() == unique_id))
-        })
-    }
-
-    /// Whether the identity is allowed every object on the matched token, for an
-    /// object without a `CKA_UNIQUE_ID`.
-    pub fn allows_every_object(
-        &self,
-        identity: &AuthenticatedIdentity,
-        token_label: &str,
-        token_serial: &str,
-    ) -> bool {
-        self.any_grant_allows(identity, token_label, token_serial, |grant| grant.objects.is_none())
-    }
-
     // -----------------------------------------------------------------------
     // Private helpers
     // -----------------------------------------------------------------------
 
     /// Resolve the `TokenAccess` for an authenticated identity without side
     /// effects (no logging, no deprecation warnings). Used by the query methods
-    /// (`extract_allowed`, `allows_mechanism`, `allows_class`).
+    /// (`extract_allowed`, `allows_mechanism`, `allows_object`).
     fn resolve_access(&self, identity: &AuthenticatedIdentity) -> Option<&TokenAccess> {
         match identity {
             AuthenticatedIdentity::Unauthenticated => None,

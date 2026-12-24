@@ -726,17 +726,18 @@ At least one of `[listener.local]` / `[listener.remote]` must be configured.
 | `auth.policy.tokens.objects.id` | (required in a rich object entry) | `CKA_UNIQUE_ID` as hex bytes. |
 | `auth.policy.tokens.objects.extract` | inherit | Per-object `allow`/`deny` override. Absent = inherit the grant-level extract policy. |
 
-Put all limits for one token into one grant. If several grants of an identity
-match a token, `classes`, `mechanisms` and `objects` are looked up separately, and
-a grant without one of these lists lifts that limit. For `extract`, a `deny` in any
-of these grants wins, unless an `objects` entry for that object has its own
-`extract`.
+If several grants of an identity match a token, one of them must allow an object
+completely: its class and its `CKA_UNIQUE_ID`. A list that a grant does not have
+allows everything. `mechanisms` is looked up separately: a mechanism is allowed if
+any of these grants lists it or has no list. For `extract`, a `deny` in any of these
+grants wins, unless an `objects` entry for that object has its own `extract`.
 
-If another program deletes or replaces objects on the token while a client is
-logged in, end that client's login (`C_Logout`, or restart the client) afterwards.
-Some providers, such as openCryptoki, give the handle number of a deleted key to a
-new one. The client could then use the new key through its old handle, although its
-grant denies it.
+With `classes` or `objects`, the daemon asks the provider for the class and
+`CKA_UNIQUE_ID` of a token object before every operation that starts with it. So a
+client cannot use a key that took the place of an allowed one, even if the provider
+gives it the same handle number, as openCryptoki does. This costs one more provider
+call per operation. Objects without a `CKA_UNIQUE_ID` cannot be told apart: if
+another program replaces such an object, end the client's login afterwards.
 
 ### [mechanisms]
 

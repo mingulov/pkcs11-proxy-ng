@@ -291,7 +291,7 @@ async fn object_grants_follow_session_backend_slot_with_warm_and_cold_cache() {
             let native = f
                 .context_manager
                 .get_context(&ClientContextId(client.context.clone()), |ctx| {
-                    assert!(!ctx.created_objects.contains(&VirtualHandle(found[0])));
+                    assert!(!ctx.created_objects.contains_key(&VirtualHandle(found[0])));
                     ctx.object_handles.resolve(VirtualHandle(found[0])).unwrap().handle.0
                 })
                 .await

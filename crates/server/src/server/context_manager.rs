@@ -232,10 +232,9 @@ impl Drop for CloseSessionTransition {
 ///
 /// Fetched in a single `C_GetAttributeValue` round-trip covering
 /// `CKA_UNIQUE_ID`, `CKA_CLASS`, and `CKA_TOKEN`. Session objects
-/// (`is_token = false`) are cached for the virtual handle's lifetime; token
-/// objects are cached gated by the authz generation (W1-L13-18) so gated
-/// reuse avoids a backend round-trip without stale-authz risk (the I2
-/// never-cache rule it replaces; ADR-0012 §G3).
+/// (`is_token = false`) are cached for the virtual handle's lifetime. Token
+/// objects are never cached, because another program can replace them (the I2
+/// rule, ADR-0012 §G3).
 #[derive(Debug, Clone)]
 pub struct ObjectMetadata {
     /// `CKA_UNIQUE_ID` bytes (ADR-0013: attribute values are secret-classified
@@ -250,13 +249,13 @@ pub struct ObjectMetadata {
     pub is_token: bool,
 }
 
-/// Taken before [`ObjectMetadata`] is read from the provider. A login that ends or
-/// an object that is destroyed during the read makes the result unusable for later
-/// calls.
-#[derive(Debug, Clone, Copy)]
-pub struct MetadataRead {
-    started: Moment,
-    generation: u64,
+/// What is known about an object that a client created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreatedObject {
+    /// Only its number, which may name another object by now.
+    Unidentified,
+    /// Its `CKA_UNIQUE_ID`, or `None` when the provider has none.
+    Identified(Option<SecretBytes>),
 }
 
 /// Raw per-attribute backend result stored by the session-scoped coalescer (R2).
@@ -277,17 +276,6 @@ pub struct CachedAttr {
     pub ck_rv: u64,
 }
 
-/// Token-object metadata tagged with the authz generation that fetched it
-/// (W1-L13-18). Reusable only while `generation` equals the manager's
-/// current generation; older entries are stale and must be re-fetched.
-#[derive(Debug, Clone)]
-pub struct GatedObjectMetadata {
-    /// Daemon-wide authz generation at fetch time.
-    pub generation: u64,
-    /// The fetched metadata.
-    pub meta: ObjectMetadata,
-}
-
 /// A logical client instance — the server-side PKCS#11 "application" (ADR-0002).
 pub struct LogicalClientInstance {
     pub id: ClientContextId,
@@ -298,25 +286,13 @@ pub struct LogicalClientInstance {
     pub object_handles: HandleMap<BackendObject>,
     /// Per-virtual-object cached `ObjectMetadata` (G3). **Only session objects
     /// (`CKA_TOKEN=false`) are cached here** — their lifetime is tied to the
-    /// owning session, so per-handle eviction suffices. Token objects live in
-    /// [`LogicalClientInstance::token_object_metadata`], gated by the
-    /// daemon-wide authz generation (W1-L13-18).
+    /// owning session, so per-handle eviction suffices.
     ///
     /// Entries are evicted wherever `object_handles` entries are removed —
     /// on explicit `C_DestroyObject`, on session close (for session objects),
     /// and on context teardown — so a recycled virtual handle can never return
     /// stale metadata within one context.
     pub object_metadata: HashMap<VirtualHandle, ObjectMetadata>,
-    /// Per-virtual-object cached token-object `ObjectMetadata` (W1-L13-18),
-    /// each tagged with the authz generation that fetched it. An entry is
-    /// reusable only while its generation is current; any daemon-wide object
-    /// mutation (`C_DestroyObject`, `C_InitToken`) revokes the generation, so
-    /// a cross-client backend handle recycling event cannot cause a stale
-    /// authorization decision (the I2 never-cache rule, made generational).
-    ///
-    /// Evicted in the SAME removal hooks as `object_metadata` (per-handle
-    /// removal on session close and on `C_DestroyObject`, plus full teardown).
-    pub token_object_metadata: HashMap<VirtualHandle, GatedObjectMetadata>,
     /// Virtual object handles created as SESSION objects (CKA_TOKEN=false) in
     /// each virtual session. Evicted when that session closes so a recycled
     /// backend object number can never alias a stale handle (B2). Token objects
@@ -378,7 +354,7 @@ pub struct LogicalClientInstance {
     ///
     /// FIND results (`register_object_handles`) are intentionally NOT inserted
     /// here — only minting operations insert.
-    pub created_objects: HashSet<VirtualHandle>,
+    pub created_objects: HashMap<VirtualHandle, CreatedObject>,
     /// What was learned about the objects of a slot before this moment may describe
     /// other objects (see `forget_object_facts`).
     facts_expired: HashMap<BackendSlotId, Moment>,
@@ -440,9 +416,8 @@ impl LogicalClientInstance {
             session_slots: HashMap::new(),
             object_handles: HandleMap::new(),
             object_metadata: HashMap::new(),
-            token_object_metadata: HashMap::new(),
             session_objects: HashMap::new(),
-            created_objects: HashSet::new(),
+            created_objects: HashMap::new(),
             facts_expired: HashMap::new(),
             object_private: HashMap::new(),
             attr_cache: HashMap::new(),
@@ -662,8 +637,7 @@ impl LogicalClientInstance {
             handles.resolve(*object).is_some_and(|object| object.slot != slot)
         };
         self.object_metadata.retain(|object, _| elsewhere(object));
-        self.token_object_metadata.retain(|object, _| elsewhere(object));
-        self.created_objects.retain(elsewhere);
+        self.created_objects.retain(|object, _| elsewhere(object));
         self.attr_cache.retain(|(object, _), _| elsewhere(object));
     }
 
@@ -679,7 +653,14 @@ impl LogicalClientInstance {
     /// it until its login ends.
     pub fn record_created(&mut self, object: VirtualHandle, started: Moment) {
         if !self.facts_outdated(object, started) {
-            self.created_objects.insert(object);
+            self.created_objects.insert(object, CreatedObject::Unidentified);
+        }
+    }
+
+    /// `unique_id` was read from `object` after this client created it.
+    pub fn identify_created(&mut self, object: VirtualHandle, unique_id: Option<SecretBytes>) {
+        if let Some(created) = self.created_objects.get_mut(&object) {
+            *created = CreatedObject::Identified(unique_id);
         }
     }
 
@@ -690,7 +671,6 @@ impl LogicalClientInstance {
             objects.remove(&object);
         }
         self.object_metadata.remove(&object);
-        self.token_object_metadata.remove(&object);
         self.created_objects.remove(&object);
         self.object_private.remove(&object);
         self.attr_cache.retain(|(cached, _), _| *cached != object);
@@ -747,7 +727,6 @@ impl LogicalClientInstance {
         self.session_slots.clear();
         self.object_handles.clear();
         self.object_metadata.clear();
-        self.token_object_metadata.clear();
         self.session_objects.clear();
         self.created_objects.clear();
         self.object_private.clear();
@@ -1171,7 +1150,7 @@ impl ContextManager {
         let mut destroys = self.lock_destroys();
         let target = self.contexts.get(client).and_then(|ctx| {
             let object = ctx.object_handles.resolve(handle).filter(|o| o.handle == expected)?;
-            let created = ctx.created_objects.contains(&handle)
+            let created = ctx.created_objects.contains_key(&handle)
                 || ctx.session_objects.values().any(|objects| objects.contains(&handle));
             Some((object, ctx.object_handles.registered_at(handle)?, created))
         });
@@ -1419,31 +1398,15 @@ impl ContextManager {
     /// Return the cached [`ObjectMetadata`] for `virtual_object` within context
     /// `ctx_id`, or `None` on a cache miss.
     ///
-    /// Session objects hit the per-handle cache. Token objects hit only while
-    /// their entry's authz generation is current (W1-L13-18); a revoked entry
-    /// is dropped eagerly and reads as a miss. The caller must fetch from the
-    /// backend via `fetch_object_metadata` when this returns `None`.
+    /// Only session objects are cached. The caller must fetch from the backend via
+    /// `fetch_object_metadata` when this returns `None`.
     pub async fn object_metadata(
         &self,
         ctx_id: &ClientContextId,
         virtual_object: u64,
     ) -> Option<ObjectMetadata> {
-        let generation = self.authz_generation.load(Ordering::SeqCst);
         self.get_context(ctx_id, |ctx| {
-            let vh = VirtualHandle(virtual_object);
-            if let Some(meta) = ctx.object_metadata.get(&vh) {
-                return Some(meta.clone());
-            }
-            match ctx.token_object_metadata.get(&vh) {
-                Some(gated) if gated.generation == generation => Some(gated.meta.clone()),
-                // Stale generation: drop eagerly so the entry can never
-                // validate a later gate call.
-                Some(_) => {
-                    ctx.token_object_metadata.remove(&vh);
-                    None
-                }
-                None => None,
-            }
+            ctx.object_metadata.get(&VirtualHandle(virtual_object)).cloned()
         })
         .await
         .flatten()
@@ -1456,48 +1419,31 @@ impl ContextManager {
     /// context teardown) so a recycled virtual handle can never return stale
     /// metadata within one context.
     ///
-    /// Token objects (`meta.is_token == true`) are cached tagged with the
-    /// current authz generation (W1-L13-18): gated reuse within the generation
-    /// avoids a backend round-trip, and any daemon-wide object mutation
-    /// revokes the generation so a cross-client backend handle recycling event
-    /// cannot cause a stale authorization decision (the I2 never-cache rule,
-    /// made generational).
+    /// Token objects are not cached: another program can replace them.
     ///
-    /// `read` is from before the metadata was read. No-ops silently when it is out
-    /// of date or the context no longer exists.
+    /// `read` is a moment before the metadata was read. No-ops silently when it is
+    /// out of date or the context no longer exists.
     pub async fn cache_object_metadata(
         &self,
         ctx_id: &ClientContextId,
         virtual_object: u64,
         meta: ObjectMetadata,
-        read: MetadataRead,
+        read: Moment,
     ) {
         let object = VirtualHandle(virtual_object);
         let _ = self
             .get_context(ctx_id, |ctx| {
-                if ctx.facts_outdated(object, read.started) {
-                    return;
-                }
-                if meta.is_token {
-                    let generation = read.generation;
-                    ctx.token_object_metadata
-                        .insert(object, GatedObjectMetadata { generation, meta });
-                } else if ctx
-                    .object_handles
-                    .registered_at(object)
-                    .is_some_and(|known| known < read.started)
+                // A handle that is younger than the read may stand for another object,
+                // which got the number after it.
+                let known = ctx.object_handles.registered_at(object);
+                if !meta.is_token
+                    && known.is_some_and(|known| known < read)
+                    && !ctx.facts_outdated(object, read)
                 {
-                    // A younger handle may stand for another object, which got the
-                    // number after the read.
                     ctx.object_metadata.insert(object, meta);
                 }
             })
             .await;
-    }
-
-    /// Take this before reading object metadata from the provider.
-    pub fn begin_metadata_read(&self) -> MetadataRead {
-        MetadataRead { started: Moment::now(), generation: self.authz_generation() }
     }
 
     /// `C_Logout` in the provider. It ends the login of every client.
@@ -1602,24 +1548,22 @@ impl ContextManager {
             .await;
     }
 
-    /// Return `true` when `virtual_object` was minted (generated, created,
-    /// unwrapped) by context `ctx_id` in this session — i.e. it is present in
-    /// the context's `created_objects` set.
+    /// What is known about `virtual_object` if context `ctx_id` minted it (generated,
+    /// created, unwrapped); `None` if it did not, or if the context is gone.
     ///
     /// Used by `gate_object_handle` to allow a confined principal to use keys
     /// it just generated even when the backend-assigned `CKA_UNIQUE_ID` is not
     /// in its pre-configured `objects` grant.
-    ///
-    /// Returns `false` when the context is gone (fail-safe: treat absence as
-    /// not-created so the gate does not skip its normal policy check).
-    pub async fn object_was_created_here(
+    pub async fn created_object(
         &self,
         ctx_id: &ClientContextId,
         virtual_object: u64,
-    ) -> bool {
-        self.get_context(ctx_id, |ctx| ctx.created_objects.contains(&VirtualHandle(virtual_object)))
-            .await
-            .unwrap_or(false)
+    ) -> Option<CreatedObject> {
+        self.get_context(ctx_id, |ctx| {
+            ctx.created_objects.get(&VirtualHandle(virtual_object)).cloned()
+        })
+        .await
+        .flatten()
     }
 
     /// Issue #36: mint-recorded privacy bit for a backend object, when

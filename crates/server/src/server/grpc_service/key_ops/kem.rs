@@ -26,7 +26,7 @@ use super::super::mechanism_input::{
 };
 use super::super::service_utils::{
     ExactCompletion, LateMintedObjects, ObjectMintCompletionOwner, check_sanitize,
-    ensure_private_mint_allowed, input_from_wire, parse_mechanism, register_session_object_handle,
+    ensure_private_mint_allowed, input_from_wire, parse_mechanism, register_created_object,
     resolve_session_and_key, spawn_backend, spawn_backend_exact, template_declares_private_object,
     template_declares_token_object,
 };
@@ -218,13 +218,14 @@ pub(crate) async fn encapsulate_key(
 
     match result {
         Ok((ciphertext, key)) => {
-            let key_handle = register_session_object_handle(
-                ctx_mgr,
+            let key_handle = register_created_object(
+                ctx,
                 &ctx_id,
                 virtual_session,
+                session,
                 CkObjectHandle(key.0 as u64),
                 is_token,
-                Some(is_private),
+                is_private,
                 completion_owner.armed_at(),
             )
             .await;
@@ -432,13 +433,14 @@ pub(crate) async fn decapsulate_key(
 
     match result {
         Ok(key) => {
-            let key_handle = register_session_object_handle(
-                ctx_mgr,
+            let key_handle = register_created_object(
+                ctx,
                 &ctx_id,
                 virtual_session,
+                session,
                 CkObjectHandle(key.0 as u64),
                 is_token,
-                Some(is_private),
+                is_private,
                 completion_owner.armed_at(),
             )
             .await;
@@ -723,13 +725,14 @@ pub(crate) async fn encapsulate_key_exact(
             let virtual_handle = if r.ck_rv == CkRv::OK
                 && let Some(handle) = r.object_handle.filter(|h| h.0 != 0)
             {
-                register_session_object_handle(
-                    ctx_mgr,
+                register_created_object(
+                    ctx,
                     &ctx_id,
                     virtual_session,
+                    session,
                     handle,
                     is_token,
-                    Some(is_private),
+                    is_private,
                     completion_owner.armed_at(),
                 )
                 .await

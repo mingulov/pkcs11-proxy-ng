@@ -13,7 +13,9 @@ use tonic::Status;
 use pkcs11_proxy_ng_types::*;
 
 use super::super::auth::identity::AuthenticatedIdentity;
-use super::super::context_manager::{ClientContextId, ContextManager, LoginState, OperationGuard};
+use super::super::context_manager::{
+    ClientContextId, ContextManager, CreatedObject, LoginState, OperationGuard,
+};
 use super::super::handle_map::{BackendHandle, Moment, VirtualHandle};
 use super::HandlerContext;
 
@@ -1400,10 +1402,9 @@ pub(super) async fn resolve_object_authz_context(
 ///
 /// **Timing note (I1):** the denial is NOT constant-latency.  A not-found
 /// virtual handle (never registered) skips the backend entirely; a denied
-/// handle (registered but policy-blocked) incurs a `get_token_info` +
-/// `C_GetAttributeValue` (`CKA_UNIQUE_ID`) round-trip on first use (the
-/// cache eliminates these on subsequent uses of the same handle).  This
-/// first-use timing side-channel is accepted; a constant-latency denial
+/// handle (registered but policy-blocked) incurs a `C_GetAttributeValue`
+/// (`CKA_UNIQUE_ID`) round-trip.  This timing side-channel is accepted; a
+/// constant-latency denial
 /// path (padding the not-found path with phantom backend calls) is tracked
 /// as a future refinement.
 ///
@@ -1417,7 +1418,7 @@ pub(super) async fn resolve_object_authz_context(
 ///
 /// NOTE: enumeration-time filtering of `find_objects` results is implemented
 /// by G3-PR2 (`find_objects` in `object/search.rs`).  This gate covers
-/// USE-time only; objects that pass the enumeration filter have their
+/// USE-time only; session objects that pass the enumeration filter have their
 /// `CKA_UNIQUE_ID` pre-cached so this gate avoids a re-fetch.
 pub(super) async fn gate_object_handle(
     ctx: &HandlerContext,
@@ -1436,25 +1437,19 @@ pub(super) async fn gate_object_handle(
     let (identity, label, serial) = &principal;
 
     // --- 2. Nothing to check ---
-    // A client can always use an object that it created, although an `objects`
-    // grant cannot list its provider-assigned CKA_UNIQUE_ID in advance (I3). That
-    // holds for this client only, and until its login ends (see `login_ended`).
-    let created = ctx.context_manager.object_was_created_here(ctx_id, virtual_object).await;
     let policy = &ctx.token_policy;
-    if policy.allows_every_class(identity, label, serial)
-        && (created || policy.allows_every_object(identity, label, serial))
-    {
+    if policy.allows_every_object(identity, label, serial) {
         return backend_object;
     }
 
     // --- 3. Resolve ObjectMetadata from cache or backend ---
-    // Session objects are cached for the lifetime of the virtual handle;
-    // token objects are cached gated by the authz generation (W1-L13-18:
-    // cross-client backend handle recycling immunity via revocation).
+    // Only session objects are cached, for the lifetime of the virtual handle.
+    // Another program can replace a token object at any time, and the new one may
+    // get the same number, so the provider is asked every time.
     let meta = match ctx.context_manager.object_metadata(ctx_id, virtual_object).await {
         Some(cached) => cached,
         None => {
-            let read = ctx.context_manager.begin_metadata_read();
+            let read = Moment::now();
             let Some(fetched) =
                 super::authorization::fetch_object_metadata(ctx, backend_session, backend_object)
                     .await
@@ -1469,6 +1464,15 @@ pub(super) async fn gate_object_handle(
     };
 
     // --- 4. Policy check ---
+    // A client can use an object that it created, although an `objects` grant
+    // cannot list its provider-assigned CKA_UNIQUE_ID in advance (I3). That holds
+    // for this client only, until its login ends (see `login_ended`), and only
+    // while the number still names the object that it created.
+    let created = ctx
+        .context_manager
+        .created_object(ctx_id, virtual_object)
+        .await
+        .is_some_and(|created| created == CreatedObject::Identified(meta.unique_id.clone()));
     // Constant-work deny: substitute the NOT-FOUND sentinel. The handler
     // forwards handle 0 to the backend which returns CKR_OBJECT_HANDLE_INVALID,
     // IDENTICAL to a genuinely-nonexistent object. No log, no audit, no metric.
@@ -2137,20 +2141,47 @@ pub(super) async fn ensure_private_use_allowed(
 /// This is a MINTING registration (generate/create/unwrap/derive path,
 /// including SP800-108 additional derived keys and SSL3/TLS/WTLS key-mat
 /// OUT handles virtualized out of a successful derive's `mechanism_out`).
-/// The new virtual handle is inserted into `created_objects` so the
-/// per-object gate (`gate_object_handle`) allows the creating context to
-/// use this key even when its backend-assigned `CKA_UNIQUE_ID` is not in
-/// the pre-configured `objects` grant (G3-PR3 Task 2).
+/// The new object is identified and inserted into `created_objects`, so the
+/// per-object gate (`gate_object_handle`) allows the creating context to use it
+/// even when its backend-assigned `CKA_UNIQUE_ID` is not in the pre-configured
+/// `objects` grant (G3-PR3 Task 2).
 ///
 /// `is_private` records the template-declared `CKA_PRIVATE` bit for the D6(1)
-/// logical-login enforcement. Production mint sites always pass
-/// `Some(declared)`; `None` leaves the bit unknown so logged-out USE probes
-/// the backend once per operation (used by test fixtures that bypass real
-/// minting).
+/// logical-login enforcement.
 ///
 /// `started` is a moment before the provider call that created the object (see
 /// [`ContextManager::note_object_minted`]).
-pub(super) async fn register_session_object_handle(
+pub(super) async fn register_created_object(
+    ctx: &HandlerContext,
+    ctx_id: &ClientContextId,
+    virtual_session: VirtualHandle,
+    session: CkSessionHandle,
+    object: CkObjectHandle,
+    is_token_object: bool,
+    is_private: bool,
+    started: Moment,
+) -> u64 {
+    let handle = map_created_object(
+        &ctx.context_manager,
+        ctx_id,
+        virtual_session,
+        object,
+        is_token_object,
+        Some(is_private),
+        started,
+    )
+    .await;
+    identify_created(ctx, ctx_id, virtual_session, session, &[handle]).await;
+    handle
+}
+
+/// [`register_created_object`] for fixtures, which bypass real minting: without
+/// identifying the object. If `is_private` is `None`, the privacy bit stays
+/// unknown, so logged-out USE probes the backend once per operation.
+#[cfg(test)]
+pub(super) use map_created_object as register_session_object_handle;
+
+pub(super) async fn map_created_object(
     ctx_mgr: &Arc<ContextManager>,
     ctx_id: &ClientContextId,
     session: VirtualHandle,
@@ -2177,49 +2208,84 @@ pub(super) async fn register_session_object_handle(
         .unwrap_or(0)
 }
 
-/// Register a generated key pair, recording each key as a session object under
-/// `session` unless its own template marks it a token object (B2).
-///
-/// This is a MINTING registration (C_GenerateKeyPair / C_DeriveKey path). Both
-/// virtual handles are inserted into `created_objects` so the creating context
-/// can use them immediately even when their backend-assigned `CKA_UNIQUE_ID`s
-/// are not in the pre-configured `objects` grant (G3-PR3 Task 2).
-///
-/// `first_is_private` / `second_is_private` record each key's
-/// template-declared `CKA_PRIVATE` bit for the D6(1) enforcement (see
-/// [`register_session_object_handle`]).
-pub(super) async fn register_session_object_pair(
-    ctx_mgr: &Arc<ContextManager>,
+/// A key of a new pair, with what its template says about it.
+pub(super) struct NewKey {
+    pub(super) object: CkObjectHandle,
+    pub(super) is_token: bool,
+    pub(super) is_private: bool,
+}
+
+/// [`register_created_object`] for both keys of a pair. `None` if the context is gone.
+pub(super) async fn register_created_pair(
+    ctx: &HandlerContext,
     ctx_id: &ClientContextId,
-    session: VirtualHandle,
-    first_backend_handle: CkObjectHandle,
-    first_is_token: bool,
-    first_is_private: bool,
-    second_backend_handle: CkObjectHandle,
-    second_is_token: bool,
-    second_is_private: bool,
+    virtual_session: VirtualHandle,
+    session: CkSessionHandle,
+    keys: [NewKey; 2],
     started: Moment,
-) -> Option<(u64, u64)> {
-    ctx_mgr.note_object_minted(ctx_id, session, BackendHandle(first_backend_handle.0), started);
-    ctx_mgr.note_object_minted(ctx_id, session, BackendHandle(second_backend_handle.0), started);
-    ctx_mgr
-        .get_context(ctx_id, |ctx| {
-            let first = ctx.register_object(session, BackendHandle(first_backend_handle.0));
-            let second = ctx.register_object(session, BackendHandle(second_backend_handle.0));
-            if !first_is_token {
-                ctx.record_session_object(session, first);
-            }
-            if !second_is_token {
-                ctx.record_session_object(session, second);
-            }
-            // Minting: the creating context can always use both generated keys.
-            ctx.record_created(first, started);
-            ctx.record_created(second, started);
-            ctx.object_private.insert(first, first_is_private);
-            ctx.object_private.insert(second, second_is_private);
-            (first.0, second.0)
+) -> Option<[u64; 2]> {
+    let mgr = &ctx.context_manager;
+    for key in &keys {
+        mgr.note_object_minted(ctx_id, virtual_session, BackendHandle(key.object.0), started);
+    }
+    let handles = mgr
+        .get_context(ctx_id, |c| {
+            keys.map(|key| {
+                let handle = c.register_object(virtual_session, BackendHandle(key.object.0));
+                if !key.is_token {
+                    c.record_session_object(virtual_session, handle);
+                }
+                c.record_created(handle, started);
+                c.object_private.insert(handle, key.is_private);
+                handle.0
+            })
         })
-        .await
+        .await?;
+    identify_created(ctx, ctx_id, virtual_session, session, &handles).await;
+    Some(handles)
+}
+
+/// Remember by their `CKA_UNIQUE_ID` which objects this client has just created and
+/// registered as `objects`. Without it, the per-object gate treats them like found
+/// ones, because their numbers alone do not identify them.
+async fn identify_created(
+    ctx: &HandlerContext,
+    ctx_id: &ClientContextId,
+    virtual_session: VirtualHandle,
+    session: CkSessionHandle,
+    objects: &[u64],
+) {
+    if !ctx.token_policy.per_object_active() {
+        return;
+    }
+    let Some((identity, label, serial)) =
+        resolve_object_authz_context(ctx, ctx_id, virtual_session.0).await
+    else {
+        return;
+    };
+    if ctx.token_policy.allows_every_object(&identity, &label, &serial) {
+        return;
+    }
+    let mgr = &ctx.context_manager;
+    for &object in objects {
+        let backend = mgr
+            .get_context(ctx_id, |c| c.object_in_session(virtual_session, VirtualHandle(object)))
+            .await
+            .flatten();
+        let Some(backend) = backend else { continue };
+        let read = Moment::now();
+        let backend = CkObjectHandle(backend.0);
+        match super::authorization::fetch_object_metadata(ctx, session, backend).await {
+            Some(meta) => {
+                let id = meta.unique_id.clone();
+                mgr.get_context(ctx_id, |c| c.identify_created(VirtualHandle(object), id)).await;
+                mgr.cache_object_metadata(ctx_id, object, meta, read).await;
+            }
+            None => tracing::warn!(
+                "cannot identify a new object: its creator may use it only if a grant lists it"
+            ),
+        }
+    }
 }
 
 pub(super) async fn register_session_handle(
@@ -3487,114 +3553,74 @@ mod tests {
         assert_eq!(backend_obj, CkObjectHandle(42), "inactive class gate must return real handle");
     }
 
+    /// Another program can delete a token object, and the provider may give its number
+    /// to a new one. Neither a search nor having created the old object says anything
+    /// about the new one.
     #[tokio::test]
-    async fn per_object_gate_token_object_cached_until_revoked() {
-        // W1-L13-18: a token object (is_token=true) IS cached, gated by the
-        // authz generation. Two consecutive gated uses issue one backend
-        // fetch; revoking the generation forces a re-fetch.
+    async fn a_replaced_token_object_needs_its_own_approval() {
         use pkcs11_proxy_ng_backend::{MockBackend, mock::MockAttributeSlot};
-        let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![]));
-        mock.initialize().unwrap();
-        let flags = CkSessionFlags::RW_SESSION | CkSessionFlags::SERIAL_SESSION;
-        let backend_session = mock.open_session(CkSlotId(0), flags).unwrap();
-        let backend_object = mock.create_object(backend_session, Some(&[])).unwrap();
+        let by_id = || per_object_policy(IDENTITY, "MockToken", ALLOWED_UID_HEX);
+        let by_class = || per_class_policy(IDENTITY, "MockToken", vec!["secret_key"]);
+        for (policy, created) in [(by_id(), false), (by_id(), true), (by_class(), false)] {
+            let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![]));
+            mock.initialize().unwrap();
+            let flags = CkSessionFlags::RW_SESSION | CkSessionFlags::SERIAL_SESSION;
+            let session = mock.open_session(CkSlotId(0), flags).unwrap();
+            let object = mock.create_object(session, Some(&[])).unwrap();
+            let describe = |id: &[u8], class: CkObjectClass| {
+                for (attribute, value) in [
+                    (CkAttributeType::TOKEN, CkAttributeValue::Bool(true)),
+                    (CkAttributeType::PRIVATE, CkAttributeValue::Bool(false)),
+                    (CkAttributeType::CLASS, CkAttributeValue::Ulong(class.0)),
+                    (CkAttributeType::UNIQUE_ID, CkAttributeValue::Bytes(id.to_vec().into())),
+                ] {
+                    mock.set_attribute(object, attribute, MockAttributeSlot::Value(value));
+                }
+            };
+            let first_id = if created { [7, 7, 7] } else { ALLOWED_UID_BYTES };
+            describe(&first_id, CkObjectClass::SECRET_KEY);
 
-        // Mark as TOKEN object.
-        mock.set_attribute(
-            backend_object,
-            CkAttributeType::CLASS,
-            MockAttributeSlot::Value(CkAttributeValue::Ulong(CkObjectClass::SECRET_KEY.0)),
-        );
-        mock.set_attribute(
-            backend_object,
-            CkAttributeType::TOKEN,
-            MockAttributeSlot::Value(CkAttributeValue::Bool(true)), // token object
-        );
-        let uid = ALLOWED_UID_BYTES.to_vec();
-        mock.set_attribute(
-            backend_object,
-            CkAttributeType::UNIQUE_ID,
-            MockAttributeSlot::Value(CkAttributeValue::Bytes(uid.clone().into())),
-        );
-        // Public object (native default): the D6(1) logged-out USE check then
-        // needs no per-operation backend probe, so the mock counter below
-        // observes metadata fetches only.
-        mock.set_attribute(
-            backend_object,
-            CkAttributeType::PRIVATE,
-            MockAttributeSlot::Value(CkAttributeValue::Bool(false)),
-        );
-
-        let backend: Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend> = mock.clone();
-        let policy = per_object_policy(IDENTITY, "MockToken", ALLOWED_UID_HEX);
-        let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(60), 0));
-        ctx_mgr.register_slot(crate::server::slot_map::BackendSlotId(CkSlotId(0))).await;
-        ctx_mgr.cache_token_info(
-            crate::server::slot_map::BackendSlotId(CkSlotId(0)),
-            "MockToken".into(),
-            "0001".into(),
-        );
-        let ctx_id = ctx_mgr.create_context(Some(IDENTITY.into())).await.unwrap();
-        let (virtual_session, virtual_object) = ctx_mgr
-            .get_context(&ctx_id, |c| {
-                let vs = c.register_session(
-                    BackendHandle(backend_session.0),
-                    crate::server::slot_map::BackendSlotId(CkSlotId(0)),
-                );
-                let vo = c.map_test_object(BackendHandle(backend_object.0));
-                // Record the known-public bit (as mint registration would) so
-                // logged-out USE skips the backend privacy probe.
-                c.object_private.insert(vo, false);
-                (vs, vo)
-            })
-            .await
-            .unwrap();
-        let mut ctx = HandlerContext::for_test(&ctx_mgr, &backend);
-        ctx.token_policy = policy;
-
-        let calls_before = mock.attr_get_call_count();
-        // First gated use — must fetch from the backend.
-        let first = resolve_session_and_object(&ctx, &ctx_id, virtual_session.0, virtual_object.0)
-            .await
-            .unwrap();
-        let calls_after_first = mock.attr_get_call_count();
-        assert!(
-            calls_after_first > calls_before,
-            "first gated use must fetch token metadata from the backend"
-        );
-
-        // Second gated use — generation still current, no re-fetch.
-        let second = resolve_session_and_object(&ctx, &ctx_id, virtual_session.0, virtual_object.0)
-            .await
-            .unwrap();
-        assert_eq!(
-            mock.attr_get_call_count(),
-            calls_after_first,
-            "repeated gated use of a token object must not re-fetch"
-        );
-        assert_eq!(first, second, "gated reuse must resolve identically");
-
-        // The entry is cached under the virtual handle.
-        let cached = ctx_mgr.object_metadata(&ctx_id, virtual_object.0).await;
-        assert!(
-            cached.is_some_and(|meta| meta.is_token),
-            "token object metadata must be cached within the generation"
-        );
-
-        // Revocation invalidates: the entry reads as a miss and the next
-        // gated use re-fetches from the backend.
-        ctx_mgr.revoke_authz_generation();
-        assert!(
-            ctx_mgr.object_metadata(&ctx_id, virtual_object.0).await.is_none(),
-            "revoking the authz generation must invalidate cached token metadata"
-        );
-        let _ = resolve_session_and_object(&ctx, &ctx_id, virtual_session.0, virtual_object.0)
-            .await
-            .unwrap();
-        assert!(
-            mock.attr_get_call_count() > calls_after_first,
-            "gated use after revocation must re-fetch from the backend"
-        );
+            let slot = crate::server::slot_map::BackendSlotId(CkSlotId(0));
+            let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(60), 0));
+            ctx_mgr.register_slot(slot).await;
+            ctx_mgr.cache_token_info(slot, "MockToken".into(), "0001".into());
+            let client = ctx_mgr.create_context(Some(IDENTITY.into())).await.unwrap();
+            let backend: Arc<dyn Pkcs11Backend> = mock.clone();
+            let mut ctx = HandlerContext::for_test(&ctx_mgr, &backend);
+            ctx.token_policy = policy;
+            let virtual_session = ctx_mgr
+                .get_context(&client, |c| c.register_session(BackendHandle(session.0), slot))
+                .await
+                .unwrap();
+            let handle = if created {
+                register_created_object(
+                    &ctx,
+                    &client,
+                    virtual_session,
+                    session,
+                    object,
+                    true,
+                    false,
+                    Moment::now(),
+                )
+                .await
+            } else {
+                register_object_handles(&ctx, &client, virtual_session.0, session, &[object])
+                    .await
+                    .unwrap()[0]
+            };
+            let used = async || {
+                resolve_session_and_object(&ctx, &client, virtual_session.0, handle)
+                    .await
+                    .unwrap()
+                    .1
+            };
+            assert_eq!(used().await, object, "created={created}");
+            describe(&OTHER_UID_BYTES, CkObjectClass::PRIVATE_KEY);
+            assert_eq!(used().await, CkObjectHandle(0), "created={created}");
+            describe(&first_id, CkObjectClass::SECRET_KEY);
+            assert_eq!(used().await, object, "created={created}");
+        }
     }
 
     // --- minted-object ACL inheritance tests (G3-PR3 Task 2) ---
@@ -3667,6 +3693,8 @@ mod tests {
 
         let mut ctx = HandlerContext::for_test(&ctx_mgr, &backend);
         ctx.token_policy = policy;
+        identify_created(&ctx, &ctx_id, virtual_session, backend_session, &[virtual_object_raw])
+            .await;
 
         // Despite uid NOT being in the allowed list, the creator must be allowed.
         let (_, backend_obj) =
@@ -3783,6 +3811,7 @@ mod tests {
         // Context A's gate: creator → allow.
         let mut ctx_a = HandlerContext::for_test(&ctx_mgr, &backend);
         ctx_a.token_policy = policy_a;
+        identify_created(&ctx_a, &ctx_id_a, vs_a, backend_session, &[vo_a_raw]).await;
         let (_, result_a) =
             resolve_session_and_object(&ctx_a, &ctx_id_a, vs_a.0, vo_a_raw).await.unwrap();
         assert_ne!(
@@ -3851,7 +3880,7 @@ mod tests {
         .await;
 
         // Verify the object is in the created set before session close.
-        let created_before = ctx_mgr.object_was_created_here(&ctx_id, vo_raw).await;
+        let created_before = ctx_mgr.created_object(&ctx_id, vo_raw).await.is_some();
         assert!(created_before, "object must be in created_objects immediately after minting");
 
         // Close the session — this removes session objects and their created-set entries.
@@ -3862,7 +3891,7 @@ mod tests {
             .await;
 
         // After session close the virtual handle and its created-status must be gone.
-        let created_after = ctx_mgr.object_was_created_here(&ctx_id, vo_raw).await;
+        let created_after = ctx_mgr.created_object(&ctx_id, vo_raw).await.is_some();
         assert!(
             !created_after,
             "created_objects entry must be evicted on session close (no stale created-status)"
@@ -3937,6 +3966,9 @@ mod tests {
     #[tokio::test]
     async fn an_object_created_across_the_end_of_a_login_has_no_created_status() {
         let mgr = Arc::new(ContextManager::new(Duration::from_secs(300), 0));
+        let backend: Arc<dyn Pkcs11Backend> =
+            Arc::new(pkcs11_proxy_ng_backend::MockBackend::new(vec![], vec![]));
+        let ctx = HandlerContext::for_test(&mgr, &backend);
         let ctx_id = mgr.create_context(None).await.unwrap();
         let slots = [BackendSlotId(CkSlotId(1)), BackendSlotId(CkSlotId(2))];
         let sessions = mgr
@@ -3963,23 +3995,15 @@ mod tests {
                 started,
             )
             .await;
-            let (public, private) = register_session_object_pair(
-                &mgr,
-                &ctx_id,
-                session,
-                number(2),
-                true,
-                false,
-                number(3),
-                true,
-                true,
-                started,
-            )
-            .await
-            .unwrap();
+            let key = |n, is_private| NewKey { object: number(n), is_token: true, is_private };
+            let keys = [key(2, false), key(3, true)];
+            let [public, private] =
+                register_created_pair(&ctx, &ctx_id, session, CkSessionHandle(1), keys, started)
+                    .await
+                    .unwrap();
             for object in [one, public, private] {
                 assert_ne!(object, 0);
-                let known = mgr.object_was_created_here(&ctx_id, object).await;
+                let known = mgr.created_object(&ctx_id, object).await.is_some();
                 assert_eq!(known, created, "case {case}");
             }
         }
@@ -4134,28 +4158,24 @@ mod tests {
         assert_eq!(backend_obj.0, backend_object.0, "I3: must receive the real backend handle");
     }
 
-    /// M1 fix: a uid-only-confined principal (no class grant) that mints an object
-    /// must be allowed WITHOUT a metadata fetch. We prove this by creating an object
-    /// with NO attributes registered (CLASS/TOKEN/UNIQUE_ID all absent). If the gate
-    /// were to fetch metadata, it would get ATTRIBUTE_TYPE_INVALID for all three
-    /// attributes → fetch_object_metadata returns None → gate returns CkObjectHandle(0)
-    /// (fail-closed). If M1 works correctly: no fetch, real handle returned.
+    /// A confined client can also use its new objects when the provider has no
+    /// `CKA_UNIQUE_ID` for them.
     #[tokio::test]
-    async fn m1_uid_only_creator_bypass_requires_no_metadata_fetch() {
-        use pkcs11_proxy_ng_backend::MockBackend;
-        // uid-only policy: objects restricted, no classes list → per_class_active==false.
+    async fn minted_object_without_a_unique_id_is_usable_by_its_creator() {
+        use pkcs11_proxy_ng_backend::{MockBackend, mock::MockAttributeSlot};
         let policy = per_object_policy(IDENTITY, "MockToken", ALLOWED_UID_HEX);
-        assert!(!policy.per_class_active(), "uid-only policy must have per_class_active==false");
 
         let mock = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![]));
         mock.initialize().unwrap();
         let flags = CkSessionFlags::RW_SESSION | CkSessionFlags::SERIAL_SESSION;
         let backend_session = mock.open_session(CkSlotId(0), flags).unwrap();
         let backend_object = mock.create_object(backend_session, Some(&[])).unwrap();
-        // Intentionally NO attributes (CLASS, TOKEN, UNIQUE_ID). If the gate fetches
-        // metadata, the MockBackend returns ATTRIBUTE_TYPE_INVALID for all three →
-        // fetch_object_metadata returns None → gate returns 0 (fail-closed).
-        // If M1 works, no fetch occurs and the real handle passes through.
+        for (attribute, value) in [
+            (CkAttributeType::CLASS, CkAttributeValue::Ulong(CkObjectClass::SECRET_KEY.0)),
+            (CkAttributeType::TOKEN, CkAttributeValue::Bool(true)),
+        ] {
+            mock.set_attribute(backend_object, attribute, MockAttributeSlot::Value(value));
+        }
 
         let backend: Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend> = mock;
         let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(60), 0));
@@ -4191,19 +4211,12 @@ mod tests {
 
         let mut ctx = HandlerContext::for_test(&ctx_mgr, &backend);
         ctx.token_policy = policy;
+        identify_created(&ctx, &ctx_id, virtual_session, backend_session, &[vo_raw]).await;
 
         let (_, backend_obj) =
             resolve_session_and_object(&ctx, &ctx_id, virtual_session.0, vo_raw).await.unwrap();
-        assert_ne!(
-            backend_obj,
-            CkObjectHandle(0),
-            "M1: uid-only creator must be allowed without metadata fetch \
-             (if fetch occurred the attribute-less object would be fail-closed)"
-        );
-        assert_eq!(
-            backend_obj.0, backend_object.0,
-            "M1: must receive the real backend handle, not a substitute"
-        );
+        assert_ne!(backend_obj, CkObjectHandle(0), "the creator may use the object");
+        assert_eq!(backend_obj.0, backend_object.0, "must receive the real backend handle");
     }
 
     // --- Login-lock timeout tests ---
