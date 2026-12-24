@@ -135,6 +135,10 @@ class RealProviderTests(unittest.TestCase):
         self.assertEqual(len(names), 2)
         for name in names:
             self.assertIn(name, suite["run"])
+        exact = re.findall(r"^\s+(loaded_shim_\w+)$", suite["run"], re.M)
+        self.assertEqual(len(exact), 1)
+        sources = "\n".join(path.read_text() for path in ROOT.glob("crates/*/tests/*.rs"))
+        self.assertIn(f"fn {exact[0]}(", sources)
 
 
 class LeastPrivilegeTests(unittest.TestCase):

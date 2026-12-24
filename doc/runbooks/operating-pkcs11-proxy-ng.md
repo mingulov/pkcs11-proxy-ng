@@ -747,8 +747,8 @@ grants wins, unless an `objects` entry for that object has its own `extract`.
 With `classes` or `objects`, the daemon asks the provider for the class and
 `CKA_UNIQUE_ID` of a token object before every operation that starts with it. So a
 client cannot use a key that took the place of an allowed one, even if the provider
-gives it the same handle number, as openCryptoki does. This costs one more provider
-call per operation. Objects without a `CKA_UNIQUE_ID` cannot be told apart: if
+gives it the same handle number, as openCryptoki does. This costs two more
+short provider calls per operation. Objects without a `CKA_UNIQUE_ID` cannot be told apart: if
 another program replaces such an object, end the client's login afterwards.
 
 ### [mechanisms]

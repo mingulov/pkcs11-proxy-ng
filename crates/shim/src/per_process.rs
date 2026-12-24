@@ -20,7 +20,8 @@ struct Owned<T> {
     value: T,
 }
 
-impl<T> PerProcess<T> {
+// SAFETY of sharing: `AtomicPtr` is `Sync` for every `T`, so the bound is stated here.
+impl<T: Send + Sync> PerProcess<T> {
     pub(crate) const fn new() -> Self {
         Self(AtomicPtr::new(std::ptr::null_mut()))
     }

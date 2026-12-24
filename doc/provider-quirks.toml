@@ -64,8 +64,7 @@ cka_wrap_unwrap = "accepted"
 cka_id = "accepted"
 
 [providers.softhsm2.quirks]
-fork_unsafe = true  # tokio runtime does not survive fork()
-fork_note = "fork() + async runtime: child inherits dead runtime, C_Initialize fails"
+fork_note = "through the proxy, a forked child calls C_Initialize and gets its own connection"
 multi_slot = true  # supports multiple slots via softhsm2-util
 operation_state_support = "limited"  # C_GetOperationState may return CKR_STATE_UNSAVEABLE
 crash_note = "AES-GCM parameters with a NULL IV or AAD pointer and a nonzero length crash the provider, and with it the daemon"
@@ -182,8 +181,7 @@ module_paths = []
 status = "primary"
 
 [providers.proxy_shim.quirks]
-fork_unsafe = true
-fork_note = "Tokio runtime does not survive fork(); child process gets dead runtime"
+fork_note = "a forked child must call C_Initialize, as with any PKCS#11 library; it then gets its own runtime and connection"
 digest_two_call_cache = true
 digest_note = """
 The shim's two_call_cached_bytes pattern executes the server-side \
