@@ -1,7 +1,6 @@
 // W1-L12-03: test diagnostics (skip notices, progress, summaries) go to
 // stderr by design; the workspace lint table denies this sink elsewhere.
 #![allow(clippy::print_stderr)]
-use std::process::Command;
 
 /// Reason a test is skipped or expected to fail.
 #[derive(Debug, Clone)]
@@ -94,5 +93,8 @@ pub fn fail_explicit_skip(reason: SkipReason) -> String {
 
 /// Check whether a command-line tool is available on PATH.
 pub fn tool_available(name: &str) -> bool {
-    Command::new("which").arg(name).output().map(|o| o.status.success()).unwrap_or(false)
+    // Not `which`: minimal images, such as the test image, do not have it.
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|directory| directory.join(&file).is_file())
 }
