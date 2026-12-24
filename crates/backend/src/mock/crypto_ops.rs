@@ -14,7 +14,7 @@ pub(super) const MOCK_VERIFY_RECOVER_OUTPUT: [u8; 2] = [0xBE, 0xEF];
 pub(super) const MOCK_WRAP_OUTPUT: [u8; 4] = [0xDE, 0xAD, 0xBE, 0xEF];
 pub(super) const MOCK_ENCAPSULATE_OUTPUT: [u8; 8] =
     [0xCA, 0xFE, 0xBA, 0xBE, 0xDE, 0xAD, 0xBE, 0xEF];
-const MOCK_GCM_TAG_BYTE: u8 = 0xA5;
+pub(super) const MOCK_GCM_TAG_BYTE: u8 = 0xA5;
 const MOCK_CCM_MAC_BYTE: u8 = 0xC3;
 const MOCK_SALSA_CHACHA_TAG_BYTE: u8 = 0x5A;
 /// Legacy compact digest length used when the active mechanism has no

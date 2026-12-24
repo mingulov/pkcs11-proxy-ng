@@ -60,6 +60,8 @@ mod interface;
 mod kryoptic_gav_null;
 #[cfg(not(miri))] // real kryoptic provider via libloading + daemon; covered natively
 mod kryoptic_label_probe;
+#[cfg(not(miri))] // in-process daemon stack (sockets); covered natively
+mod message_decrypt;
 mod notify_unsupported;
 mod null_pointers;
 #[cfg(not(miri))] // binds TcpListeners (tokio); covered natively
