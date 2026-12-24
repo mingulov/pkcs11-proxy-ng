@@ -5,7 +5,7 @@ use super::slot_map::{BackendSlotId, SlotMap, VirtualSlotId};
 use dashmap::DashMap;
 use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
 use pkcs11_proxy_ng_types::*;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -37,11 +37,6 @@ pub(crate) enum MessageOperation {
     Sign,
     Verify,
 }
-
-/// How many destroyed handles one context remembers. An application that
-/// creates and destroys objects for months must not grow the daemon; past
-/// this, the oldest handles are treated like ones that never existed.
-const MAX_DESTROYED_TOMBSTONES: usize = 65_536;
 
 #[derive(Debug, Default)]
 pub(crate) struct MessageOperationState {
@@ -386,18 +381,6 @@ pub struct LogicalClientInstance {
     /// `C_DestroyObject`, plus full teardown) so a recycled virtual handle
     /// cannot inherit a stale privacy bit.
     pub object_private: HashMap<VirtualHandle, bool>,
-    /// Virtual object handles removed by an explicit `C_DestroyObject`
-    /// (T20 tombstones). A later use of a tombstoned handle answers the
-    /// handle-invalid family locally instead of forwarding 0, whose
-    /// backend verdict is backend-specific (bouncyhsm answers
-    /// `DEVICE_ERROR` on copy-of-0 but `OBJECT_HANDLE_INVALID` on
-    /// copy-of-destroyed). Session-close evictions (B2) intentionally do
-    /// NOT tombstone (pinned forward-0 semantic). The virtual allocator
-    /// is monotonic (no reuse), so entries never collide with future
-    /// handles, and the smallest entry is the oldest; only the newest
-    /// `MAX_DESTROYED_TOMBSTONES` are kept. The set dies with the context
-    /// on teardown.
-    pub destroyed_objects: BTreeSet<VirtualHandle>,
     /// Session-scoped attribute result cache (R2 coalescer).
     ///
     /// Keys are `(virtual object handle, attribute type)`. Entries are evicted
@@ -445,7 +428,6 @@ impl LogicalClientInstance {
             session_objects: HashMap::new(),
             created_objects: HashSet::new(),
             object_private: HashMap::new(),
-            destroyed_objects: BTreeSet::new(),
             attr_cache: HashMap::new(),
             login_state: HashMap::new(),
             contended_slot_login: HashSet::new(),
@@ -1116,7 +1098,7 @@ impl ContextManager {
     /// recycled handle number (cross-context ABA — the stale
     /// mint-recorded privacy bit and cached metadata would then describe
     /// the wrong object). Mirrors the per-context destroy hook exactly
-    /// (mapping, T20 tombstone, session/token metadata, created-set,
+    /// (mapping, session/token metadata, created-set,
     /// privacy bit, coalesced attributes); the destroyer's own context is
     /// covered too (idempotent). Synchronous DashMap sweep — no context
     /// guards are held across entries, and no activity/lease state is
@@ -1128,10 +1110,6 @@ impl ContextManager {
                 continue;
             };
             ctx.object_handles.remove(virtual_object);
-            ctx.destroyed_objects.insert(virtual_object);
-            if ctx.destroyed_objects.len() > MAX_DESTROYED_TOMBSTONES {
-                ctx.destroyed_objects.pop_first();
-            }
             for objects in ctx.session_objects.values_mut() {
                 objects.remove(&virtual_object);
             }

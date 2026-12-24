@@ -2167,31 +2167,25 @@ fn live_connection(mgr: &ContextManager, peer: &str) -> Arc<ConnectionState> {
 /// A signing service can create and destroy an object per request for months
 /// in one session, so what is remembered per destroyed object must not pile up.
 #[tokio::test]
-async fn destroyed_objects_leave_bounded_bookkeeping() {
+async fn destroyed_objects_leave_no_bookkeeping() {
     let mgr = ContextManager::new(std::time::Duration::from_secs(300), 1);
     let ctx = mgr.create_context(None).await.unwrap();
-    let destroyed = MAX_DESTROYED_TOMBSTONES + 10;
     let slot = crate::server::slot_map::BackendSlotId(CkSlotId(0));
     let session =
         mgr.get_context(&ctx, |c| c.register_session(BackendHandle(1), slot)).await.unwrap();
-    let (mut first, mut last) = (None, None);
-    for number in 0..destroyed {
-        let backend = BackendHandle(1000 + number as u64);
-        last = mgr
-            .get_context(&ctx, |c| {
-                let object = c.object_handles.insert(backend);
-                c.record_session_object(session, object);
-                object
-            })
-            .await;
-        first = first.or(last);
+    for number in 0..100 {
+        let backend = BackendHandle(1000 + number);
+        mgr.get_context(&ctx, |c| {
+            let object = c.object_handles.insert(backend);
+            c.record_session_object(session, object);
+        })
+        .await
+        .unwrap();
         mgr.evict_backend_object_everywhere(backend);
     }
     mgr.get_context(&ctx, |c| {
         assert_eq!(c.session_objects.values().map(|objects| objects.len()).sum::<usize>(), 0);
-        assert_eq!(c.destroyed_objects.len(), MAX_DESTROYED_TOMBSTONES);
-        assert!(c.destroyed_objects.contains(&last.unwrap()), "recent handles are remembered");
-        assert!(!c.destroyed_objects.contains(&first.unwrap()), "the oldest one is forgotten");
+        assert_eq!(c.object_handles.backend_handles().count(), 0);
     })
     .await
     .unwrap();

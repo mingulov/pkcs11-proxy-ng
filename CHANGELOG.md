@@ -41,14 +41,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Operations that use a destroyed key now return the provider's own error code.
-  Before, the proxy always answered `CKR_KEY_HANDLE_INVALID` (or
-  `CKR_OBJECT_HANDLE_INVALID` for unwrap), where many providers use another code.
+- Calls that use a destroyed object or key now return the provider's own error
+  code. Before, the proxy always answered `CKR_KEY_HANDLE_INVALID` or
+  `CKR_OBJECT_HANDLE_INVALID`, where many providers use another code.
 - Destroying an object no longer invalidates a new object that another call is
   creating at the same moment, when the provider gives it the same handle.
 - When two calls destroy the same object at once, the second one now waits for
-  the first and then fails with `CKR_OBJECT_HANDLE_INVALID`. Before, it could
-  destroy a new object of another client that had got the same handle.
+  the first and then finds the object gone. Before, it could destroy a new object
+  of another client that had got the same handle.
 - A destroy that finishes after its request timed out or was cancelled now
   retires the handle. Before, the dead handle stayed in use and could later refer
   to another object.
