@@ -312,6 +312,8 @@ pub(super) async fn destroy_object(
 
     let failed =
         |rv: CkRv| Ok(Response::new(pkcs11_proxy_ng_proto::DestroyObjectResponse { ck_rv: rv.0 }));
+    // Wait at most as long as for a provider call that does not return.
+    let deadline = tokio::time::Instant::now() + backend_timeout();
     let (session, object, destroy) = loop {
         let (session, object) =
             match resolve_session_and_object(ctx, &ctx_id, req.session_handle, req.object_handle)
@@ -332,8 +334,7 @@ pub(super) async fn destroy_object(
             ObjectDestroyStart::Started(destroy) => break (session, object, Some(destroy)),
             ObjectDestroyStart::Stale => {}
             ObjectDestroyStart::Busy(mut running) => {
-                // As long as for a provider call that does not return.
-                if tokio::time::timeout(backend_timeout(), running.changed()).await.is_err() {
+                if tokio::time::timeout_at(deadline, running.changed()).await.is_err() {
                     return failed(CkRv::FUNCTION_FAILED);
                 }
             }

@@ -125,7 +125,7 @@ async fn set_operation_state_with_timeout(
     let mut req = request.into_inner();
     let ctx_id = ClientContextId(std::mem::take(&mut req.client_context_id));
 
-    let (session, mut encryption_key, mut authentication_key) = match resolve_state_handles(
+    let (session, encryption_key, authentication_key) = match resolve_state_handles(
         ctx_mgr,
         &ctx_id,
         req.session_handle,
@@ -165,30 +165,30 @@ async fn set_operation_state_with_timeout(
         }
     }
 
-    // Gate embedded key handles through per-object authz if active (C1).
-    if ctx.token_policy.per_object_active() {
-        let backend_session = BackendHandle(session.0);
-        if encryption_key.0 != 0 {
-            encryption_key = gate_object_handle(
-                ctx,
-                &ctx_id,
-                req.session_handle,
-                req.encryption_key_handle,
-                backend_session,
-                encryption_key,
-            )
-            .await;
-        }
-        if authentication_key.0 != 0 {
-            authentication_key = gate_object_handle(
-                ctx,
-                &ctx_id,
-                req.session_handle,
-                req.authentication_key_handle,
-                backend_session,
-                authentication_key,
-            )
-            .await;
+    // Gate the keys through the object and class grants. A denied key becomes 0,
+    // which here would mean that the state needs no key: refuse it like an
+    // unknown handle instead.
+    if ctx.token_policy.per_object_active() || ctx.token_policy.per_class_active() {
+        for (virtual_key, backend_key) in [
+            (req.encryption_key_handle, encryption_key),
+            (req.authentication_key_handle, authentication_key),
+        ] {
+            if backend_key.0 != 0
+                && gate_object_handle(
+                    ctx,
+                    &ctx_id,
+                    req.session_handle,
+                    virtual_key,
+                    BackendHandle(session.0),
+                    backend_key,
+                )
+                .await
+                .0 == 0
+            {
+                return Ok(Response::new(pkcs11_proxy_ng_proto::SetOperationStateResponse {
+                    ck_rv: CkRv::KEY_HANDLE_INVALID.0,
+                }));
+            }
         }
     }
 
@@ -249,7 +249,9 @@ mod tests {
     use crate::server::handle_map::Moment;
     use pkcs11_proxy_ng_backend::{MockBackend, mock::MockMessageLifecycleAction};
     use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
-    use pkcs11_proxy_ng_types::{CkMechanismType, CkSessionFlags, CkSlotId};
+    use pkcs11_proxy_ng_types::{
+        CkAttribute, CkAttributeType, CkAttributeValue, CkMechanismType, CkSessionFlags, CkSlotId,
+    };
 
     async fn setup_message_shapes() -> (
         Arc<ContextManager>,
@@ -515,6 +517,89 @@ mod tests {
             vec![None; 4],
             "successful restore with keys clears server message shapes",
         );
+    }
+
+    /// A key that the policy denies must not turn into 0, which means that the
+    /// state needs no key.
+    #[tokio::test]
+    async fn denied_state_keys_are_refused() {
+        use crate::config::{
+            AuthConfig, ExtractPolicyConfig, GrantSpec, ObjectAclSpec, PolicyEntry,
+            RichGrantConfig, TokenAccessSpec,
+        };
+        const IDENTITY: &str = "x509:issuer=CN=Root CA;subject=CN=client";
+        const SECRET_KEY: u64 = 4;
+        let grant = |classes: Option<&str>, objects: Option<&str>| RichGrantConfig {
+            token: "label:MockToken".into(),
+            classes: classes.map(|class| vec![class.into()]),
+            mechanisms: None,
+            extract: ExtractPolicyConfig::Allow,
+            objects: objects.map(|uid| vec![ObjectAclSpec::Bare(uid.into())]),
+        };
+        for grant in [grant(Some("private_key"), None), grant(None, Some("a1b2c3"))] {
+            let case = format!("{grant:?}");
+            let policy = crate::server::auth::policy::TokenPolicy::from_config(&AuthConfig {
+                allow_all_authenticated: false,
+                anonymous_principal: None,
+                policy: vec![PolicyEntry {
+                    identity: IDENTITY.into(),
+                    tokens: TokenAccessSpec::Specific(vec![GrantSpec::Rich(grant)]),
+                }],
+            })
+            .unwrap();
+            let mock =
+                Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CkMechanismType::AES_CBC]));
+            let backend: Arc<dyn Pkcs11Backend> = mock.clone();
+            let ctx_mgr = Arc::new(ContextManager::new(Duration::from_secs(60), 4));
+            let slot = crate::server::slot_map::BackendSlotId(CkSlotId(0));
+            ctx_mgr.register_slot(slot).await;
+            ctx_mgr.cache_token_info(slot, "MockToken".into(), "0001".into());
+            let session = mock.open_session(CkSlotId(0), CkSessionFlags::default()).unwrap();
+            let attribute = |attr_type, value| CkAttribute { attr_type, value: Some(value) };
+            let key = mock
+                .create_object(
+                    session,
+                    Some(&[
+                        attribute(CkAttributeType::CLASS, CkAttributeValue::Ulong(SECRET_KEY)),
+                        attribute(CkAttributeType::PRIVATE, CkAttributeValue::Bool(false)),
+                    ]),
+                )
+                .unwrap();
+            let ctx_id = ctx_mgr.create_context(Some(IDENTITY.into())).await.unwrap();
+            // Known from a search, so not exempt as an object of its own.
+            let (virtual_session, virtual_key) = ctx_mgr
+                .get_context(&ctx_id, |c| {
+                    let virtual_session = c.register_session(BackendHandle(session.0), slot);
+                    (virtual_session, c.register_object(virtual_session, BackendHandle(key.0)))
+                })
+                .await
+                .unwrap();
+            let mut handler = HandlerContext::for_test(&ctx_mgr, &backend);
+            handler.token_policy = Arc::new(policy);
+
+            for (encryption_key_handle, authentication_key_handle) in
+                [(virtual_key.0, 0), (0, virtual_key.0)]
+            {
+                let calls_before = mock.message_lifecycle_call_count();
+                let response = set_operation_state(
+                    &handler,
+                    false,
+                    Request::new(pkcs11_proxy_ng_proto::SetOperationStateRequest {
+                        client_context_id: ctx_id.0.clone(),
+                        session_handle: virtual_session.0,
+                        operation_state: vec![0xC9, 0xEA, 2],
+                        encryption_key_handle,
+                        authentication_key_handle,
+                        operation_state_null_len: None,
+                    }),
+                )
+                .await
+                .unwrap()
+                .into_inner();
+                assert_eq!(response.ck_rv, CkRv::KEY_HANDLE_INVALID.0, "{case}");
+                assert_eq!(mock.message_lifecycle_call_count(), calls_before, "{case}");
+            }
+        }
     }
 
     #[tokio::test]

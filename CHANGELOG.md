@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the token this way, although it could not use it afterwards. The call now
   returns `CKR_ATTRIBUTE_VALUE_INVALID`, as it does for create, copy, generate
   and derive.
+- `C_SetOperationState` now applies object-class grants to its keys. A key that
+  a grant denies now returns `CKR_KEY_HANDLE_INVALID`. Before, a key denied by an
+  `objects` grant was left out, as if the state needed no key.
 - The same check, for every operation, now covers a `CKA_CLASS` that a modified
   client sends in another encoding or more than once.
 - One `C_DeriveKey` call can create several keys (SP 800-108). The checks for
