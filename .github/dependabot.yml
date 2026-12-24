@@ -1,0 +1,34 @@
+# Weekly dependency updates. Minor and patch updates arrive as one pull request
+# per ecosystem; a major update gets its own. See CONTRIBUTING.md for the
+# action pins that script tests repeat.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    # fuzz/ is outside the root workspace and has its own lock file.
+    directories:
+      - /
+      - /fuzz
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      cargo-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions-minor-and-patch:
+        update-types:
+          - minor
+          - patch

@@ -10,6 +10,10 @@
   [triage rules](doc/release/parity-validation.md#triage-of-mismatches).
 - Report security problems as described in [SECURITY.md](SECURITY.md), not in a
   public issue.
+- A Dependabot update of `actions/attest`, `rust-lang/crates-io-auth-action` or
+  `egor-tensin/vs-shell` fails the script tests, which repeat the exact commit
+  SHA. Review the new commit, then change the pin in `tests/scripts/` in the
+  same pull request.
 
 Contributions are accepted under the repository's license,
 Apache-2.0 OR MIT.
