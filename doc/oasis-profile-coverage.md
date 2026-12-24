@@ -108,6 +108,17 @@ proto, client, server, or backend trait path. The generated function matrix
 marks them with `shim_local_function_catalog_entrypoint` and cites the loaded
 shim interface tests instead of leaving those proxy-layer columns ambiguous.
 
+The version in the table that `C_GetFunctionList` returns can differ from the
+provider's. SoftHSM2 2.7.0 (the Homebrew package, for example) has no
+`C_GetInterface` and writes 3.2 into this table, although the table holds only
+the 68 functions of 2.40. SoftHSM2 2.6.1 writes 2.40. The shim always writes 2.40
+there, and its `C_GetInterface` offers only 2.40 for such a provider. A tool that
+prints this version therefore shows 3.2 directly and 2.40 through the proxy. No
+function is missing: announcing 3.2 would make applications read past the end of
+the provider's table. This depends on the SoftHSM2 version, not on the platform.
+To check a module on macOS, run `nm -gU libsofthsm2.dylib | grep C_GetInterface`;
+no output means that only `C_GetFunctionList` exists.
+
 `C_GetFunctionStatus` and `C_CancelFunction` are legacy parallel-operation
 status APIs from the 2.40 function list. `MockBackend` intentionally inherits
 the `Pkcs11Backend` trait defaults for these two methods, which return
