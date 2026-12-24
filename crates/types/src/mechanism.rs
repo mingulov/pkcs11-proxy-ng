@@ -141,6 +141,7 @@ impl CkMechanismType {
     pub const SECURID: Self = Self(0x00000282);
     pub const HOTP_KEY_GEN: Self = Self(0x00000290);
     pub const HOTP: Self = Self(0x00000291);
+    pub const ACTI: Self = Self(0x000002A0);
     pub const PBE_SHA1_DES3_EDE_CBC: Self = Self(0x000003A8);
     pub const PBE_SHA1_DES2_EDE_CBC: Self = Self(0x000003A9);
     pub const SP800_108_COUNTER_KDF: Self = Self(0x000003AC);
