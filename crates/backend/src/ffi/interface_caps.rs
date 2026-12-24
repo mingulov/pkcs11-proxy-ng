@@ -190,6 +190,17 @@ mod tests {
         assert!(!versions.contains(&(3, 1)), "no phantom (3,1): {versions:?}");
     }
 
+    /// SoftHSM2 2.7.0 stamps the table of `C_GetFunctionList` with 3.2, but the
+    /// table has the 68 functions of 2.40 and there is no `C_GetInterface`.
+    /// Advertising 3.2 would make applications read past its end.
+    #[test]
+    fn capability_report_ignores_the_stamp_of_the_legacy_table() {
+        let mut base = Box::new(cryptoki_sys::CK_FUNCTION_LIST::default());
+        base.version = cryptoki_sys::CK_VERSION { major: 3, minor: 2 };
+        let backend = FfiBackend::test_backend_with_tables(base.as_mut(), None, None);
+        assert_eq!(reported_versions(&backend), [(2, 40)]);
+    }
+
     /// Haskoki-shape stub (issue #28): literal {3,0} + literal {3,1}
     /// tables, mimicking a module that answers both versioned queries.
     fn backend_with_3_0_and_3_1() -> (
