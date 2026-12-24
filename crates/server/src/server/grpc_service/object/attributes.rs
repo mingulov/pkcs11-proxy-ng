@@ -956,7 +956,7 @@ mod tests {
         // the context manager.
         ctx.context_manager
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(1)); // virtual = 1
+                c.map_test_object(BackendHandle(1)); // virtual = 1
                 // D6(1) fixture provisioning: the mock object carries no
                 // CKA_PRIVATE (public by default), mirroring what mint
                 // registration records, so USE needs no backend probe.
@@ -1012,7 +1012,7 @@ mod tests {
 
         ctx.context_manager
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(1));
+                c.map_test_object(BackendHandle(1));
                 // D6(1) fixture provisioning: the mock object carries no
                 // CKA_PRIVATE (public by default), mirroring what mint
                 // registration records, so USE needs no backend probe.
@@ -1088,7 +1088,7 @@ mod tests {
 
         ctx.context_manager
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(1));
+                c.map_test_object(BackendHandle(1));
                 // D6(1) fixture provisioning: the mock object carries no
                 // CKA_PRIVATE (public by default), mirroring what mint
                 // registration records, so USE needs no backend probe.
@@ -1125,7 +1125,7 @@ mod tests {
 
         ctx.context_manager
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(1));
+                c.map_test_object(BackendHandle(1));
                 // D6(1) fixture provisioning: the mock object carries no
                 // CKA_PRIVATE (public by default), mirroring what mint
                 // registration records, so USE needs no backend probe.
@@ -1164,7 +1164,7 @@ mod tests {
 
         ctx.context_manager
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(1));
+                c.map_test_object(BackendHandle(1));
                 // D6(1) fixture provisioning: the mock object carries no
                 // CKA_PRIVATE (public by default), mirroring what mint
                 // registration records, so USE needs no backend probe.
@@ -1247,7 +1247,7 @@ mod tests {
                     BackendHandle(1),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                c.object_handles.insert(BackendHandle(1));
+                c.map_test_object(BackendHandle(1));
             })
             .await;
         ctx_mgr.cache_token_info(
@@ -1327,7 +1327,7 @@ mod tests {
                     BackendHandle(1),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                c.object_handles.insert(BackendHandle(1));
+                c.map_test_object(BackendHandle(1));
             })
             .await;
         ctx_mgr.cache_token_info(
@@ -1395,7 +1395,7 @@ mod tests {
                     BackendHandle(1),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                c.object_handles.insert(BackendHandle(1));
+                c.map_test_object(BackendHandle(1));
             })
             .await;
         ctx_mgr.cache_token_info(
@@ -1457,7 +1457,7 @@ mod tests {
                     BackendHandle(1),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                c.object_handles.insert(BackendHandle(1));
+                c.map_test_object(BackendHandle(1));
             })
             .await;
         ctx_mgr.cache_token_info(
@@ -1553,7 +1553,7 @@ mod tests {
                     BackendHandle(1),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                c.object_handles.insert(BackendHandle(1));
+                c.map_test_object(BackendHandle(1));
             })
             .await;
         ctx_mgr.cache_token_info(
@@ -1672,7 +1672,7 @@ mod tests {
             setup_with_mock(mock.clone(), allow_policy(), Some(MTLS_IDENTITY.into())).await;
         ctx.context_manager
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(1)); // virtual = 1
+                c.map_test_object(BackendHandle(1)); // virtual = 1
                 c.object_private.insert(VirtualHandle(1), false);
             })
             .await;
@@ -1802,7 +1802,7 @@ mod tests {
             setup_with_mock(mock.clone(), allow_policy(), Some(MTLS_IDENTITY.into())).await;
         ctx.context_manager
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(1));
+                c.map_test_object(BackendHandle(1));
             })
             .await;
         let object_handle = ctx_mgr_object_virtual(&ctx, &ctx_id).await;
@@ -2049,7 +2049,7 @@ mod tests {
                     BackendHandle(1),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                c.object_handles.insert(BackendHandle(2));
+                c.map_test_object(BackendHandle(2));
             })
             .await;
         ctx_mgr.cache_token_info(

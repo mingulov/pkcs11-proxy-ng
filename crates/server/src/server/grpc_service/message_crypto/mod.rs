@@ -3262,7 +3262,7 @@ mod lifecycle_transition_tests {
                     BackendHandle(backend_session.0),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                let key = context.object_handles.insert(BackendHandle(42));
+                let key = context.map_test_object(BackendHandle(42));
                 (session, key)
             })
             .await

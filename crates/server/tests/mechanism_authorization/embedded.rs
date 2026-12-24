@@ -127,7 +127,9 @@ async fn native_handles(f: &MtlsFixture, client: &Client) -> (CkSessionHandle, C
                 CkSessionHandle(
                     c.session_handles.resolve(VirtualHandle(client.sessions[0])).unwrap().0,
                 ),
-                CkObjectHandle(c.object_handles.resolve(VirtualHandle(client.keys[0])).unwrap().0),
+                CkObjectHandle(
+                    c.object_handles.resolve(VirtualHandle(client.keys[0])).unwrap().handle.0,
+                ),
             )
         })
         .await
@@ -253,7 +255,7 @@ async fn stale_token_mapping(
     let virtual_handle = f
         .context_manager
         .get_context(&ClientContextId(client.context.clone()), |c| {
-            c.object_handles.insert(BackendHandle(native.0)).0
+            c.register_object(VirtualHandle(client.sessions[0]), BackendHandle(native.0)).0
         })
         .await
         .unwrap();

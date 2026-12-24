@@ -284,9 +284,9 @@ fn teardown_clears_session_handles() {
 #[test]
 fn teardown_clears_object_handles() {
     let mut ctx = LogicalClientInstance::new(None);
-    let virt = ctx.object_handles.insert(BackendHandle(77));
+    let virt = ctx.map_test_object(BackendHandle(77));
     let _ = ctx.teardown();
-    assert_eq!(ctx.object_handles.resolve(virt), None);
+    assert_eq!(ctx.mapped_handle(virt), None);
 }
 
 #[test]
@@ -338,22 +338,22 @@ fn remove_session_evicts_only_its_recorded_session_objects() {
     let session_a = ctx.session_handles.insert(BackendHandle(10));
     let session_b = ctx.session_handles.insert(BackendHandle(20));
 
-    let sess_obj_a = ctx.object_handles.insert(BackendHandle(100));
-    let sess_obj_b = ctx.object_handles.insert(BackendHandle(200));
-    let token_obj = ctx.object_handles.insert(BackendHandle(300)); // not recorded
+    let sess_obj_a = ctx.map_test_object(BackendHandle(100));
+    let sess_obj_b = ctx.map_test_object(BackendHandle(200));
+    let token_obj = ctx.map_test_object(BackendHandle(300)); // not recorded
     ctx.record_session_object(session_a, sess_obj_a);
     ctx.record_session_object(session_b, sess_obj_b);
 
     ctx.remove_session(session_a);
 
-    assert_eq!(ctx.object_handles.resolve(sess_obj_a), None, "A's session object evicted");
+    assert_eq!(ctx.mapped_handle(sess_obj_a), None, "A's session object evicted");
     assert_eq!(
-        ctx.object_handles.resolve(sess_obj_b),
+        ctx.mapped_handle(sess_obj_b),
         Some(BackendHandle(200)),
         "B's session object untouched"
     );
     assert_eq!(
-        ctx.object_handles.resolve(token_obj),
+        ctx.mapped_handle(token_obj),
         Some(BackendHandle(300)),
         "unrecorded (token) object persists"
     );
@@ -364,12 +364,12 @@ fn remove_sessions_for_slot_evicts_their_session_objects() {
     let mut ctx = LogicalClientInstance::new(None);
     let session = ctx.session_handles.insert(BackendHandle(11));
     ctx.session_slots.insert(session, crate::server::slot_map::BackendSlotId(CkSlotId(7)));
-    let obj = ctx.object_handles.insert(BackendHandle(111));
+    let obj = ctx.map_test_object(BackendHandle(111));
     ctx.record_session_object(session, obj);
 
     ctx.remove_sessions_for_slot(crate::server::slot_map::BackendSlotId(CkSlotId(7)));
 
-    assert_eq!(ctx.object_handles.resolve(obj), None, "slot-close evicts session objects");
+    assert_eq!(ctx.mapped_handle(obj), None, "slot-close evicts session objects");
 }
 
 #[test]
@@ -396,10 +396,10 @@ fn remove_sessions_for_slot_evicts_only_target_message_operation_shapes() {
 fn session_and_object_handle_spaces_are_independent() {
     let mut ctx = LogicalClientInstance::new(None);
     let svirt = ctx.session_handles.insert(BackendHandle(1));
-    let ovirt = ctx.object_handles.insert(BackendHandle(1));
+    let ovirt = ctx.map_test_object(BackendHandle(1));
     assert_eq!(ctx.session_handles.resolve(svirt), Some(BackendHandle(1)));
-    assert_eq!(ctx.object_handles.resolve(ovirt), Some(BackendHandle(1)));
-    assert_eq!(ctx.session_handles.resolve(ovirt), ctx.object_handles.resolve(svirt));
+    assert_eq!(ctx.mapped_handle(ovirt), Some(BackendHandle(1)));
+    assert_eq!(ctx.session_handles.resolve(ovirt), ctx.mapped_handle(svirt));
 }
 
 #[test]
@@ -787,13 +787,9 @@ fn virtual_session_handle_not_visible_after_teardown() {
 #[test]
 fn virtual_object_handle_not_visible_after_teardown() {
     let mut ctx = LogicalClientInstance::new(None);
-    let virt = ctx.object_handles.insert(BackendHandle(20));
+    let virt = ctx.map_test_object(BackendHandle(20));
     let _ = ctx.teardown();
-    assert_eq!(
-        ctx.object_handles.resolve(virt),
-        None,
-        "teardown must invalidate virtual object handles"
-    );
+    assert_eq!(ctx.mapped_handle(virt), None, "teardown must invalidate virtual object handles");
 }
 
 #[tokio::test]
@@ -1008,7 +1004,7 @@ async fn object_metadata_evicted_on_session_close() {
     let (session_vh, obj_vh) = mgr
         .get_context(&ctx_id, |ctx| {
             let s = ctx.session_handles.insert(BackendHandle(1));
-            let o = ctx.object_handles.insert(BackendHandle(100));
+            let o = ctx.map_test_object(BackendHandle(100));
             ctx.record_session_object(s, o);
             (s, o)
         })
@@ -1120,7 +1116,7 @@ fn attr_cache_evicted_on_session_close_via_remove_session() {
     // stale cached attributes (R2, Task 1, mirrors object_metadata eviction).
     let mut ctx = LogicalClientInstance::new(None);
     let session = ctx.session_handles.insert(BackendHandle(10));
-    let obj = ctx.object_handles.insert(BackendHandle(100));
+    let obj = ctx.map_test_object(BackendHandle(100));
     ctx.record_session_object(session, obj);
 
     let attr = CkAttributeType::CLASS;
@@ -1144,7 +1140,7 @@ fn attr_cache_evicted_on_session_close_via_remove_sessions_for_slot() {
     let mut ctx = LogicalClientInstance::new(None);
     let session = ctx.session_handles.insert(BackendHandle(11));
     ctx.session_slots.insert(session, crate::server::slot_map::BackendSlotId(CkSlotId(7)));
-    let obj = ctx.object_handles.insert(BackendHandle(111));
+    let obj = ctx.map_test_object(BackendHandle(111));
     ctx.record_session_object(session, obj);
 
     let attr = CkAttributeType::TOKEN;
@@ -2176,12 +2172,12 @@ async fn destroyed_objects_leave_no_bookkeeping() {
     for number in 0..100 {
         let backend = BackendHandle(1000 + number);
         mgr.get_context(&ctx, |c| {
-            let object = c.object_handles.insert(backend);
+            let object = c.map_test_object(backend);
             c.record_session_object(session, object);
         })
         .await
         .unwrap();
-        mgr.evict_backend_object_everywhere(backend);
+        mgr.evict_backend_object_everywhere(BackendObject { slot, handle: backend });
     }
     mgr.get_context(&ctx, |c| {
         assert_eq!(c.session_objects.values().map(|objects| objects.len()).sum::<usize>(), 0);
@@ -2209,7 +2205,75 @@ async fn resolve_object(
     client: &ClientContextId,
     handle: VirtualHandle,
 ) -> Option<BackendHandle> {
-    mgr.get_context(client, |c| c.object_handles.resolve(handle)).await.unwrap()
+    mgr.get_context(client, |c| c.mapped_handle(handle)).await.unwrap()
+}
+
+async fn open_test_session(
+    mgr: &ContextManager,
+    client: &ClientContextId,
+    handle: u64,
+    slot: u64,
+) -> VirtualHandle {
+    let slot = BackendSlotId(CkSlotId(slot));
+    mgr.get_context(client, |c| c.register_session(BackendHandle(handle), slot)).await.unwrap()
+}
+
+/// NSS counts objects from 1 in each slot, so the same number in two slots means
+/// two objects.
+#[tokio::test]
+async fn an_object_is_known_by_its_slot_and_number() {
+    let mgr = Arc::new(ContextManager::new(std::time::Duration::from_secs(300), 0));
+    let client = mgr.create_context(None).await.unwrap();
+    let other = mgr.create_context(None).await.unwrap();
+    let number = BackendHandle(1);
+    let first_slot = open_test_session(&mgr, &client, 1, 1).await;
+    let second_slot = open_test_session(&mgr, &client, 2, 2).await;
+    let others = open_test_session(&mgr, &other, 3, 2).await;
+
+    let (first, second) = mgr
+        .get_context(&client, |c| {
+            let first = c.register_object(first_slot, number);
+            assert_eq!(c.known_object(second_slot, number), None, "not seen in this slot yet");
+            let second = c.register_object(second_slot, number);
+            assert_ne!(first, second);
+            assert_eq!(c.known_object(first_slot, number), Some(first));
+            assert_eq!(c.known_object(second_slot, number), Some(second));
+            assert_eq!(c.object_in_session(first_slot, first), Some(number));
+            assert_eq!(c.object_in_session(second_slot, second), Some(number));
+            assert_eq!(c.object_in_session(second_slot, first), None, "of another slot");
+            (first, second)
+        })
+        .await
+        .unwrap();
+    let shared = mgr.get_context(&other, |c| c.register_object(others, number)).await.unwrap();
+
+    start_destroy(&mgr, &client, first, number).succeeded(|| false);
+    assert_eq!(resolve_object(&mgr, &client, first).await, None);
+    assert_eq!(resolve_object(&mgr, &client, second).await, Some(number));
+    assert_eq!(resolve_object(&mgr, &other, shared).await, Some(number));
+
+    start_destroy(&mgr, &client, second, number).succeeded(|| false);
+    assert_eq!(resolve_object(&mgr, &client, second).await, None);
+    assert_eq!(resolve_object(&mgr, &other, shared).await, None, "the same object");
+}
+
+/// Closing a session ends its slot binding. An object that a call on it still
+/// returns gets a handle of its own, which reaches nothing.
+#[tokio::test]
+async fn an_object_of_a_closed_session_gets_a_dead_handle() {
+    let mgr = Arc::new(ContextManager::new(std::time::Duration::from_secs(300), 0));
+    let client = mgr.create_context(None).await.unwrap();
+    let closed = open_test_session(&mgr, &client, 1, 1).await;
+    let session = open_test_session(&mgr, &client, 2, 1).await;
+    mgr.get_context(&client, |c| {
+        let known = c.register_object(session, BackendHandle(1));
+        c.remove_session(closed);
+        let dead = c.register_object(closed, BackendHandle(2));
+        assert!(dead.0 != 0 && dead != known);
+        assert_eq!(c.object_in_session(session, dead), None);
+    })
+    .await
+    .unwrap();
 }
 
 /// Destroys of one object take turns, and one that ends without success changes
@@ -2219,7 +2283,7 @@ async fn object_destroys_take_turns() {
     let mgr = Arc::new(ContextManager::new(std::time::Duration::from_secs(300), 0));
     let client = mgr.create_context(None).await.unwrap();
     let object = BackendHandle(7);
-    let handle = mgr.get_context(&client, |c| c.object_handles.insert(object)).await.unwrap();
+    let handle = mgr.get_context(&client, |c| c.map_test_object(object)).await.unwrap();
 
     let failed = start_destroy(&mgr, &client, handle, object);
     let ObjectDestroyStart::Busy(mut running) = mgr.begin_object_destroy(&client, handle, object)
@@ -2255,15 +2319,15 @@ async fn object_destroy_keeps_only_a_mapping_that_is_surely_newer() {
         let mgr = Arc::new(ContextManager::new(std::time::Duration::from_secs(300), 0));
         let destroyer = mgr.create_context(None).await.unwrap();
         let creator = mgr.create_context(None).await.unwrap();
+        let session = open_test_session(&mgr, &creator, 1, 0).await;
         let object = BackendHandle(7);
         let earlier = Moment::now();
-        let target =
-            mgr.get_context(&destroyer, |c| c.object_handles.insert(object)).await.unwrap();
+        let target = mgr.get_context(&destroyer, |c| c.map_test_object(object)).await.unwrap();
         let started = if created_after_target { Moment::now() } else { earlier };
 
         let destroy = start_destroy(&mgr, &destroyer, target, object);
-        mgr.note_object_minted(object, started);
-        let created = mgr.get_context(&creator, |c| c.object_handles.insert(object)).await.unwrap();
+        mgr.note_object_minted(&creator, session, object, started);
+        let created = mgr.get_context(&creator, |c| c.map_test_object(object)).await.unwrap();
         destroy.succeeded(|| handle_in_use);
 
         let case = (created_after_target, handle_in_use);

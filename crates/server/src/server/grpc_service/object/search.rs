@@ -11,6 +11,7 @@ use super::super::service_utils::{
     context_maps_backend_object, find_result_visible_to_context, register_object_handles,
     resolve_object_authz_context, resolve_session, session_slot_login_state, spawn_backend,
 };
+use crate::server::handle_map::VirtualHandle;
 
 pub(super) async fn find_objects_init(
     ctx: &HandlerContext,
@@ -142,7 +143,15 @@ async fn find_objects_with_bound(
             let sole_holder =
                 ctx.context_manager.sole_session_holder_for_session(&ctx_id, virtual_session).await;
             for &backend_object in &batch {
-                if find_result_visible_to_context(ctx, &ctx_id, session, backend_object).await {
+                if find_result_visible_to_context(
+                    ctx,
+                    &ctx_id,
+                    VirtualHandle(virtual_session),
+                    session,
+                    backend_object,
+                )
+                .await
+                {
                     kept_backends.push(backend_object);
                 } else if sole_holder
                     && backend_object_token_state(ctx, session, backend_object).await == Some(false)
@@ -185,7 +194,14 @@ async fn find_objects_with_bound(
         }
         kept_backends.extend(kept_by_sole_holder);
 
-        return match register_object_handles(&ctx.context_manager, &ctx_id, &kept_backends).await {
+        return match register_object_handles(
+            &ctx.context_manager,
+            &ctx_id,
+            VirtualHandle(virtual_session),
+            &kept_backends,
+        )
+        .await
+        {
             Some(object_handles) => Ok(Response::new(pkcs11_proxy_ng_proto::FindObjectsResponse {
                 ck_rv: CkRv::OK.0,
                 object_handles,
@@ -240,8 +256,22 @@ async fn find_objects_with_bound(
                 // CROSS-PROC-001 first (ownership is the cheaper check for
                 // mapped handles and hides foreign session objects before
                 // the privacy probe spends a backend call on them).
-                if find_result_visible_to_context(ctx, &ctx_id, session, backend_object).await
-                    && backend_object_known_public(ctx, &ctx_id, session, backend_object).await
+                if find_result_visible_to_context(
+                    ctx,
+                    &ctx_id,
+                    VirtualHandle(virtual_session),
+                    session,
+                    backend_object,
+                )
+                .await
+                    && backend_object_known_public(
+                        ctx,
+                        &ctx_id,
+                        VirtualHandle(virtual_session),
+                        session,
+                        backend_object,
+                    )
+                    .await
                 {
                     kept_backends.push(backend_object);
                 }
@@ -264,7 +294,14 @@ async fn find_objects_with_bound(
             }
         }
 
-        return match register_object_handles(&ctx.context_manager, &ctx_id, &kept_backends).await {
+        return match register_object_handles(
+            &ctx.context_manager,
+            &ctx_id,
+            VirtualHandle(virtual_session),
+            &kept_backends,
+        )
+        .await
+        {
             Some(object_handles) => Ok(Response::new(pkcs11_proxy_ng_proto::FindObjectsResponse {
                 ck_rv: CkRv::OK.0,
                 object_handles,
@@ -362,6 +399,7 @@ async fn find_objects_with_bound(
                         || context_maps_backend_object(
                             &ctx.context_manager,
                             &ctx_id,
+                            VirtualHandle(virtual_session),
                             backend_object,
                         )
                         .await;
@@ -371,8 +409,14 @@ async fn find_objects_with_bound(
                     // no probe; logged-in callers short-circuit with no extra call.
                     if owned_or_token
                         && (logged_in
-                            || backend_object_known_public(ctx, &ctx_id, session, backend_object)
-                                .await)
+                            || backend_object_known_public(
+                                ctx,
+                                &ctx_id,
+                                VirtualHandle(virtual_session),
+                                session,
+                                backend_object,
+                            )
+                            .await)
                     {
                         kept_backends.push(backend_object);
                         kept_metas.push(meta);
@@ -405,7 +449,14 @@ async fn find_objects_with_bound(
         }
     }
 
-    match register_object_handles(&ctx.context_manager, &ctx_id, &kept_backends).await {
+    match register_object_handles(
+        &ctx.context_manager,
+        &ctx_id,
+        VirtualHandle(virtual_session),
+        &kept_backends,
+    )
+    .await
+    {
         Some(virtual_handles) => {
             // Cache each kept object's metadata under its new virtual handle so
             // use-time gates (gate_object_handle) skip the re-fetch. Token
@@ -610,8 +661,8 @@ mod tests {
         // ownership).
         ctx_mgr
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(obj_a.0));
-                c.object_handles.insert(BackendHandle(obj_b.0));
+                c.map_test_object(BackendHandle(obj_a.0));
+                c.map_test_object(BackendHandle(obj_b.0));
             })
             .await;
 
@@ -658,7 +709,7 @@ mod tests {
         let resolved = ctx
             .context_manager
             .get_context(&ctx_id, |c| {
-                c.object_handles.resolve(crate::server::handle_map::VirtualHandle(virtual_handle))
+                c.mapped_handle(crate::server::handle_map::VirtualHandle(virtual_handle))
             })
             .await
             .flatten();
@@ -1219,9 +1270,9 @@ mod tests {
         // targets authz pull-past, not ownership).
         ctx_mgr
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(obj_d1.0));
-                c.object_handles.insert(BackendHandle(obj_d2.0));
-                c.object_handles.insert(BackendHandle(obj_a.0));
+                c.map_test_object(BackendHandle(obj_d1.0));
+                c.map_test_object(BackendHandle(obj_d2.0));
+                c.map_test_object(BackendHandle(obj_a.0));
             })
             .await;
         let mut ctx = HandlerContext::for_test(&ctx_mgr, &backend);
@@ -1252,7 +1303,7 @@ mod tests {
         let resolved = ctx
             .context_manager
             .get_context(&ctx_id, |c| {
-                c.object_handles.resolve(crate::server::handle_map::VirtualHandle(virtual_handle))
+                c.mapped_handle(crate::server::handle_map::VirtualHandle(virtual_handle))
             })
             .await
             .flatten();
@@ -1443,8 +1494,8 @@ mod tests {
         // targets per-class authz, not ownership).
         ctx_mgr
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(obj_sk.0));
-                c.object_handles.insert(BackendHandle(obj_pk.0));
+                c.map_test_object(BackendHandle(obj_sk.0));
+                c.map_test_object(BackendHandle(obj_pk.0));
             })
             .await;
 
@@ -1475,7 +1526,7 @@ mod tests {
         let resolved = ctx
             .context_manager
             .get_context(&ctx_id, |c| {
-                c.object_handles.resolve(crate::server::handle_map::VirtualHandle(virtual_handle))
+                c.mapped_handle(crate::server::handle_map::VirtualHandle(virtual_handle))
             })
             .await
             .flatten();
@@ -1553,8 +1604,8 @@ mod tests {
         // foreign-owned; these tests target login filtering, not ownership).
         ctx_mgr
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(obj_priv.0));
-                c.object_handles.insert(BackendHandle(obj_pub.0));
+                c.map_test_object(BackendHandle(obj_priv.0));
+                c.map_test_object(BackendHandle(obj_pub.0));
             })
             .await;
 
@@ -1572,7 +1623,7 @@ mod tests {
     ) -> Option<u64> {
         ctx.context_manager
             .get_context(ctx_id, |c| {
-                c.object_handles.resolve(crate::server::handle_map::VirtualHandle(virtual_handle))
+                c.mapped_handle(crate::server::handle_map::VirtualHandle(virtual_handle))
             })
             .await
             .flatten()
@@ -1709,7 +1760,7 @@ mod tests {
         // test targets the F-04 privacy-probe filter, not ownership.
         ctx_mgr
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(obj_unknown.0));
+                c.map_test_object(BackendHandle(obj_unknown.0));
             })
             .await;
         let mut ctx = HandlerContext::for_test(&ctx_mgr, &backend);
@@ -1876,8 +1927,8 @@ mod tests {
         // CROSS-PROC-001: fixtures model same-context objects (see above).
         ctx_mgr
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(obj_priv.0));
-                c.object_handles.insert(BackendHandle(obj_pub.0));
+                c.map_test_object(BackendHandle(obj_priv.0));
+                c.map_test_object(BackendHandle(obj_pub.0));
             })
             .await;
         let mut ctx = HandlerContext::for_test(&ctx_mgr, &backend);
@@ -2014,7 +2065,7 @@ mod tests {
     ) {
         ctx.context_manager
             .get_context(ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(backend_object.0));
+                c.map_test_object(BackendHandle(backend_object.0));
             })
             .await;
     }
@@ -2150,7 +2201,7 @@ mod tests {
         // the authz uid check is what denies it).
         ctx_mgr
             .get_context(&ctx_id, |c| {
-                c.object_handles.insert(BackendHandle(obj_b.0));
+                c.map_test_object(BackendHandle(obj_b.0));
             })
             .await;
         let mut ctx = HandlerContext::for_test(&ctx_mgr, &backend);

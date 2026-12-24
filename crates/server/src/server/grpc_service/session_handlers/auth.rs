@@ -977,7 +977,7 @@ mod tests {
         // A known-private virtual object (mint-recorded bit: no backend probe).
         let vobj = ctx_mgr
             .get_context(&ctx_b, |ctx| {
-                let vh = ctx.object_handles.insert(BackendHandle(0xBEEF));
+                let vh = ctx.map_test_object(BackendHandle(0xBEEF));
                 ctx.object_private.insert(vh, true);
                 vh
             })

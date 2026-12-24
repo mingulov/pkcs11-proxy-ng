@@ -190,6 +190,14 @@ const IGNORED_TEST_TAXONOMY: &[IgnoredTestLane] = &[
         requirements: &["NSS softokn libsoftokn3.so and certutil"],
     },
     IgnoredTestLane {
+        file: "crates/server/tests/nss_object_slots_test.rs",
+        reason: "Objects with the same number in two NSS slots",
+        commands: &[
+            "cargo test -p pkcs11-proxy-ng --test nss_object_slots_test -- --ignored --test-threads=1",
+        ],
+        requirements: &["NSS softokn libsoftokn3.so and certutil"],
+    },
+    IgnoredTestLane {
         file: "crates/server/tests/nss_tls_mkd_mechanism_out_test.rs",
         reason: "NSS softokn SSL3 master-key-derive mechanism-output coverage",
         commands: &[

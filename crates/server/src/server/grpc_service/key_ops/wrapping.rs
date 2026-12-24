@@ -537,7 +537,7 @@ mod tests {
         // Register a virtual object handle and cache its metadata so
         // `resolve_uid_for_extract` can resolve it without a backend round-trip.
         let object_vh = ctx_mgr
-            .get_context(&ctx_id, |ctx| ctx.object_handles.insert(BackendHandle(2)))
+            .get_context(&ctx_id, |ctx| ctx.map_test_object(BackendHandle(2)))
             .await
             .unwrap();
         ctx_mgr

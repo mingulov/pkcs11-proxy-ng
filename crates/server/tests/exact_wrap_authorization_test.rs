@@ -149,7 +149,7 @@ async fn mapped_object(f: &MtlsFixture, c: &Client, class: CkObjectClass, uid: u
     let virtual_key = f
         .context_manager
         .get_context(&ClientContextId(c.context.clone()), |ctx| {
-            let vh = ctx.object_handles.insert(BackendHandle(native.0));
+            let vh = ctx.register_object(VirtualHandle(c.session), BackendHandle(native.0));
             // D6(1) fixture provisioning: the backend object carries no
             // CKA_PRIVATE (public by default) — record what mint
             // registration would record, so USE needs no backend probe.
@@ -556,7 +556,7 @@ async fn authenticated_unwrap_remaps_embedded_handles_before_native_call() {
     let native = f
         .context_manager
         .get_context(&ClientContextId(c.context.clone()), |ctx| {
-            ctx.object_handles.resolve(VirtualHandle(r.key)).unwrap().0
+            ctx.object_handles.resolve(VirtualHandle(r.key)).unwrap().handle.0
         })
         .await
         .unwrap();

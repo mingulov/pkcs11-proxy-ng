@@ -80,6 +80,8 @@ pub(super) async fn remap_mechanism_handles(
         return Ok(validated);
     };
 
+    let session = VirtualHandle(virtual_session_handle);
+
     if !ctx.token_policy.per_object_active() && !ctx.token_policy.per_class_active() {
         // Fast path (no object or class policy configured): collect embedded
         // handles, resolve virtual→backend under a single context-lock
@@ -93,7 +95,7 @@ pub(super) async fn remap_mechanism_handles(
             .get_context(ctx_id, |lci| {
                 virtual_handles
                     .iter()
-                    .map(|&vh| (vh, lci.object_handles.resolve(VirtualHandle(vh)).map(|b| b.0)))
+                    .map(|&vh| (vh, lci.object_in_session(session, VirtualHandle(vh)).map(|b| b.0)))
                     .collect::<Vec<_>>()
             })
             .await
@@ -137,7 +139,7 @@ pub(super) async fn remap_mechanism_handles(
         .get_context(ctx_id, |lci| {
             virtual_handles
                 .iter()
-                .map(|&vh| (vh, lci.object_handles.resolve(VirtualHandle(vh)).map(|b| b.0)))
+                .map(|&vh| (vh, lci.object_in_session(session, VirtualHandle(vh)).map(|b| b.0)))
                 .collect::<Vec<_>>()
         })
         .await
@@ -869,7 +871,7 @@ mod tests {
                     BackendHandle(backend_session.0),
                     crate::server::slot_map::BackendSlotId(CkSlotId(0)),
                 );
-                let vo = c.object_handles.insert(BackendHandle(backend_object.0));
+                let vo = c.map_test_object(BackendHandle(backend_object.0));
                 (vs, vo)
             })
             .await
@@ -1019,7 +1021,7 @@ mod tests {
         // fixture mapping may be identity, so pin the resolution).
         let backend_handle = ctx
             .context_manager
-            .get_context(&ctx_id, |lci| lci.object_handles.resolve(VirtualHandle(vo)))
+            .get_context(&ctx_id, |lci| lci.mapped_handle(VirtualHandle(vo)))
             .await
             .and_then(|resolved| resolved)
             .expect("fixture virtual handle resolves");

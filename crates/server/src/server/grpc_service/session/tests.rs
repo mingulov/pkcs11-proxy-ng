@@ -1127,7 +1127,7 @@ async fn closing_a_session_evicts_session_objects_not_token_objects() {
         let ctx = ctx_id.clone();
         async move {
             ctx_mgr
-                .get_context(&ctx, |c| c.object_handles.resolve(VirtualHandle(vobj)))
+                .get_context(&ctx, |c| c.mapped_handle(VirtualHandle(vobj)))
                 .await
                 .flatten()
                 .is_some()
@@ -1182,10 +1182,8 @@ async fn destroy_object_evicts_the_virtual_handle() {
     let vobj = created.object_handle;
     assert_ne!(vobj, 0, "create_object must return a virtual handle");
 
-    let before = ctx_mgr
-        .get_context(&ctx_id, |ctx| ctx.object_handles.resolve(VirtualHandle(vobj)))
-        .await
-        .flatten();
+    let before =
+        ctx_mgr.get_context(&ctx_id, |ctx| ctx.mapped_handle(VirtualHandle(vobj))).await.flatten();
     assert!(before.is_some(), "the virtual object handle should resolve before destroy");
 
     let destroyed = destroy_object(
@@ -1203,10 +1201,8 @@ async fn destroy_object_evicts_the_virtual_handle() {
 
     // After a successful destroy the virtual->backend mapping must be gone, so
     // a recycled backend object number can never alias this stale handle.
-    let after = ctx_mgr
-        .get_context(&ctx_id, |ctx| ctx.object_handles.resolve(VirtualHandle(vobj)))
-        .await
-        .flatten();
+    let after =
+        ctx_mgr.get_context(&ctx_id, |ctx| ctx.mapped_handle(VirtualHandle(vobj))).await.flatten();
     assert!(after.is_none(), "destroyed object handle must be evicted, found {after:?}");
 }
 
@@ -2890,7 +2886,7 @@ async fn derive_with_private_embedded_key_while_logged_out_is_refused() {
             .await;
     assert_eq!(rv, CkRv::OK.0, "setup: private salt key mint must succeed");
     let native_salt = ctx_mgr
-        .get_context(&ctx_out, |ctx| ctx.object_handles.resolve(VirtualHandle(salt_key)))
+        .get_context(&ctx_out, |ctx| ctx.mapped_handle(VirtualHandle(salt_key)))
         .await
         .unwrap()
         .unwrap()
@@ -3166,7 +3162,7 @@ async fn teardown_of_one_tenant_does_not_disturb_other_tenant() {
     let b_intact = ctx_mgr
         .get_context(&ctx_b, |ctx| {
             ctx.session_handles.resolve(VirtualHandle(session_b)).is_some()
-                && ctx.object_handles.resolve(VirtualHandle(object_b)).is_some()
+                && ctx.mapped_handle(VirtualHandle(object_b)).is_some()
         })
         .await
         .unwrap();
@@ -5440,7 +5436,7 @@ async fn mint_gate_denies_copy_object_of_denied_class() {
     // The USE gate reads live metadata: stamp the source's class/token/uid.
     let backend_object = ctx
         .context_manager
-        .get_context(&ctx_id, |c| c.object_handles.resolve(VirtualHandle(source)))
+        .get_context(&ctx_id, |c| c.mapped_handle(VirtualHandle(source)))
         .await
         .unwrap()
         .unwrap();
@@ -5595,7 +5591,7 @@ async fn mint_gate_denies_derive_key_of_denied_class() {
     assert_ne!(base, 0, "setup: allowed base mint must succeed");
     let backend_base = ctx
         .context_manager
-        .get_context(&ctx_id, |c| c.object_handles.resolve(VirtualHandle(base)))
+        .get_context(&ctx_id, |c| c.mapped_handle(VirtualHandle(base)))
         .await
         .unwrap()
         .unwrap();
@@ -5658,7 +5654,7 @@ async fn mint_operand_key(
     assert_ne!(key, 0, "setup: the operand key must be allowed");
     let backend_key = ctx
         .context_manager
-        .get_context(ctx_id, |c| c.object_handles.resolve(VirtualHandle(key)))
+        .get_context(ctx_id, |c| c.mapped_handle(VirtualHandle(key)))
         .await
         .unwrap()
         .unwrap();

@@ -39,10 +39,11 @@ async fn resolve_state_handles(
     let resolved: Option<(Option<BackendHandle>, Option<BackendHandle>, Option<BackendHandle>)> =
         ctx_mgr
             .get_context(ctx_id, |ctx| {
+                let session = VirtualHandle(session_handle);
                 (
-                    ctx.session_handles.resolve(VirtualHandle(session_handle)),
-                    ctx.object_handles.resolve(VirtualHandle(encryption_key_handle)),
-                    ctx.object_handles.resolve(VirtualHandle(authentication_key_handle)),
+                    ctx.session_handles.resolve(session),
+                    ctx.object_in_session(session, VirtualHandle(encryption_key_handle)),
+                    ctx.object_in_session(session, VirtualHandle(authentication_key_handle)),
                 )
             })
             .await;
