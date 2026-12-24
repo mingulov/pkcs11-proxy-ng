@@ -28,6 +28,9 @@ use super::super::handle_map::{BackendHandle, VirtualHandle};
 /// caller's per-context virtual handle space into the backend handle space,
 /// gating each through object and class authorization when active.
 ///
+/// Fields the provider does not read are cleared first
+/// ([`clear_unread_handles`]).
+///
 /// When neither object nor class policy is active (the common case),
 /// handles are remapped with a single context-lock acquisition — zero-overhead
 /// transparent forwarding.
@@ -76,20 +79,28 @@ pub(super) async fn remap_mechanism_handles(
     backend_session_handle: u64,
     validated: ValidatedMechanismParams,
 ) -> Result<ValidatedMechanismParams, CkRv> {
-    let Some(params) = validated.mechanism().params.as_ref() else {
-        return Ok(validated);
+    let embedded = |validated: &ValidatedMechanismParams| {
+        validated.mechanism().params.as_ref().map(collect_param_handles).unwrap_or_default()
     };
+    if embedded(&validated).is_empty() {
+        return Ok(validated); // no embedded handles → nothing to remap
+    }
+    let validated = validated.substitute_handles(|mechanism| {
+        if let Some(params) = mechanism.params.as_mut() {
+            clear_unread_handles(params);
+        }
+    });
+    let virtual_handles = embedded(&validated);
+    if virtual_handles.is_empty() {
+        return Ok(validated);
+    }
 
     let session = VirtualHandle(virtual_session_handle);
 
     if !ctx.token_policy.per_object_active() && !ctx.token_policy.per_class_active() {
-        // Fast path (no object or class policy configured): collect embedded
-        // handles, resolve virtual→backend under a single context-lock
-        // acquisition, D6(1)-check each pair, then remap.
-        let virtual_handles = collect_param_handles(params);
-        if virtual_handles.is_empty() {
-            return Ok(validated); // no embedded handles → nothing to remap
-        }
+        // Fast path (no object or class policy configured): resolve
+        // virtual→backend under a single context-lock acquisition,
+        // D6(1)-check each pair, then remap.
         let resolved: Vec<(u64, Option<u64>)> = match ctx
             .context_manager
             .get_context(ctx_id, |lci| {
@@ -126,11 +137,7 @@ pub(super) async fn remap_mechanism_handles(
 
     // Gating path — object or class policy is active.
 
-    // Phase 1: collect all non-zero embedded virtual handles.
-    let virtual_handles = collect_param_handles(params);
-    if virtual_handles.is_empty() {
-        return Ok(validated); // no embedded handles → nothing to remap
-    }
+    // Phase 1 is done: `virtual_handles` holds every non-zero embedded handle.
 
     // Phase 2: resolve each virtual handle to a backend handle inside the
     // context lock, collecting (virtual, Option<backend>) pairs.
@@ -225,6 +232,37 @@ fn substitute_validated_handles(
     match failure {
         None => Ok(validated),
         Some(rv) => Err(rv),
+    }
+}
+
+/// Zero the handle fields the provider does not read: the ones it only writes,
+/// and the ones the parameters themselves declare absent. Callers may leave
+/// anything there, so the values are neither checked nor passed on.
+///
+/// A shape missing here is safe: its fields are checked as handles.
+fn clear_unread_handles(params: &mut CkMechanismParams) {
+    use CkMechanismParams as P;
+    const NONE: CkObjectHandle = CkObjectHandle(0);
+    const SALT_NULL: u64 = cryptoki_sys::CKF_HKDF_SALT_NULL as u64;
+    const SALT_DATA: u64 = cryptoki_sys::CKF_HKDF_SALT_DATA as u64;
+    match params {
+        P::Hkdf(p) if matches!(p.salt_type, SALT_NULL | SALT_DATA) => p.salt_key_handle = NONE,
+        P::IkePrfDerive(p) if !p.rekey => p.new_key_handle = NONE,
+        P::Ike1PrfDerive(p) if !p.has_prev_key => p.prev_key_handle = NONE,
+        P::Ike1ExtendedDerive(p) if !p.has_keygxy => p.keygxy_handle = NONE,
+        P::Ike2PrfPlusDerive(p) if !p.has_seed_key => p.seed_key_handle = NONE,
+        // CK_SSL3_KEY_MAT_OUT and CK_WTLS_KEY_MAT_OUT are results.
+        P::Ssl3KeyMat(p) => {
+            p.client_mac_secret_handle = NONE;
+            p.server_mac_secret_handle = NONE;
+            p.client_key_handle = NONE;
+            p.server_key_handle = NONE;
+        }
+        P::WtlsKeyMat(p) => {
+            p.mac_secret_handle = NONE;
+            p.key_handle = NONE;
+        }
+        _ => {}
     }
 }
 
@@ -900,6 +938,140 @@ mod tests {
         let mut ctx = HandlerContext::for_test(&ctx_mgr, &backend);
         ctx.token_policy = policy;
         (ctx, ctx_id, vs.0, backend_session.0, vo.0)
+    }
+
+    /// Parameters whose handle fields hold `leftover` although the provider
+    /// only writes them (key material) or skips them (the salt type or a flag
+    /// says there is no key).
+    fn params_with_unread_handles(leftover: u64) -> Vec<(u64, CkMechanismParams)> {
+        use CkMechanismParams as P;
+        use pkcs11_proxy_ng_types::{
+            CkMechanismType, Ike1ExtendedDeriveParams, Ike1PrfDeriveParams,
+            Ike2PrfPlusDeriveParams, IkePrfDeriveParams, Ssl3KeyMatParams, SslRandomData,
+            WtlsKeyMatParams, WtlsRandomData,
+        };
+
+        let h = CkObjectHandle(leftover);
+        let bytes = |b: &[u8]| PointerBytes::present_copy(b);
+        let hkdf_without_salt_key = |salt_type: cryptoki_sys::CK_ULONG| {
+            let CkMechanismParams::Hkdf(p) = hkdf(leftover) else { panic!() };
+            P::Hkdf(HkdfParams { salt_type: salt_type as u64, ..p })
+        };
+        vec![
+            (0x402A, hkdf_without_salt_key(cryptoki_sys::CKF_HKDF_SALT_NULL)),
+            (0x402A, hkdf_without_salt_key(cryptoki_sys::CKF_HKDF_SALT_DATA)),
+            (
+                0x0372,
+                P::Ssl3KeyMat(Ssl3KeyMatParams {
+                    mac_size_bits: 160,
+                    key_size_bits: 128,
+                    iv_size_bits: 0,
+                    is_export: false,
+                    random_info: SslRandomData {
+                        client_random_presence: bytes(&[1; 32]),
+                        server_random_presence: bytes(&[2; 32]),
+                    },
+                    prf_hash_mechanism: CkMechanismType(0),
+                    client_mac_secret_handle: h,
+                    server_mac_secret_handle: h,
+                    client_key_handle: h,
+                    server_key_handle: h,
+                    client_iv_presence: bytes(&[]),
+                    server_iv_presence: bytes(&[]),
+                    returned_key_material_is_null: false,
+                }),
+            ),
+            (
+                0x03D4,
+                P::WtlsKeyMat(WtlsKeyMatParams {
+                    digest_mechanism: CkMechanismType::SHA256,
+                    mac_size_bits: 160,
+                    key_size_bits: 128,
+                    iv_size_bits: 0,
+                    sequence_number: 0,
+                    is_export: false,
+                    random_info: WtlsRandomData {
+                        client_random_presence: bytes(&[1; 16]),
+                        server_random_presence: bytes(&[2; 16]),
+                    },
+                    mac_secret_handle: h,
+                    key_handle: h,
+                    iv_presence: bytes(&[]),
+                    returned_key_material_is_null: false,
+                }),
+            ),
+            (
+                0x402F,
+                P::IkePrfDerive(IkePrfDeriveParams {
+                    prf_mechanism: CkMechanismType(0),
+                    data_as_key: true,
+                    rekey: false,
+                    new_key_handle: h,
+                    ni_presence: bytes(&[1]),
+                    nr_presence: bytes(&[2]),
+                }),
+            ),
+            (
+                0x4030,
+                P::Ike1PrfDerive(Ike1PrfDeriveParams {
+                    prf_mechanism: CkMechanismType(0),
+                    has_prev_key: false,
+                    keygxy_handle: CkObjectHandle(0),
+                    prev_key_handle: h,
+                    key_number: 0,
+                    ckyi_presence: bytes(&[1]),
+                    ckyr_presence: bytes(&[2]),
+                }),
+            ),
+            (
+                0x4031,
+                P::Ike1ExtendedDerive(Ike1ExtendedDeriveParams {
+                    prf_mechanism: CkMechanismType(0),
+                    has_keygxy: false,
+                    keygxy_handle: h,
+                    extra_data_presence: bytes(&[1]),
+                }),
+            ),
+            (
+                0x402E,
+                P::Ike2PrfPlusDerive(Ike2PrfPlusDeriveParams {
+                    prf_mechanism: CkMechanismType(0),
+                    has_seed_key: false,
+                    seed_key_handle: h,
+                    seed_data_presence: bytes(&[1]),
+                }),
+            ),
+        ]
+    }
+
+    /// A caller need not clear handle fields the provider never reads. What
+    /// was left there is neither a reason to refuse the call nor something to
+    /// pass on, not even when it happens to be the handle of a real object.
+    #[tokio::test]
+    async fn unread_handle_fields_are_cleared_not_checked() {
+        const OTHER_UID: &[u8] = &[0x11, 0x22, 0x33];
+        let (gated, ctx_id, vs, bs, denied) = setup_c1_test(Some(OTHER_UID.to_vec())).await;
+        let open = super::super::HandlerContext::for_test(&gated.context_manager, &gated.backend);
+        assert!(gated.token_policy.per_object_active() && !open.token_policy.per_object_active());
+
+        let clean = params_with_unread_handles(0);
+        for (ctx, policy) in [(&open, "no policy"), (&gated, "object policy")] {
+            for leftover in [0x7ffd_1234_5678, denied] {
+                for ((mech, params), (_, expected)) in
+                    params_with_unread_handles(leftover).into_iter().zip(&clean)
+                {
+                    let mechanism = CkMechanism {
+                        mechanism_type: pkcs11_proxy_ng_types::CkMechanismType(mech),
+                        params: Some(params),
+                    };
+                    let validated = validated_for_remap_tests(&mechanism);
+                    let out = remap_mechanism_handles(ctx, &ctx_id, vs, bs, validated)
+                        .await
+                        .unwrap_or_else(|rv| panic!("{mech:#x}, {policy}: refused with {rv:?}"));
+                    assert_eq!(out.mechanism().params.as_ref(), Some(expected), "{mech:#x}");
+                }
+            }
+        }
     }
 
     /// When per-object authz is active and the embedded HKDF salt key handle

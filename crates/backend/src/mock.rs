@@ -361,6 +361,7 @@ pub struct MockBackend {
     /// This simulates providers that write back mutable derivation parameters,
     /// such as TLS/WTLS negotiated versions or PBE generated IV bytes.
     derive_key_output: Mutex<Option<CkMechanismParams>>,
+    derive_key_error: Mutex<Option<CkRv>>,
     /// Session-scoped mechanism output returned by `session_output_mechanism_params`.
     ///
     /// This mirrors the FFI backend's session mechanism cache closely enough
@@ -602,6 +603,7 @@ impl MockBackend {
             encrypt_exact_output: Mutex::new(None),
             wrap_key_exact_output: Mutex::new(None),
             derive_key_output: Mutex::new(None),
+            derive_key_error: Mutex::new(None),
             session_mechanism_output: Mutex::new(HashMap::new()),
             session_digest_mechanism: Mutex::new(HashMap::new()),
             verify_signature_state: Mutex::new(HashMap::new()),
@@ -1264,6 +1266,12 @@ impl MockBackend {
     /// Configure optional mechanism parameters returned by exact `C_WrapKey` data calls.
     pub fn set_wrap_key_exact_output(&self, output: Option<CkMechanismParams>) {
         *self.wrap_key_exact_output.lock().unwrap() = output;
+    }
+
+    /// Make a derivation with configured output parameters fail with `rv`
+    /// after it wrote them.
+    pub fn set_derive_key_error(&self, rv: CkRv) {
+        *self.derive_key_error.lock().unwrap() = Some(rv);
     }
 
     /// Configure optional mechanism parameters returned by `C_DeriveKey`.
@@ -2783,6 +2791,9 @@ impl Pkcs11Backend for MockBackend {
         }
         drop(state);
         if let Some(output) = self.derive_key_output.lock().unwrap().clone() {
+            if let Some(rv) = *self.derive_key_error.lock().unwrap() {
+                return Ok(CkDeriveKeyOutputResult::error(rv, Some(output)));
+            }
             let handle = self.derive_key_impl(session, template.unwrap_or(&[]))?;
             return Ok(CkDeriveKeyOutputResult::ok(handle, Some(output)));
         }

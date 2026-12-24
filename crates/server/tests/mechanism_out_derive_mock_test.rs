@@ -29,6 +29,27 @@ fn sp800_108_counter_iteration_param() -> PrfDataParam {
     }
 }
 
+fn tls_key_mat(handles: [u64; 4], ivs: [[u8; 4]; 2]) -> CkMechanismParams {
+    CkMechanismParams::Ssl3KeyMat(Ssl3KeyMatParams {
+        mac_size_bits: 160,
+        key_size_bits: 128,
+        iv_size_bits: 32,
+        is_export: false,
+        random_info: SslRandomData {
+            client_random_presence: PointerBytes::present_copy(&[0x55; 32]),
+            server_random_presence: PointerBytes::present_copy(&[0x66; 32]),
+        },
+        prf_hash_mechanism: CkMechanismType::SHA256,
+        client_mac_secret_handle: CkObjectHandle(handles[0]),
+        server_mac_secret_handle: CkObjectHandle(handles[1]),
+        client_key_handle: CkObjectHandle(handles[2]),
+        server_key_handle: CkObjectHandle(handles[3]),
+        client_iv_presence: PointerBytes::present_copy(&ivs[0]),
+        server_iv_presence: PointerBytes::present_copy(&ivs[1]),
+        returned_key_material_is_null: false,
+    })
+}
+
 #[tokio::test]
 async fn derive_key_mechanism_out_surfaces_pbe_iv_through_mock_grpc_stack() {
     let backend = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CKM_PBE_MD2_DES_CBC]));
@@ -169,24 +190,7 @@ async fn derive_key_mechanism_out_surfaces_wtls_key_material_through_mock_grpc_s
 #[tokio::test]
 async fn derive_key_mechanism_out_surfaces_tls_key_material_through_mock_grpc_stack() {
     let backend = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CKM_TLS12_KEY_AND_MAC_DERIVE]));
-    let expected_output = CkMechanismParams::Ssl3KeyMat(Ssl3KeyMatParams {
-        mac_size_bits: 160,
-        key_size_bits: 128,
-        iv_size_bits: 32,
-        is_export: false,
-        random_info: SslRandomData {
-            client_random_presence: PointerBytes::present_copy(&[0x55; 32]),
-            server_random_presence: PointerBytes::present_copy(&[0x66; 32]),
-        },
-        prf_hash_mechanism: CkMechanismType::SHA256,
-        client_mac_secret_handle: CkObjectHandle(101),
-        server_mac_secret_handle: CkObjectHandle(102),
-        client_key_handle: CkObjectHandle(201),
-        server_key_handle: CkObjectHandle(202),
-        client_iv_presence: PointerBytes::present_copy(&[0xA1, 0xA2, 0xA3, 0xA4]),
-        server_iv_presence: PointerBytes::present_copy(&[0xB1, 0xB2, 0xB3, 0xB4]),
-        returned_key_material_is_null: false,
-    });
+    let expected_output = tls_key_mat([101, 102, 201, 202], [[0xA1; 4], [0xB1; 4]]);
     backend.set_derive_key_output(Some(expected_output.clone()));
     let (endpoint, _shutdown) = mock_daemon(backend).await;
     let mut client = init_client(&endpoint).await;
@@ -196,24 +200,7 @@ async fn derive_key_mechanism_out_surfaces_tls_key_material_through_mock_grpc_st
     let base_key = client.create_object(session, Some(&[])).await.unwrap();
     let mechanism = CkMechanism {
         mechanism_type: CKM_TLS12_KEY_AND_MAC_DERIVE,
-        params: Some(CkMechanismParams::Ssl3KeyMat(Ssl3KeyMatParams {
-            mac_size_bits: 160,
-            key_size_bits: 128,
-            iv_size_bits: 32,
-            is_export: false,
-            random_info: SslRandomData {
-                client_random_presence: PointerBytes::present_copy(&[0x55; 32]),
-                server_random_presence: PointerBytes::present_copy(&[0x66; 32]),
-            },
-            prf_hash_mechanism: CkMechanismType::SHA256,
-            client_mac_secret_handle: CkObjectHandle(0),
-            server_mac_secret_handle: CkObjectHandle(0),
-            client_key_handle: CkObjectHandle(0),
-            server_key_handle: CkObjectHandle(0),
-            client_iv_presence: PointerBytes::present_copy(&[0; 4]),
-            server_iv_presence: PointerBytes::present_copy(&[0; 4]),
-            returned_key_material_is_null: false,
-        })),
+        params: Some(tls_key_mat([0; 4], [[0; 4]; 2])),
     };
 
     let (derived_key, mechanism_out) = client
@@ -240,6 +227,34 @@ async fn derive_key_mechanism_out_surfaces_tls_key_material_through_mock_grpc_st
     assert_eq!(output.mac_size_bits, 160);
     assert_eq!(output.key_size_bits, 128);
     assert_eq!(output.prf_hash_mechanism, CkMechanismType::SHA256);
+}
+
+/// A failed derivation made no keys. Whatever the provider left in the handle
+/// fields is its own numbering, so the caller's structure is not touched.
+#[tokio::test]
+async fn failed_derive_key_returns_no_key_material() {
+    let backend = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![CKM_TLS12_KEY_AND_MAC_DERIVE]));
+    backend.set_derive_key_output(Some(tls_key_mat([101, 0, 0, 0], [[0; 4]; 2])));
+    backend.set_derive_key_error(CkRv::DEVICE_MEMORY);
+    let (endpoint, _shutdown) = mock_daemon(backend).await;
+    let mut client = init_client(&endpoint).await;
+
+    let slots = client.get_slot_list(false).await.unwrap();
+    let session = client.open_session(slots[0], CKF_SERIAL).await.unwrap();
+    let base_key = client.create_object(session, Some(&[])).await.unwrap();
+    let mechanism = CkMechanism {
+        mechanism_type: CKM_TLS12_KEY_AND_MAC_DERIVE,
+        // The caller did not clear its structure.
+        params: Some(tls_key_mat([0x7ffd_1234_5678; 4], [[0; 4]; 2])),
+    };
+
+    let result = client
+        .derive_key_with_mechanism_out_result(session, &mechanism, base_key, Some(&[]))
+        .await
+        .unwrap();
+
+    assert_eq!(result.rv, CkRv::DEVICE_MEMORY);
+    assert_eq!(result.mechanism_out, None);
 }
 
 #[tokio::test]

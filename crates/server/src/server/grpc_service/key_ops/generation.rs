@@ -861,8 +861,16 @@ async fn derive_key_impl(
             } else {
                 // Inner error RV: no handle is trusted minted (the
                 // extraction reported `Err`); the mutated
-                // `mechanism_out` is still surfaced unchanged below.
+                // `mechanism_out` is still surfaced unchanged below,
+                // except key material: without keys it holds nothing but
+                // the provider's own handle numbers.
                 completion_owner.disarm();
+                derive_result.mechanism_out = derive_result.mechanism_out.filter(|params| {
+                    !matches!(
+                        params,
+                        CkMechanismParams::Ssl3KeyMat(_) | CkMechanismParams::WtlsKeyMat(_)
+                    )
+                });
                 0
             };
             if derive_result.rv.is_ok()
