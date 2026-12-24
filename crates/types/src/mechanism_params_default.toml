@@ -939,6 +939,7 @@ mechanisms = [
 ]
 
 # One-time passwords: CK_OTP_PARAMS (array of type and value)
+# Only to verify a password: the server refuses to generate one, see sign_init.
 [[params]]
 shape = "otp"
 mechanisms = [

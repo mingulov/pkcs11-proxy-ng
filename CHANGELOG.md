@@ -16,8 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `CKM_HOTP`, `CKM_SECURID`, `CKM_ACTI` and `CKM_SHA512_T` work with parameters. They
-  failed with `CKR_MECHANISM_PARAM_INVALID`. `discovery_mode = "filtered"` no longer
+- `CKM_SHA512_T` works, and `CKM_HOTP`, `CKM_SECURID` and `CKM_ACTI` can verify a
+  one-time password with parameters. They failed with
+  `CKR_MECHANISM_PARAM_INVALID`. `discovery_mode = "filtered"` no longer
   hides 45 standard mechanisms without parameters, such as `CKM_SHA512_256` and
   `CKM_SHA256_KEY_GEN`.
 - A provider that writes past the end of an output buffer no longer brings the daemon
@@ -34,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   token. Before, a client that stayed logged in could use the new key through its
   old handle if the provider gave both the same number, as openCryptoki does. The
   daemon now checks the class and `CKA_UNIQUE_ID` of a token object at every use.
+- Generating a one-time password (`C_SignInit` with `CKM_HOTP`, `CKM_SECURID` or
+  `CKM_ACTI`) now fails with `CKR_MECHANISM_INVALID`. The result is a structure with
+  pointers. The proxy returned them unchanged, so the client received memory addresses
+  of the daemon instead of the password.
 
 ## [0.3.3] - 2026-12-24
 
