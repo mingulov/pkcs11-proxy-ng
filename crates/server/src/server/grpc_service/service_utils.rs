@@ -19,6 +19,8 @@ use super::super::context_manager::{
 };
 use super::super::handle_map::{BackendHandle, Moment, VirtualHandle};
 use super::HandlerContext;
+#[cfg(unix)]
+use crate::server::separate::Notes;
 
 mod exact_completion;
 pub(super) use exact_completion::{ExactCompletion, spawn_backend_exact};
@@ -103,6 +105,8 @@ where
     let call = CALLER.scope(Arc::downgrade(&caller), call);
     let call = scope_context_operation(current_context_operation_guard(), call);
     let call = scope_peer_admission(current_peer(), call);
+    #[cfg(unix)]
+    let call = Notes::scope_as_here(call);
     match tokio::spawn(call.in_current_span()).await {
         Ok(outcome) => outcome,
         Err(error) => Err(Status::internal(format!("detached call failed: {error}"))),

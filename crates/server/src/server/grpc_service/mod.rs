@@ -160,6 +160,11 @@ impl Pkcs11ProxyService {
     }
 }
 
+#[cfg(unix)]
+pub(super) use audit_events::audit_clock_ns;
+#[cfg(unix)]
+pub(super) use general::{check_init_throttle, refuse_initialize};
+
 pub(super) fn ck_result_to_rv<T>(r: CkResult<T>) -> (u64, Option<T>) {
     match r {
         Ok(v) => (CkRv::OK.0, Some(v)),

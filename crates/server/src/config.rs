@@ -81,6 +81,7 @@ pub const OPERATOR_KNOBS: &[&str] = &[
     "proxy.max_message_bytes",
     "proxy.max_stuck_backend_calls",
     "proxy.mechanism_discovery",
+    "proxy.provider_mode",
     "proxy.rate_limit_get_backend_interfaces",
     "proxy.rate_limit_window_secs",
     "proxy.request_timeout_secs",
@@ -489,6 +490,17 @@ pub enum MechanismDiscovery {
     Transparent,
 }
 
+/// How the clients of a daemon share the provider (ADR-0017).
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderMode {
+    /// One provider, loaded by the daemon itself.
+    #[default]
+    Single,
+    /// A provider process for each client.
+    Separate,
+}
+
 impl MechanismDiscovery {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -541,6 +553,9 @@ pub struct ProxyConfig {
     /// 0 = unlimited, any other explicit value is honoured as set.
     #[serde(default = "default_max_contexts")]
     pub max_contexts: usize,
+    /// One provider for all clients, or a provider process for each (ADR-0017).
+    #[serde(default)]
+    pub provider_mode: ProviderMode,
     /// Idle time (seconds) before the daemon probes a TCP client. 0 = off.
     /// The probes are TCP keepalives; the name predates that.
     #[serde(default = "default_http2_keepalive_interval_secs")]
@@ -647,6 +662,7 @@ impl Default for ProxyConfig {
             max_blocking_threads: default_max_blocking_threads(),
             eviction_interval_secs: default_eviction_interval_secs(),
             max_contexts: default_max_contexts(),
+            provider_mode: ProviderMode::default(),
             http2_keepalive_interval_secs: default_http2_keepalive_interval_secs(),
             http2_keepalive_timeout_secs: default_http2_keepalive_timeout_secs(),
             startup_timeout_secs: default_startup_timeout_secs(),
@@ -1075,14 +1091,37 @@ pub(crate) fn check_not_group_or_world_writable(
 
 impl DaemonConfig {
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        Self::load_with_text(path).map(|(config, _)| config)
+    }
+
+    /// The configuration and the text of its file, which workers get.
+    pub fn load_with_text(path: &std::path::Path) -> Result<(Self, String), String> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| format!("Failed to read config '{}': {e}", path.display()))?;
-        let mut config: Self = toml::from_str(&content)
-            .map_err(|e| format!("Failed to parse config '{}': {e}", path.display()))?;
-        config.apply_env_overrides()?;
+        let config = Self::from_text(&content, path)?;
         // Security: refuse to start if config file or backend module is group/world-writable
         // — a writable code-execution surface reachable by unprivileged users.
         check_not_group_or_world_writable(path, "config file")?;
+        Ok((config, content))
+    }
+
+    /// The configuration of a worker: its only client comes from the front
+    /// process, which also has the listeners and everything that is shared.
+    pub fn for_worker(text: &str, path: &std::path::Path) -> Result<Self, String> {
+        let mut config = Self::from_text(text, path)?;
+        config.listener = ListenerGroup::default();
+        // Its audit records go to the front process.
+        config.audit.signing_key = None;
+        config.test_hooks = TestHooksConfig::default();
+        config.resilience.metrics_socket = None;
+        config.proxy.rate_limit_get_backend_interfaces = 0;
+        Ok(config)
+    }
+
+    fn from_text(content: &str, path: &std::path::Path) -> Result<Self, String> {
+        let mut config: Self = toml::from_str(content)
+            .map_err(|e| format!("Failed to parse config '{}': {e}", path.display()))?;
+        config.apply_env_overrides()?;
         if config.backend.module.as_os_str() != BACKEND_MODULE_PLACEHOLDER
             && config.backend.module != std::path::Path::new("/dev/null")
         {

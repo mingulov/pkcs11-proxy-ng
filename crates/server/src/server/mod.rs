@@ -1,3 +1,4 @@
+pub mod active_calls;
 pub mod attestation;
 pub mod audit;
 pub mod auth;
@@ -14,6 +15,8 @@ pub mod rate_quota;
 #[cfg(unix)]
 mod request_head;
 pub mod resilience;
+#[cfg(unix)]
+pub mod separate;
 pub mod shutdown;
 pub mod slot_map;
 pub mod tls_listener;

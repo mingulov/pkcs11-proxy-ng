@@ -18,14 +18,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::CkRv;
 
 // ─── Public types ──────────────────────────────────────────────────────────
 
 /// How the proxy advertises mechanisms to clients via `C_GetMechanismList`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DiscoveryMode {
     /// Pass through every mechanism the backend reports.
@@ -44,7 +44,7 @@ pub const EMBEDDED_DEFAULT_REVISION: &str = "embedded-default";
 /// operator-excluded mechanisms, and discovery mode. Built from an embedded
 /// TOML default plus an optional operator override, or reconstructed from a
 /// server-published payload.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct MechanismRegistry {
     param_shapes: HashMap<u64, String>,
     parameterless: HashSet<u64>,

@@ -10,7 +10,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::{render_prometheus, snapshot};
+use super::{Snapshot, render_prometheus, snapshot};
 use crate::server::request_head::read_request_line;
 
 /// Max concurrent metrics connections (W1-L6-09). Past the cap, newly
@@ -23,6 +23,17 @@ const MAX_CONCURRENT_METRICS_CONNS: usize = 32;
 /// Returns once bound. Uses [`crate::server::transport::bind_unix_listener`]
 /// for atomic 0600 creation (umask guard + is_socket stale-path check).
 pub async fn spawn_metrics_endpoint(path: PathBuf) -> Result<(), String> {
+    spawn_metrics_endpoint_for(path, || std::future::ready(snapshot())).await
+}
+
+/// The same with numbers that do not come from this process alone.
+pub async fn spawn_metrics_endpoint_for<F>(
+    path: PathBuf,
+    numbers: impl Fn() -> F + Clone + Send + 'static,
+) -> Result<(), String>
+where
+    F: Future<Output = Snapshot> + Send,
+{
     let listener = crate::server::transport::bind_unix_listener(&path)?;
     let admission = std::sync::Arc::new(Semaphore::new(MAX_CONCURRENT_METRICS_CONNS));
     tokio::spawn(async move {
@@ -46,9 +57,10 @@ pub async fn spawn_metrics_endpoint(path: PathBuf) -> Result<(), String> {
                             continue;
                         }
                     };
+                    let numbers = numbers.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
-                        if let Err(e) = serve_conn(stream).await {
+                        if let Err(e) = serve_conn(stream, numbers).await {
                             tracing::debug!(error = %e, "metrics connection error");
                         }
                     });
@@ -81,11 +93,14 @@ fn accept_failure_backoff(consecutive_failures: u32) -> Duration {
     delay.min(CAP)
 }
 
-async fn serve_conn(mut stream: UnixStream) -> io::Result<()> {
+async fn serve_conn<F: Future<Output = Snapshot>>(
+    mut stream: UnixStream,
+    numbers: impl Fn() -> F,
+) -> io::Result<()> {
     let request_line = read_request_line(&mut stream).await?;
 
     let response = if is_metrics_get(&request_line) {
-        let body = render_prometheus(&snapshot());
+        let body = render_prometheus(&numbers().await);
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),

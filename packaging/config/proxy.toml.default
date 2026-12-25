@@ -64,6 +64,10 @@ backend_health_consecutive_failures = 3
 # sessions and login. Connected clients with open sessions are not affected.
 # lease_seconds = 3600
 # max_contexts = 1
+# provider_mode: "single" = all clients share one provider and its login;
+# "separate" = a provider process for each client. For more than one client use
+# "separate" and raise max_contexts. See runbook §4d "Many clients".
+# provider_mode = "single"
 # max_message_bytes = 67108864
 # max_concurrent_backend_calls = 200
 # max_blocking_threads = 512

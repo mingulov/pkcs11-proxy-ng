@@ -844,6 +844,8 @@ pub struct ContextManager {
     /// (transient, inside `session_count_for_principal`). Never acquire
     /// this mutex while holding a contexts guard.
     session_quota_reservations: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+    /// How often [`Self::session_count`] was asked.
+    session_counts: std::sync::Mutex<u64>,
     /// Transient-carrier sessions whose close failed (Q01-P1): stray native
     /// sessions no mapping owns. Recorded from inside completion ownership
     /// (so caller timeout/cancellation cannot lose the record) alongside
@@ -1051,6 +1053,7 @@ impl ContextManager {
             authz_generation: AtomicU64::new(0),
             destroys: std::sync::Mutex::new(HashMap::new()),
             session_quota_reservations: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            session_counts: std::sync::Mutex::default(),
             carrier_cleanup_ledger: Arc::new(std::sync::Mutex::new(Vec::new())),
             total_contexts_created: AtomicU64::new(0),
             total_contexts_removed: AtomicU64::new(0),
@@ -2040,6 +2043,14 @@ impl ContextManager {
         }
     }
 
+    /// Create the one context of a worker, with the ID from the front process.
+    pub fn adopt_context(&self, id: ClientContextId, identity: String) {
+        let mut ctx = LogicalClientInstance::new(Some(identity));
+        ctx.id = id.clone();
+        self.contexts.insert(id, ctx);
+        self.total_contexts_created.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// Returns the current number of active contexts.
     // Not `async`: a DashMap read needs no `.await` (L5).
     pub fn context_count(&self) -> usize {
@@ -2273,6 +2284,13 @@ impl ContextManager {
             .get(principal_key)
             .copied()
             .unwrap_or(0)
+    }
+
+    /// The number of open sessions, and a number that grows with each answer.
+    pub fn session_count(&self) -> (u64, usize) {
+        let mut asked = self.session_counts.lock().unwrap_or_else(|e| e.into_inner());
+        *asked += 1;
+        (*asked, self.contexts.iter().map(|entry| entry.value().session_slots.len()).sum())
     }
 
     /// Sum of open sessions across ALL contexts attributable to

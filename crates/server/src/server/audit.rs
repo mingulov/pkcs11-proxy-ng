@@ -51,7 +51,10 @@ pub enum EmitOutcome {
 /// channel and dropped counter.
 #[derive(Clone)]
 pub struct AuditSink {
-    tx: tokio::sync::mpsc::Sender<WriterMsg>,
+    /// `None` in a worker process, whose records go to the front process.
+    tx: Option<tokio::sync::mpsc::Sender<WriterMsg>>,
+    /// In a worker until it serves calls: the records of its start.
+    startup: Arc<std::sync::Mutex<Option<Vec<AuditRecord>>>>,
     dropped: Arc<AtomicU64>,
     /// Slots reserved exclusively for fail-closed record classes.
     /// When `tx.capacity() <= fail_closed_reserve`, DataPlane records are
@@ -66,6 +69,42 @@ pub struct AuditSink {
 }
 
 impl AuditSink {
+    /// The sink of a worker process: the record of a call goes to the front
+    /// process together with the answer (ADR-0017).
+    pub fn for_worker(data_plane: bool) -> Self {
+        Self {
+            tx: None,
+            startup: Arc::new(std::sync::Mutex::new(Some(Vec::new()))),
+            dropped: Arc::default(),
+            fail_closed_reserve: 0,
+            data_plane,
+            write_failed: Arc::default(),
+        }
+    }
+
+    /// The records of a worker's start. After this only calls make records.
+    pub fn take_startup_records(&self) -> Vec<AuditRecord> {
+        self.startup.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
+    }
+
+    fn hand_to_front_process(&self, rec: AuditRecord) -> EmitOutcome {
+        #[cfg(unix)]
+        if let Some(notes) = super::separate::Notes::current() {
+            notes.record(rec);
+            return EmitOutcome::Queued;
+        }
+        match &mut *self.startup.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(startup) => {
+                startup.push(rec);
+                EmitOutcome::Queued
+            }
+            None => {
+                tracing::error!(method = %rec.method, "audit record outside of a call");
+                EmitOutcome::RejectedFailClosed
+            }
+        }
+    }
+
     /// Returns `true` when DataPlane-class emission is enabled for this sink.
     ///
     /// Handlers gate their DataPlane `emit_auth_event` calls on this check so
@@ -104,7 +143,8 @@ impl AuditSink {
             dropped_count: None,
         })));
         Self {
-            tx,
+            tx: Some(tx),
+            startup: Arc::default(),
             dropped: Arc::new(AtomicU64::new(0)),
             fail_closed_reserve: 0,
             data_plane: true,
@@ -132,14 +172,15 @@ impl AuditSink {
     ///   remains accurate regardless of call site.
     pub fn emit(&self, rec: AuditRecord) -> EmitOutcome {
         let class = rec.class;
+        let Some(tx) = &self.tx else { return self.hand_to_front_process(rec) };
 
         if !class.fail_closed() {
             // DataPlane: enforce the fail-closed capacity reserve first.
-            if self.tx.capacity() <= self.fail_closed_reserve {
+            if tx.capacity() <= self.fail_closed_reserve {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
                 return EmitOutcome::DroppedFailOpen;
             }
-            return match self.tx.try_send(WriterMsg::Record(Box::new(rec))) {
+            return match tx.try_send(WriterMsg::Record(Box::new(rec))) {
                 Ok(()) => EmitOutcome::Queued,
                 Err(_) => {
                     self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -151,7 +192,7 @@ impl AuditSink {
         // Fail-closed path: try to send; do not increment `dropped` here.
         // While writes fail the record is still queued, because writing it
         // is what detects recovery, but the operation is refused.
-        match self.tx.try_send(WriterMsg::Record(Box::new(rec))) {
+        match tx.try_send(WriterMsg::Record(Box::new(rec))) {
             Ok(()) if !self.write_failed.load(Ordering::Relaxed) => EmitOutcome::Queued,
             _ => EmitOutcome::RejectedFailClosed,
         }
@@ -162,7 +203,8 @@ impl AuditSink {
     pub async fn flush(&self) -> io::Result<()> {
         let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
         // If send fails the writer is gone; that is not an error for the flusher.
-        let _ = self.tx.send(WriterMsg::Flush(ack_tx)).await;
+        let Some(tx) = &self.tx else { return Ok(()) };
+        let _ = tx.send(WriterMsg::Flush(ack_tx)).await;
         ack_rx.await.unwrap_or(Ok(()))
     }
 
@@ -172,7 +214,9 @@ impl AuditSink {
     /// until process exit (child-contained in tests).
     #[cfg(feature = "native-owner-test-hooks")]
     pub async fn arm_flush_park_for_test(&self) {
-        let _ = self.tx.send(WriterMsg::ArmFlushPark).await;
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(WriterMsg::ArmFlushPark).await;
+        }
     }
 
     /// Number of records silently dropped due to a full channel.
@@ -375,7 +419,8 @@ pub fn spawn_managed_audit_sink(cfg: &AuditConfig) -> io::Result<Option<ManagedA
 
     Ok(Some(ManagedAuditSink {
         sink: AuditSink {
-            tx,
+            tx: Some(tx),
+            startup: Arc::default(),
             dropped,
             fail_closed_reserve: cfg.fail_closed_reserve,
             data_plane: cfg.data_plane,
@@ -1286,7 +1331,8 @@ mod tests {
         // fail_closed_reserve = 0 so we test the try_send-full path rather than
         // the reserve-guard path for DataPlane.
         let sink = AuditSink {
-            tx,
+            tx: Some(tx),
+            startup: Arc::default(),
             dropped: dropped.clone(),
             fail_closed_reserve: 0,
             data_plane: true,
@@ -1337,7 +1383,8 @@ mod tests {
         );
         let (tx, mut rx) = tokio::sync::mpsc::channel::<WriterMsg>(8);
         let sink = AuditSink {
-            tx,
+            tx: Some(tx),
+            startup: Arc::default(),
             dropped,
             fail_closed_reserve: 0,
             data_plane: true,
@@ -1746,7 +1793,8 @@ mod tests {
         assert_eq!(tx.capacity(), RESERVE, "capacity must equal the reserve after filling");
 
         let sink = AuditSink {
-            tx,
+            tx: Some(tx),
+            startup: Arc::default(),
             dropped: dropped.clone(),
             fail_closed_reserve: RESERVE,
             data_plane: true,
@@ -1761,7 +1809,11 @@ mod tests {
         );
         assert_eq!(dropped.load(Ordering::Relaxed), 1, "drop counter must increment");
         // Channel capacity unchanged — the slot was NOT consumed.
-        assert_eq!(sink.tx.capacity(), RESERVE, "reserve slots must remain untouched");
+        assert_eq!(
+            sink.tx.as_ref().unwrap().capacity(),
+            RESERVE,
+            "reserve slots must remain untouched"
+        );
 
         // Fail-closed Auth can still enqueue (reserve is available).
         assert_eq!(

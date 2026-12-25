@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[cfg(unix)]
 mod metrics_endpoint;
 #[cfg(unix)]
-pub use metrics_endpoint::spawn_metrics_endpoint;
+pub use metrics_endpoint::{spawn_metrics_endpoint, spawn_metrics_endpoint_for};
 
 #[cfg(not(unix))]
 pub async fn spawn_metrics_endpoint(_path: std::path::PathBuf) -> Result<(), String> {
@@ -174,7 +174,7 @@ pub fn record_breaker_trip() {
 }
 
 /// Immutable counter snapshot for the metrics endpoint.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     pub find_objects_total: u64,
     pub find_objects_over_threshold_total: u64,
@@ -197,6 +197,45 @@ pub struct Snapshot {
     pub backend_in_flight: usize,
     /// The global breaker is refusing new calls right now.
     pub breaker_open: bool,
+}
+
+impl Snapshot {
+    /// The numbers of two processes together.
+    #[must_use]
+    pub fn plus(self, other: Self) -> Self {
+        // Every field is named, so a new one cannot be forgotten.
+        Self {
+            find_objects_total: self.find_objects_total + other.find_objects_total,
+            find_objects_over_threshold_total: self.find_objects_over_threshold_total
+                + other.find_objects_over_threshold_total,
+            find_result_size_max: self.find_result_size_max.max(other.find_result_size_max),
+            get_attribute_value_total: self.get_attribute_value_total
+                + other.get_attribute_value_total,
+            audit_emitted_total: self.audit_emitted_total + other.audit_emitted_total,
+            audit_dropped_total: self.audit_dropped_total + other.audit_dropped_total,
+            rate_limit_rejected_total: self.rate_limit_rejected_total
+                + other.rate_limit_rejected_total,
+            session_quota_rejected_total: self.session_quota_rejected_total
+                + other.session_quota_rejected_total,
+            login_budget_tripped_total: self.login_budget_tripped_total
+                + other.login_budget_tripped_total,
+            attr_coalesce_hits_total: self.attr_coalesce_hits_total
+                + other.attr_coalesce_hits_total,
+            attr_coalesce_misses_total: self.attr_coalesce_misses_total
+                + other.attr_coalesce_misses_total,
+            backend_timeouts_total: self.backend_timeouts_total + other.backend_timeouts_total,
+            breaker_trips_total: self.breaker_trips_total + other.breaker_trips_total,
+            backend_stuck_calls: self.backend_stuck_calls + other.backend_stuck_calls,
+            backend_in_flight: self.backend_in_flight + other.backend_in_flight,
+            breaker_open: self.breaker_open || other.breaker_open,
+        }
+    }
+
+    /// What remains of these numbers when their process has ended.
+    #[must_use]
+    pub fn after_end(self) -> Self {
+        Self { backend_stuck_calls: 0, backend_in_flight: 0, breaker_open: false, ..self }
+    }
 }
 
 pub fn snapshot() -> Snapshot {

@@ -20,6 +20,11 @@ pub fn identity_from_request<T>(
     tcp_auth: TcpAuthMode,
     unix_auth: UnixAuthMode,
 ) -> Result<AuthenticatedIdentity, Status> {
+    // In a worker the front process has authenticated the client.
+    #[cfg(unix)]
+    if let Some(front) = request.extensions().get::<crate::server::separate::FromFront>() {
+        return Ok(front.identity.clone());
+    }
     #[cfg(unix)]
     if let Some(uds) = request.extensions().get::<UdsConnectInfo>() {
         return identity_from_uds(uds, unix_auth);

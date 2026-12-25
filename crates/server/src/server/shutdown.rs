@@ -40,6 +40,10 @@ pub enum ShutdownReason {
         /// Configured limit that was exceeded.
         limit: u64,
     },
+    /// This is a worker and the front process has closed the connection.
+    FrontClosed,
+    /// This is a worker and its client has finished.
+    ClientGone,
 }
 
 /// Daemon exit failure (accepted design §"Exit-status table").
