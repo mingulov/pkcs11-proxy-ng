@@ -34,7 +34,7 @@ pkcs11-proxy-ng-proto = { version = "=0.3.4", path = "../proto" }
 # behind a [patch] section.
 # 0.2.1 exposes libloading 0.9 Library; keep the 0.8 API shared with
 # cryptoki-sys until the loader migration is reviewed, including consumers.
-pkcs11-module = "=0.2.0"
+pkcs11-module = "=0.2.3"
 libloading.workspace = true
 cryptoki-sys.workspace = true
 tracing.workspace = true
