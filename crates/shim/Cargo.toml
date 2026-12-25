@@ -57,7 +57,7 @@ libloading.workspace = true
 # backend.
 # 0.2.1 exposes libloading 0.9 Library; keep the 0.8 API shared with
 # cryptoki-sys until the loader migration is reviewed, including consumers.
-pkcs11-module = "=0.2.0"
+pkcs11-module = "=0.2.3"
 
 [lints]
 workspace = true
