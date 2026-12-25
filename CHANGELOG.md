@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Alpine package: the service script `/etc/init.d/pkcs11-proxy-ng` is executable. Before,
+  OpenRC could not start it.
 - The daemon no longer waits for the whole `proxy.shutdown_grace_secs` (30 seconds by
   default) when an idle client is connected. It ends one second after the last call, or
   five seconds after it has sent a long answer.
