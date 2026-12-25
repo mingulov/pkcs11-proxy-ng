@@ -40,7 +40,7 @@ SCRIPTS_README = ROOT / "scripts" / "README.md"
 
 RELEASE_RUST = "1.98.1"
 MSRV = "1.88.0"
-ATTEST_PIN = "ce27ba3b4a9a139d9a20a4a07d69fabb52f1e5bc"
+ATTEST_PIN = "1e69f48acb82d1966a394da916b4c1698aa569d6"
 ATTEST_PREDICATE = ("https://github.com/mingulov/pkcs11-proxy-ng"
                     "/release-binding/v1")
 MISE_ACTION = "jdx/mise-action@"
