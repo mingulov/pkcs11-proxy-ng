@@ -341,7 +341,9 @@ one address remain, and clients need no change.
 **Before you use it**
 
 * Set `proxy.max_contexts` to the number of clients. The default is 1. A client over
-  the limit gets `CKR_HOST_MEMORY` from `C_Initialize`.
+  the limit gets `CKR_HOST_MEMORY` from `C_Initialize`. The same error comes when clients of
+  one IP address call `C_Initialize` more than 600 times in a minute over TCP without
+  authentication. There is no such limit with mTLS or a Unix socket.
 * Ask the vendor how many programs or connections the HSM and its license allow. The
   daemon needs `max_contexts` and two more, and for a moment also those of processes
   that are just ending.
@@ -351,7 +353,8 @@ one address remain, and clients need no change.
   another one can read a file that is half written. The daemon lets only one client
   log in to a token at a time, but a provider process that starts at that moment may not know
   the token. Two such processes wait for new clients, so a client can also get one later. It
-  then does not see the token, or gets `CKR_TOKEN_NOT_RECOGNIZED` from `C_OpenSession`
+  then does not see the token, or gets `CKR_GENERAL_ERROR` from `C_GetSlotList`,
+  `CKR_TOKEN_NOT_RECOGNIZED` from `C_OpenSession`
   or `CKR_USER_PIN_NOT_INITIALIZED` from `C_Login`. Calling `C_Finalize` and
   `C_Initialize` helps. Without the proxy the same happens to programs that share such
   a token. openCryptoki and Kryoptic had no such problem with 100 clients.
