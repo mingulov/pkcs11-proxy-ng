@@ -578,11 +578,12 @@ impl LifecycleTracker {
             // Checked claim: `fetch_update` keeps the bump atomic under
             // concurrent initializers, and `checked_add` refuses at
             // `u64::MAX` rather than wrapping to the pre-initial identity.
-            if self
+            // Newer Rust calls it `try_update`, which our oldest Rust does not have.
+            #[allow(deprecated)]
+            let claimed = self
                 .generation
-                .fetch_update(SeqCst, SeqCst, |generation| generation.checked_add(1))
-                .is_err()
-            {
+                .fetch_update(SeqCst, SeqCst, |generation| generation.checked_add(1));
+            if claimed.is_err() {
                 return Err(LifecycleRefusal::GenerationExhausted);
             }
             self.initialized.store(true, SeqCst);

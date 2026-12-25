@@ -10,7 +10,7 @@
 #
 # Supported base images for Phase 1: Alpine 3.22 and 3.23, pinned via
 # ALPINE_BUILD_IMAGE below. Older Alpine releases ship a Rust toolchain
-# below the workspace MSRV (1.88) — the matrix is intentionally narrow.
+# below the workspace MSRV (1.89) — the matrix is intentionally narrow.
 
 # Deferred T22 F6: base pinned by digest (tag kept for readability; the
 # digest is what Docker pulls). Supported values: the 3.22 and 3.23
@@ -32,8 +32,7 @@ FROM ${ALPINE_BUILD_IMAGE} AS buildapk
 # Install build tooling. cargo/rust come from rustup rather than
 # Alpine packages so the toolchain is uniform across the matrix and
 # new enough for the workspace's transitive dependency MSRVs (Alpine
-# 3.22 stock rust is 1.87, but libloading 0.9 / time 0.3.47 require
-# 1.88+). See doc/development.md for the supported toolchain.
+# 3.22 stock rust is 1.87, but the workspace requires 1.89+). See doc/development.md for the supported toolchain.
 # The toolchain version is pinned (RUST_TOOLCHAIN) and the
 # rustup-init binary is SHA-verified (RUSTUP_VERSION + RUSTUP_SHA256_*).
 ENV RUSTUP_HOME=/usr/local/rustup
@@ -52,7 +51,7 @@ ENV CARGO_INCREMENTAL=0
 # published static.rust-lang.org rustup-init.sha256 values for 1.29.1
 # (musl triples for Alpine).
 ARG RUSTUP_VERSION=1.29.1
-ARG RUST_TOOLCHAIN=1.98.1
+ARG RUST_TOOLCHAIN=1.101.0
 ARG RUSTUP_SHA256_AMD64=331228566cc931f32cd684f9bebc5956a5e5d7394c8d5de595f196a658ab98e6
 ARG RUSTUP_SHA256_ARM64=1ddf36182ac5d1782dbeefcb9bea7f5f9412d88f4a0d5047b1564a223624e8c6
 RUN <<EOF

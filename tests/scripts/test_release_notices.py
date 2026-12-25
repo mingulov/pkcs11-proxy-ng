@@ -172,8 +172,8 @@ class BundleTests(unittest.TestCase):
                                                "source_commit": "a" * 40, "version": "0.2.0",
                                                "target": self.target, "artifacts": artifacts,
                                                "inventory_sha256": "b" * 64,
-                                               "tools": {"rustc": "rustc 1.98.1 (fixture)",
-                                                         "cargo": "cargo 1.98.1 (fixture)"}}))
+                                               "tools": {"rustc": "rustc 1.101.0 (fixture)",
+                                                         "cargo": "cargo 1.101.0 (fixture)"}}))
         (self.notices / "THIRD_PARTY_NOTICES").write_text("Example upstream license\n")
         (self.notices / "license-material").mkdir()
         (self.notices / "license-material/example-LICENSE").write_text("Permission\n")
@@ -191,7 +191,7 @@ class BundleTests(unittest.TestCase):
                                               "source_inventory_sha256": "b" * 64,
                                               "build_provenance_sha256": digest(self.provenance.read_bytes()),
                                               "artifacts": artifacts, "files": files,
-                                              "rust_std": {"version": "rustc 1.98.1 (fixture)",
+                                              "rust_std": {"version": "rustc 1.101.0 (fixture)",
                                                            "material": "license-material/rust-std/COPYRIGHT-library.html",
                                                            "sha256": files["license-material/rust-std/COPYRIGHT-library.html"]}}))
         for name in ("LICENSE-APACHE", "LICENSE-MIT", "README.md", "CHANGELOG.md"):

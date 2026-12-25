@@ -96,7 +96,7 @@ jobs:
       - name: Install pinned Cargo for staging upload
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
 
       - name: Install protoc (pinned, matches mise.toml)
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2

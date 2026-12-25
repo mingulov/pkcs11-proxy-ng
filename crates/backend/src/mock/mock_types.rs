@@ -110,6 +110,23 @@ pub enum MockAttributeSlot {
     NestedTemplate(Vec<(CkAttributeType, MockAttributeSlot)>),
 }
 
+/// Per-session active multi-part operation type (PKCS#11 §5.14).
+///
+/// Only one multi-part operation may be active per session at a time.
+/// Attempting to start a second operation returns `CKR_OPERATION_ACTIVE`.
+/// Calling update/final without init returns `CKR_OPERATION_NOT_INITIALIZED`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultiPartOp {
+    Sign,
+    SignRecover,
+    Verify,
+    VerifyRecover,
+    Digest,
+    Encrypt,
+    Decrypt,
+    FindObjects,
+}
+
 #[cfg(test)]
 mod mock_abi_tests {
     use pkcs11_proxy_ng_types::shape_descriptors::ParamAbi;
@@ -182,21 +199,4 @@ mod mock_abi_tests {
         assert_eq!(MockAbi::Ilp32.encode_ulong(3), narrow3);
         assert_eq!(MockAbi::Llp64.encode_ulong(0x0102_0304), word);
     }
-}
-
-/// Per-session active multi-part operation type (PKCS#11 §5.14).
-///
-/// Only one multi-part operation may be active per session at a time.
-/// Attempting to start a second operation returns `CKR_OPERATION_ACTIVE`.
-/// Calling update/final without init returns `CKR_OPERATION_NOT_INITIALIZED`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MultiPartOp {
-    Sign,
-    SignRecover,
-    Verify,
-    VerifyRecover,
-    Digest,
-    Encrypt,
-    Decrypt,
-    FindObjects,
 }

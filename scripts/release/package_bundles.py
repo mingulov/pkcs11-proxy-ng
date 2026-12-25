@@ -68,8 +68,8 @@ def validate_prepared_bundle(binaries_dir: Path, provenance_path: Path,
     tools = provenance.get("tools")
     rust_std = notices.get("rust_std")
     require(isinstance(tools, dict) and
-            str(tools.get("rustc", "")).startswith("rustc 1.98.1 ") and
-            str(tools.get("cargo", "")).startswith("cargo 1.98.1 ") and
+            str(tools.get("rustc", "")).startswith("rustc 1.101.0 ") and
+            str(tools.get("cargo", "")).startswith("cargo 1.101.0 ") and
             isinstance(rust_std, dict) and rust_std.get("version") == tools["rustc"],
             "notice toolchain attribution differs from binary build")
     source = provenance["source_mode"]

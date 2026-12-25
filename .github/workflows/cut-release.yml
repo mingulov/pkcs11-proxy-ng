@@ -146,7 +146,7 @@ jobs:
       - name: Install pinned toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
           components: rustfmt, clippy
 
       - name: Install protoc (pinned, matches mise.toml)
@@ -155,8 +155,8 @@ jobs:
           version: 2026.10.17
           install_args: "protoc"
 
-      - name: Install Rust 1.88.0 (MSRV gate)
-        run: rustup toolchain install 1.88.0 --profile minimal --component rustc,cargo
+      - name: Install Rust 1.89.0 (MSRV gate)
+        run: rustup toolchain install 1.89.0 --profile minimal --component rustc,cargo
 
       - name: Gate fmt
         run: cargo fmt --all -- --check
@@ -174,10 +174,10 @@ jobs:
       # all-targets build + full test suite): a plain check cannot see
       # test/example/bench regressions on the minimum toolchain.
       - name: Gate msrv
-        run: cargo +1.88.0 build --workspace --locked --all-targets
+        run: cargo +1.89.0 build --workspace --locked --all-targets
 
       - name: Gate msrv test suite
-        run: cargo +1.88.0 test --workspace --locked
+        run: cargo +1.89.0 test --workspace --locked
 
       - name: Cache cargo audit binary
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

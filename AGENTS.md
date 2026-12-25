@@ -100,9 +100,9 @@ AI agents, automation, and human contributors.
 - Avoid “clever” abstractions that make PKCS#11 call flow harder to audit.
 - Prefer named PKCS#11 constants and typed wrappers; do not introduce magic
   numbers for `CKR_*`, mechanisms, attributes, or object classes.
-- Maintain edition `2024` and MSRV `1.88` compatibility, including dependencies.
+- Maintain edition `2024` and MSRV `1.89` compatibility, including dependencies.
   Use rustup when a distribution's compiler is too old. Do not use language
-  or library features introduced after Rust 1.88.
+  or library features introduced after Rust 1.89.
 
 ## 6. Refactor Rules
 

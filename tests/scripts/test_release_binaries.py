@@ -58,21 +58,21 @@ class BinaryBoundaryTests(unittest.TestCase):
 
     def test_target_command_is_locked_and_separates_windows_example(self):
         root = Path("/tmp/source/Cargo.toml")
-        linux = target_command("1.98.1", "x86_64-unknown-linux-gnu", root, "pkcs11-proxy-ng", "bin")
-        windows = target_command("1.98.1", "x86_64-pc-windows-msvc", root, "cross_width_smoke", "example")
-        self.assertEqual(linux[:3], ["cargo", "+1.98.1", "build"])
-        self.assertEqual(windows[:4], ["cargo", "+1.98.1", "xwin", "build"])
+        linux = target_command("1.101.0", "x86_64-unknown-linux-gnu", root, "pkcs11-proxy-ng", "bin")
+        windows = target_command("1.101.0", "x86_64-pc-windows-msvc", root, "cross_width_smoke", "example")
+        self.assertEqual(linux[:3], ["cargo", "+1.101.0", "build"])
+        self.assertEqual(windows[:4], ["cargo", "+1.101.0", "xwin", "build"])
         for command in (linux, windows):
             self.assertIn("--locked", command)
             self.assertIn("--release", command)
             self.assertIn("--manifest-path", command)
             self.assertNotIn("--all-features", command)
         self.assertEqual(windows[-2:], ["--example", "cross_width_smoke"])
-        shim = target_command("1.98.1", "x86_64-unknown-linux-gnu", root,
+        shim = target_command("1.101.0", "x86_64-unknown-linux-gnu", root,
                               "pkcs11-proxy-ng-shim", "lib")
         self.assertEqual(shim[-1], "--lib")
         self.assertNotIn("pkcs11-proxy-ng-shim", shim)
-        configured = target_command("1.98.1", "x86_64-pc-windows-msvc", root,
+        configured = target_command("1.101.0", "x86_64-pc-windows-msvc", root,
                                     "pkcs11-proxy-ng", "bin",
                                     ["--config", 'patch.crates-io.pkcs11-proxy-ng-types.path="/tmp/types"'])
         self.assertEqual(configured[2:6], ["xwin", "build", "--config",
@@ -80,14 +80,14 @@ class BinaryBoundaryTests(unittest.TestCase):
 
     def test_darwin_target_command_is_native_locked_build(self):
         root = Path("/tmp/source/Cargo.toml")
-        darwin = target_command("1.98.1", "aarch64-apple-darwin", root,
+        darwin = target_command("1.101.0", "aarch64-apple-darwin", root,
                                "pkcs11-proxy-ng", "bin")
-        self.assertEqual(darwin[:3], ["cargo", "+1.98.1", "build"])
+        self.assertEqual(darwin[:3], ["cargo", "+1.101.0", "build"])
         self.assertNotIn("xwin", darwin)
         for flag in ("--locked", "--release", "--manifest-path", "--target",
                      "aarch64-apple-darwin", "--bin", "pkcs11-proxy-ng"):
             self.assertIn(flag, darwin)
-        shim = target_command("1.98.1", "aarch64-apple-darwin", root,
+        shim = target_command("1.101.0", "aarch64-apple-darwin", root,
                               "pkcs11-proxy-ng-shim", "lib")
         self.assertEqual(shim[-1], "--lib")
 
@@ -192,11 +192,11 @@ class ControlledBinaryBuildTests(unittest.TestCase):
         (self.packages / record["archive"]).write_bytes(content.getvalue())
 
     def fake_process(self, command, *, cwd=None, env=None, **_kwargs):
-        if command[:2] == ["rustc", "+1.98.1"]:
-            output = str(self.base / "sysroot") + "\n" if "--print" in command else "rustc 1.98.1 (test)\n"
+        if command[:2] == ["rustc", "+1.101.0"]:
+            output = str(self.base / "sysroot") + "\n" if "--print" in command else "rustc 1.101.0 (test)\n"
             return subprocess.CompletedProcess(command, 0, output, "")
-        if command[:2] == ["cargo", "+1.98.1"] and "--version" in command:
-            return subprocess.CompletedProcess(command, 0, "cargo 1.98.1 (test)\n", "")
+        if command[:2] == ["cargo", "+1.101.0"] and "--version" in command:
+            return subprocess.CompletedProcess(command, 0, "cargo 1.101.0 (test)\n", "")
         if command[:2] == ["cargo", "xwin"] and "--version" in command:
             return subprocess.CompletedProcess(command, 0, "cargo-xwin-xwin 0.23.1\n", "")
         if command[0] == "protoc":
@@ -216,7 +216,7 @@ class ControlledBinaryBuildTests(unittest.TestCase):
         if command[0] != "cargo":
             return subprocess.CompletedProcess(command, 0,
                                                f"{Path(command[0]).name} 0.2.0\n", "")
-        self.assertEqual(command[1], "+1.98.1")
+        self.assertEqual(command[1], "+1.101.0")
         self.assertIn("--locked", command)
         self.assertNotIn("--all-features", command)
         if getattr(self, "archive_mode", False):
@@ -270,7 +270,7 @@ class ControlledBinaryBuildTests(unittest.TestCase):
              patch("release.package_archives._inspect", return_value=(self.inventory, entries)), \
              patch("release.package_binaries.subprocess.run", side_effect=self.fake_process):
             return build_binaries(ROOT, self.inventory_path, self.packages, source, target,
-                                  self.base / "output", "1.98.1", registry=self.registry)
+                                  self.base / "output", "1.101.0", registry=self.registry)
 
     def test_registry_fixture_runs_source_lock_graph_and_build_orchestration(self):
         result = self.build()
@@ -307,7 +307,7 @@ class ControlledBinaryBuildTests(unittest.TestCase):
             {"source_mode": "registry", "github_publication_eligible": True,
              "archives": {**original["archives"], "pkcs11-proxy-ng-types": "0" * 64}},
             {"original_locks": {**original["original_locks"], "pkcs11-proxy-ng": "0" * 64}},
-            {"tools": {"rustc": "rustc 1.88.0"}},
+            {"tools": {"rustc": "rustc 1.89.0"}},
             {"target": "i686-unknown-linux-gnu"},
             {"artifacts": original["artifacts"][:3]},
             {"source_tag": None},
@@ -422,8 +422,8 @@ class ControlledBinaryBuildTests(unittest.TestCase):
             self.build()
 
     def test_wrong_toolchain_and_target_refused_before_output(self):
-        for target, toolchain in (("i686-unknown-linux-gnu", "1.98.1"),
-                                  ("x86_64-unknown-linux-gnu", "1.88.0")):
+        for target, toolchain in (("i686-unknown-linux-gnu", "1.101.0"),
+                                  ("x86_64-unknown-linux-gnu", "1.89.0")):
             with self.subTest(target=target, toolchain=toolchain), self.assertRaises(ReleaseError):
                 build_binaries(ROOT, self.inventory_path, self.packages, "registry", target,
                                self.base / "output", toolchain, registry=self.registry)
@@ -432,11 +432,11 @@ class ControlledBinaryBuildTests(unittest.TestCase):
     def test_cli_dispatches_binary_build_contract(self):
         args = ["binary-build", "--inventory", str(self.inventory_path), "--package-dir",
                 str(self.packages), "--source", "archive", "--target", "x86_64-unknown-linux-gnu",
-                "--output", str(self.base / "staged"), "--toolchain", "1.98.1"]
+                "--output", str(self.base / "staged"), "--toolchain", "1.101.0"]
         with patch("release_checks.build_binaries", return_value={"source_mode": "archive"}) as build:
             self.assertEqual(release_checks.main(args, repo=ROOT), 0)
         build.assert_called_once_with(ROOT, self.inventory_path, self.packages, "archive",
-                                      "x86_64-unknown-linux-gnu", self.base / "staged", "1.98.1")
+                                      "x86_64-unknown-linux-gnu", self.base / "staged", "1.101.0")
 
     def test_consumer_refuses_version_banner_with_expected_suffix(self):
         class BannerCargo(ControlledCargo):
@@ -449,7 +449,7 @@ class ControlledBinaryBuildTests(unittest.TestCase):
         cargo = BannerCargo(self.inventory, self.locks)
         with patch("release.package_consumers.subprocess.run", side_effect=cargo):
             with self.assertRaises(ReleaseError):
-                registry_consumer(ROOT, self.inventory_path, "1.88.0", self.registry)
+                registry_consumer(ROOT, self.inventory_path, "1.89.0", self.registry)
 
     def test_registry_build_records_verified_archives_home(self):
         self.build()

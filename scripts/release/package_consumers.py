@@ -208,7 +208,7 @@ def _prepare_example(client: Path, base: Path, version: str, *,
     client_spec = ", ".join(f"{key} = {json.dumps(value)}" for key, value in client_dep.items())
     manifest = (
         '[package]\nname = "pkcs11-proxy-ng-example-consumer"\nversion = "0.0.0"\n'
-        'edition = "2024"\nrust-version = "1.88"\n'
+        'edition = "2024"\nrust-version = "1.89"\n'
         '[dependencies]\n'
         f'pkcs11-proxy-ng-client = {{ {client_spec} }}\n'
         f'tokio = {{ version = "={tokio[0]["version"]}", features = ["macros", "rt"] }}\n'

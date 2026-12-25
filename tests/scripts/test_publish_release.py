@@ -38,8 +38,8 @@ CHECKLIST = ROOT / "doc" / "release" / "0.x-beta-release-checklist.md"
 GUIDE = ROOT / "doc" / "release" / "crates-io-publishing.md"
 SCRIPTS_README = ROOT / "scripts" / "README.md"
 
-RELEASE_RUST = "1.98.1"
-MSRV = "1.88.0"
+RELEASE_RUST = "1.101.0"
+MSRV = "1.89.0"
 ATTEST_PIN = "1e69f48acb82d1966a394da916b4c1698aa569d6"
 ATTEST_PREDICATE = ("https://github.com/mingulov/pkcs11-proxy-ng"
                     "/release-binding/v1")

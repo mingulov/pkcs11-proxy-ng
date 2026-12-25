@@ -106,7 +106,7 @@ class ControlledCargo:
         if command[0] != "cargo":
             assert command[-1] == "--version"
             return subprocess.CompletedProcess(command, 0, f"{Path(command[0]).name} 0.2.0\n", "")
-        assert command[1] == "+1.88.0"
+        assert command[1] == "+1.89.0"
         assert "--config" not in command, "registry Cargo command included a path patch"
         assert env["CARGO_TARGET_DIR"] != env["CARGO_BUILD_BUILD_DIR"]
         self.commands.append((command, cwd))
@@ -312,7 +312,7 @@ class RegistryTests(unittest.TestCase):
             path.write_text(json.dumps(self.inventory), encoding="utf-8")
             with patch("release.package_consumers._consume", side_effect=AssertionError("must not build")):
                 with self.assertRaises(ReleaseError):
-                    registry_consumer(ROOT, path, "1.88.0", self.registry)
+                    registry_consumer(ROOT, path, "1.89.0", self.registry)
             for record in self.inventory["packages"]:
                 name = record["name"]
                 content = io.BytesIO()
@@ -339,7 +339,7 @@ class RegistryTests(unittest.TestCase):
                 return {"verified_roots": len(roots)}
 
             with patch("release.package_consumers._consume", side_effect=inspect_roots):
-                self.assertEqual(registry_consumer(ROOT, path, "1.88.0", self.registry),
+                self.assertEqual(registry_consumer(ROOT, path, "1.89.0", self.registry),
                                  {"verified_roots": 8})
 
     def test_registry_consumer_executes_locked_registry_only_cargo_path(self):
@@ -348,7 +348,7 @@ class RegistryTests(unittest.TestCase):
             path, registry, locks = controlled_registry(Path(temp))
             cargo = ControlledCargo(read_inventory(path), locks)
             with patch("release.package_consumers.subprocess.run", side_effect=cargo):
-                result = registry_consumer(ROOT, path, "1.88.0", registry)
+                result = registry_consumer(ROOT, path, "1.89.0", registry)
             self.assertEqual(cargo.installs, ["pkcs11-proxy-ng", "pkcs11-proxy-ng-cli"])
             self.assertTrue(cargo.shim_built and cargo.exports_loaded)
             self.assertEqual(cargo.checks, [("pkcs11-proxy-ng-client", False),
@@ -367,7 +367,7 @@ class RegistryTests(unittest.TestCase):
                     broken = ControlledCargo(read_inventory(path), locks, **{invalid: True})
                     with patch("release.package_consumers.subprocess.run", side_effect=broken):
                         with self.assertRaises(ReleaseError):
-                            registry_consumer(ROOT, path, "1.88.0", registry)
+                            registry_consumer(ROOT, path, "1.89.0", registry)
 
 
 if __name__ == "__main__":

@@ -28,8 +28,8 @@ except ImportError:  # pragma: no cover - test env provides PyYAML
 ROOT = Path(__file__).resolve().parents[2]
 CUT_YML = ROOT / ".github" / "workflows" / "cut-release.yml"
 
-RELEASE_RUST = "1.98.1"
-MSRV = "1.88.0"
+RELEASE_RUST = "1.101.0"
+MSRV = "1.89.0"
 MISE_ACTION = "jdx/mise-action@"
 AUDIT_VERSION = "0.22.2"
 DENY_VERSION = "0.20.2"

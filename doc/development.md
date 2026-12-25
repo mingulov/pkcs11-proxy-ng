@@ -2,7 +2,7 @@
 
 Use the pinned Rust toolchain through rustup (`rust-toolchain.toml`
 selects it automatically), with `rustfmt` and `clippy`. The minimum
-supported Rust version is **1.88.0**, including when updating dependencies.
+supported Rust version is **1.89.0**, including when updating dependencies.
 The repository builds independently of the umbrella workspace and OASIS
 specification checkout.
 
@@ -14,8 +14,8 @@ Install the compiler and the tools used by local provider and consumer tests:
 sudo apt update
 sudo apt install build-essential pkg-config protobuf-compiler \
     softhsm2 opensc gnutls-bin libnss3-tools
-rustup toolchain install 1.98.1 --component rustfmt --component clippy
-rustup toolchain install 1.88.0 --profile minimal
+rustup toolchain install 1.101.0 --component rustfmt --component clippy
+rustup toolchain install 1.89.0 --profile minimal
 cargo install cargo-audit cargo-deny --locked
 ```
 
@@ -94,8 +94,8 @@ being qualified, including after dependency/build/platform changes:
 ```bash
 cargo audit
 cargo deny check
-cargo +1.88.0 build --workspace --locked --all-targets
-cargo +1.88.0 test --workspace --locked
+cargo +1.89.0 build --workspace --locked --all-targets
+cargo +1.89.0 test --workspace --locked
 scripts/release-dry-run.sh
 ```
 

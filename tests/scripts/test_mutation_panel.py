@@ -56,7 +56,7 @@ class MutationPanelTest(unittest.TestCase):
         (self.repo / PANIC_SOURCE).write_text("// independent primary/control assertions\n")
         (self.repo / "Cargo.toml").write_text("[workspace]\nmembers = []\n")
         (self.repo / "Cargo.lock").write_text("version = 4\n")
-        (self.repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.98.1"\n')
+        (self.repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n')
         self.output = self.base / "receipt.json"
         self.status = self.base / "status"
         self.status.write_bytes(b"")
@@ -153,13 +153,13 @@ class MutationPanelTest(unittest.TestCase):
             "rustup",
             """
             import os, pathlib, sys
-            if sys.argv[1:4] != ['which', '--toolchain', '1.98.1']:
+            if sys.argv[1:4] != ['which', '--toolchain', '1.101.0']:
                 raise SystemExit('wrong pinned toolchain request')
             print('malformed\\nselector' if os.environ['FIXTURE_MODE'] == 'bad_tool_selector'
                   else pathlib.Path(os.environ['FIXTURE_TOOLS']) / sys.argv[4])
         """,
         )
-        self.write_tool("rustc", "print('rustc 1.98.1 (fixture)')\n")
+        self.write_tool("rustc", "print('rustc 1.101.0 (fixture)')\n")
         self.write_tool(
             "cp",
             """
@@ -239,7 +239,7 @@ class MutationPanelTest(unittest.TestCase):
             import json, os, pathlib, shutil, sys
             args = sys.argv[1:]
             if args == ['--version']:
-                print('cargo 1.98.1 (fixture)')
+                print('cargo 1.101.0 (fixture)')
                 raise SystemExit(0)
             root = pathlib.Path.cwd()
             target = pathlib.Path(os.environ['CARGO_TARGET_DIR']).resolve()

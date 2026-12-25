@@ -270,3 +270,25 @@ Windows/macOS arms, aarch64 link + native execution.
 Addendum verdict: PASS. The T10 tree's stop machine code upholds
 every reviewed contract row; the sealer rename is the only
 symbol-level change and the twin attributes it.
+
+## Addendum: Rust 1.101.0 (2026-12-25)
+
+The release toolchain changed from rustc 1.98.1 to 1.101.0 (`4fe83d837`, LLVM 23.1.8).
+The release daemons of the v0.4.0 candidate were built with it and disassembled with GNU
+objdump 2.46. The contract and the source of the stubs are the same as before.
+
+| Binary | sha256 | Raw stop instructions | Callers |
+|---|---|---|---|
+| x86_64 GNU release (stripped) | `a6e8ebed…2459cf7` | one `syscall` | 4 |
+| x86_64 GNU release, unstripped twin | `f7a9597a…a9946fe4` | one `syscall` | 4 |
+| i686 GNU release (stripped) | `31b3f2f6…81467` | one `int $0x80` | 4 |
+
+- x86_64 stub: `mov $0xe7,%eax; mov $0x46,%edi; syscall; ret`, as in the first review.
+- i686 stub: `sub $0xc,%esp; mov $0xfc,%eax; mov $0x46,%ecx; push %ebx; mov %ecx,%ebx;
+  int $0x80; pop %ebx; add $0xc,%esp; ret`, as in the previous addendum.
+- Every caller is `call stub; jmp call`, so a stop that returns is tried again. The twin
+  names them: `controller_loop`, `LifecycleDomain::begin_finalize_with_deadline` and
+  `FfiBackend::drop` (two).
+
+Not checked again: debug builds, the minimum Rust version, musl, aarch64, Windows and
+macOS. Verdict for the three binaries: PASS.

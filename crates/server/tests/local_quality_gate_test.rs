@@ -386,8 +386,8 @@ fn supply_chain_pins_are_consistent() {
         "Dockerfile.test toolchain should match rust-toolchain.toml ({channel})"
     );
     assert!(
-        workflow_texts.iter().any(|text| text.contains("toolchain: 1.88")),
-        "MSRV job should keep Rust 1.88"
+        workflow_texts.iter().any(|text| text.contains("toolchain: 1.89")),
+        "MSRV job should keep Rust 1.89"
     );
 
     // Actions: pinned to SHAs, never floating major tags. Local
@@ -982,8 +982,8 @@ fn ci_locked_builds_match_documented_gate_set() {
     // The MSRV lines must mirror the enforced CI MSRV job (locked
     // all-targets build plus the locked test suite), not a bare build.
     for msrv_command in [
-        "cargo +1.88.0 build --workspace --locked --all-targets",
-        "cargo +1.88.0 test --workspace --locked",
+        "cargo +1.89.0 build --workspace --locked --all-targets",
+        "cargo +1.89.0 test --workspace --locked",
     ] {
         assert!(
             development.contains(msrv_command),

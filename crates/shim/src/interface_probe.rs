@@ -1432,9 +1432,9 @@ pub unsafe fn copy_catalog(buf: *mut CK_INTERFACE, buf_len: CK_ULONG) -> CK_ULON
     }
     match guard.as_ref() {
         Some(st) => {
-            for i in 0..n as usize {
+            for (i, entry) in st.catalog[..n as usize].iter().enumerate() {
                 unsafe {
-                    *buf.add(i) = st.catalog[i];
+                    *buf.add(i) = *entry;
                 }
             }
         }

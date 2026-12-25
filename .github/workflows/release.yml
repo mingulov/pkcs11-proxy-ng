@@ -201,7 +201,7 @@ jobs:
       - name: Install MSRV toolchain for registry consumers
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.88.0
+          toolchain: 1.89.0
 
       - name: Install protoc (pinned, matches mise.toml)
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
@@ -276,7 +276,7 @@ jobs:
       - name: Install pinned release toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -299,7 +299,7 @@ jobs:
             --inventory "${{ runner.temp }}/release-linux/candidate/inventory.json" \
             --package-dir "${{ runner.temp }}/release-linux/candidate" \
             --output "${{ runner.temp }}/release-linux/output" \
-            --toolchain 1.98.1
+            --toolchain 1.101.0
 
       # Same-tag retries of older tags (e.g. v0.2.0) execute that
       # tag's producer, which records only the candidate dir as
@@ -389,7 +389,7 @@ jobs:
       - name: Install pinned toolchain with Windows MSVC target
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
           targets: x86_64-pc-windows-msvc
 
       - name: Install cargo-xwin
@@ -415,7 +415,7 @@ jobs:
             --inventory "${{ runner.temp }}/release-windows/candidate/inventory.json" \
             --package-dir "${{ runner.temp }}/release-windows/candidate" \
             --output "${{ runner.temp }}/release-windows/output" \
-            --toolchain 1.98.1
+            --toolchain 1.101.0
 
       # Same-tag retries of older tags (e.g. v0.2.0) execute that
       # tag's producer, which records only the candidate dir as
@@ -500,7 +500,7 @@ jobs:
       - name: Install pinned release toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -525,7 +525,7 @@ jobs:
             --inventory "${{ runner.temp }}/release-macos/candidate/inventory.json" \
             --package-dir "${{ runner.temp }}/release-macos/candidate" \
             --output "${{ runner.temp }}/release-macos/output" \
-            --toolchain 1.98.1
+            --toolchain 1.101.0
 
       # Same-tag retries of older tags execute that tag's producer; see
       # the Linux job for the legacy-pin rationale.

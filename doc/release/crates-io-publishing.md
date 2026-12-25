@@ -43,7 +43,7 @@ patch release — docs failures never block the crates upload itself.
 
 ## Build prerequisites
 
-- Rust **1.98.1** for release builds and packaging; **1.88.0** is the
+- Rust **1.101.0** for release builds and packaging; **1.89.0** is the
   MSRV and the registry-consumer gate. `rust-toolchain.toml` pins the
   default channel; CI and publication workflows pin both explicitly.
 - `protoc` **36.2** (`mise.toml` is canonical). No vendored protoc and

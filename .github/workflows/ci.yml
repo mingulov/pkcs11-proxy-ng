@@ -82,7 +82,7 @@ jobs:
           # Must match rust-toolchain.toml (W1-L16-09); the action's
           # RUSTUP_TOOLCHAIN export overrides the file, so the pin is
           # repeated here rather than inherited.
-          toolchain: 1.98.1
+          toolchain: 1.101.0
           components: rustfmt
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
@@ -99,7 +99,7 @@ jobs:
       - name: Install pinned toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
 
       - name: Cache cargo audit binary
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -137,7 +137,7 @@ jobs:
       - name: Install pinned toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
 
       - name: Cache cargo deny binary
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -252,7 +252,7 @@ jobs:
       - name: Install pinned Rust toolchain with rustfmt and clippy
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
           components: rustfmt, clippy
 
       - name: Install pinned script-test dependencies in an isolated environment
@@ -289,7 +289,7 @@ jobs:
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -339,7 +339,7 @@ jobs:
       - name: Install pinned toolchain with clippy
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
           components: clippy
 
       - name: Cache cargo registry and build artifacts
@@ -398,7 +398,7 @@ jobs:
   # in the workspace Cargo.toml rust-version.  Separate job so MSRV
   # failures don't block the main test feedback.
   msrv:
-    name: MSRV (1.88)
+    name: MSRV (1.89)
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     needs: fmt
@@ -413,10 +413,10 @@ jobs:
 
       # Hard-coded to match rust-version in workspace Cargo.toml.
       # Update both places when the MSRV is bumped.
-      - name: Install Rust 1.88 (MSRV)
+      - name: Install Rust 1.89 (MSRV)
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.88
+          toolchain: 1.89
 
       # W1-L16-16: locked, all-targets (libs + bins + tests + examples +
       # benches), plus the test suite — the declared rust-version gate.
@@ -464,7 +464,7 @@ jobs:
       - name: Install pinned toolchain with i686 target
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
           targets: i686-unknown-linux-gnu
 
       - name: cargo test types + shim + backend + server (i686)
@@ -517,7 +517,7 @@ jobs:
       - name: Install pinned toolchain with Windows MSVC target
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
           targets: x86_64-pc-windows-msvc
 
       - name: Install cargo-xwin
@@ -572,7 +572,7 @@ jobs:
       - name: Install pinned toolchain with musl target
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
           targets: x86_64-unknown-linux-musl
 
       - name: cargo build release daemon + CLI (musl, static)
@@ -671,10 +671,10 @@ jobs:
       - name: Install pinned toolchain (release)
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
 
-      # No MSRV install here: packaging uses +1.98.1 explicitly and the
-      # consumer gates install their own 1.88.0 in package-consumers.
+      # No MSRV install here: packaging uses +1.101.0 explicitly and the
+      # consumer gates install their own 1.89.0 in package-consumers.
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -684,7 +684,7 @@ jobs:
       - name: Package all eight crates (clean, no-verify)
         run: |
           set -euo pipefail
-          cargo +1.98.1 package --workspace --locked --no-verify
+          cargo +1.101.0 package --workspace --locked --no-verify
 
       - name: Verify archives + inventory
         run: |
@@ -707,7 +707,7 @@ jobs:
   # the archive binary jobs consume the same verified source-bound artifact,
   # so MSRV consumers no longer serialize all downstream binary builds.
   package-consumers:
-    name: Package consumers (MSRV 1.88.0)
+    name: Package consumers (MSRV 1.89.0)
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     needs: package-candidate
@@ -729,10 +729,10 @@ jobs:
           version: 2026.10.17
           install_args: "protoc"
 
-      - name: Install Rust 1.88.0 (consumer MSRV)
+      - name: Install Rust 1.89.0 (consumer MSRV)
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.88.0
+          toolchain: 1.89.0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -753,11 +753,11 @@ jobs:
             --package-dir "$CARGO_TARGET_DIR/package" \
             --expect-inventory "$CARGO_TARGET_DIR/package/inventory.json"
 
-      - name: Archive consumer gates (MSRV 1.88.0)
+      - name: Archive consumer gates (MSRV 1.89.0)
         run: |
           set -euo pipefail
           python3 scripts/release_checks.py consumer \
-            --package-dir "$CARGO_TARGET_DIR/package" --toolchain 1.88.0
+            --package-dir "$CARGO_TARGET_DIR/package" --toolchain 1.89.0
 
   # ── Tier 0i: archive-mode Linux binary + notices + bundle ───────────────────
   # Stage B: builds the daemon/CLI/shim from the source-bound candidate
@@ -795,7 +795,7 @@ jobs:
       - name: Install pinned toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -815,7 +815,7 @@ jobs:
             --inventory "${{ runner.temp }}/archive-linux/candidate/inventory.json" \
             --package-dir "${{ runner.temp }}/archive-linux/candidate" \
             --output "${{ runner.temp }}/archive-linux/output" \
-            --toolchain 1.98.1
+            --toolchain 1.101.0
 
       - name: Notices + bundle
         id: stage
@@ -883,7 +883,7 @@ jobs:
       - name: Install pinned toolchain with Windows MSVC target
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
           targets: x86_64-pc-windows-msvc
 
       - name: Install cargo-xwin
@@ -907,7 +907,7 @@ jobs:
             --inventory "${{ runner.temp }}/archive-windows/candidate/inventory.json" \
             --package-dir "${{ runner.temp }}/archive-windows/candidate" \
             --output "${{ runner.temp }}/archive-windows/output" \
-            --toolchain 1.98.1
+            --toolchain 1.101.0
 
       - name: Notices + bundle
         id: stage
@@ -969,7 +969,7 @@ jobs:
       - name: Install pinned toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.101.0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -989,7 +989,7 @@ jobs:
             --inventory "${{ runner.temp }}/archive-macos/candidate/inventory.json" \
             --package-dir "${{ runner.temp }}/archive-macos/candidate" \
             --output "${{ runner.temp }}/archive-macos/output" \
-            --toolchain 1.98.1
+            --toolchain 1.101.0
 
       - name: Notices + bundle
         id: stage

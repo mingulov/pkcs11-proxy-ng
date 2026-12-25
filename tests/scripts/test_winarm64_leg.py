@@ -23,7 +23,7 @@ XPLAT_YML = ROOT / ".github" / "workflows" / "cross-platform.yml"
 
 TARGET = "aarch64-pc-windows-msvc"
 RUNNER = "windows-11-arm"
-RUST_PIN = "1.98.1"
+RUST_PIN = "1.101.0"
 VS_SHELL_PIN = "egor-tensin/vs-shell@3b829f5acc8082151a836f5a3a179f69336ae1f2"
 COMPARE_OS = {"ubuntu-26.04", "ubuntu-26.04-arm", "macos-15",
               "windows-2022", "windows-2025"}
