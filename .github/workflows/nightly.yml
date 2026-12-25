@@ -394,8 +394,9 @@ jobs:
     # Throughput-bound, not hung (measured 2026-10-26): the
     # mechanism_parameter_tests line grew 56 -> 171 tests since the
     # 2026-09-30 gating and progresses steadily at ~11 s/test, so it
-    # alone needs ~32 min; 60 min covers it plus the remaining lines.
-    timeout-minutes: 60
+    # alone needs ~32 min. toml 1 (0.4.0) is slower under Miri, though not
+    # natively: 2026-12-25 it needed 2.4 times as long and hit 60 min.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -454,7 +455,8 @@ jobs:
   miri-backend:
     name: Miri backend (lifecycle/registry/mock)
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # 49 min on 2026-12-25, see the note above.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
