@@ -123,7 +123,7 @@ daemon() {
         "$subpkgdir/etc/pkcs11-proxy-ng/mechanism_params.toml"
     install -Dm0644 "$builddir/packaging/config/mechanism_params.cloudhsm.toml.example" \
         "$subpkgdir/etc/pkcs11-proxy-ng/mechanism_params.cloudhsm.toml.example"
-    install -Dm0644 "$builddir/packaging/alpine/pkcs11-proxy-ng-daemon.openrc" \
+    install -Dm0755 "$builddir/packaging/alpine/pkcs11-proxy-ng-daemon.openrc" \
         "$subpkgdir/etc/init.d/pkcs11-proxy-ng"
     _install_notices "$subpkgdir" "$pkgname-daemon"
 }
