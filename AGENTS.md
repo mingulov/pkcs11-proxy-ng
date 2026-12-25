@@ -45,15 +45,19 @@ AI agents, automation, and human contributors.
 - Keep the current discovery and mechanism policy intact unless a design change
   is explicitly intended and documented.
 
-### v0.2 testing scope
+### Clients per daemon
 
-- v0.2 supports one logical client in one trusted security domain per
-  daemon/provider instance. Mutually untrusted clients and independent domains
+- In the default mode, `provider_mode = "single"`, the daemon supports one logical client in one trusted security domain per
+  provider instance. Mutually untrusted clients and independent domains
   must not share it. Restart the daemon/provider before switching independent
   clients or domains.
 - `max_contexts = 1` is an admission guardrail, not an isolation repair.
-  Multi-client authentication-state and object-privacy work is deferred to
-  `doc/release/v0.4.0-scope.md`; do not describe it as completed.
+- `provider_mode = "separate"` gives each client context a provider process of its
+  own. It is for clients that trust each other. Do not describe it as protection
+  between untrusted clients; see `doc/release/v0.4.0-scope.md`.
+- The front process never loads the provider and never interprets a call beyond the
+  context ID. Whatever clients share, such as limits and the audit log, is decided
+  there, and a call must not succeed without its audit record.
 - Preserve native semantics within the stated scope. A narrower testing scope
   does not authorize removing authorization checks or normalizing provider RVs.
 

@@ -64,6 +64,10 @@ sees wrapper outcomes, not raw native calls (§4):
   treat a trip or a recovery as atomic with the backend outcome
   that caused it.
 
+With `proxy.provider_mode = "separate"` this gate does not exist, because each
+client has a provider process of its own. The daemon is then `NOT_SERVING` when
+it cannot start such processes and none is waiting for a client.
+
 ## 4. What counts as unhealthy
 
 Classification lives in `classify_backend_outcome`

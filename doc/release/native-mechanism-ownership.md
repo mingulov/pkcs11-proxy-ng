@@ -12,7 +12,9 @@ untrusted clients or share a daemon/provider between independent domains.
 Restart the daemon and its provider instance before changing to an independent
 client or security domain. `[proxy] max_contexts = 1` is an admission guardrail,
 not a repair for isolation or residual native authentication state.
-Multi-client isolation is deferred to the [later scope](v0.4.0-scope.md).
+For many clients there is `provider_mode = "separate"`, in which each client has a
+provider process of its own; everything below then applies to each of these processes.
+See the [v0.4 scope](v0.4.0-scope.md).
 
 ## Supported deployment boundary
 
@@ -218,8 +220,8 @@ not a volatile-store reset or erasure boundary — even the same client
 must not depend on it to clear token state. The v0.2 scope is one
 logical client per daemon ("restart both before switching"), so no
 supported deployment shares a daemon across mutually untrusting
-clients; per-client backend-state teardown is a later-version
-multi-tenancy question (see the [v0.4.0 scope](v0.4.0-scope.md)). Locked by
+clients. With `provider_mode = "separate"` the provider process ends with the
+client, so a memory store ends with it, too. Locked by
 `memory_token_object_survives_client_restart_by_design`.
 
 The following ordering is mandatory. Existing transport authentication,
