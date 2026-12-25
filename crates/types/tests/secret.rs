@@ -223,8 +223,7 @@ fn wiping_owner_zeroes_full_allocation_before_deallocation() {
 
 #[test]
 fn manifest_classifies_every_bytes_and_string_field_exactly_once() {
-    let manifest: toml::Value = include_str!("../../proto/secret-fields.toml")
-        .parse()
+    let manifest: toml::Value = toml::from_str(include_str!("../../proto/secret-fields.toml"))
         .expect("secret-fields.toml must parse");
     assert_eq!(manifest.get("schema_version").and_then(toml::Value::as_integer), Some(1));
     assert_eq!(

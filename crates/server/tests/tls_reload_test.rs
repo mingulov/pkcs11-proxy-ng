@@ -17,6 +17,7 @@ use pkcs11_proxy_ng_types::{
 use rcgen::{ExtendedKeyUsagePurpose, Issuer, KeyPair};
 use support::mtls_fixture::{self, LeafCert, MtlsFixture, new_ca, new_leaf, write_file};
 use tempfile::TempDir;
+use tokio_rustls::rustls::crypto::ring;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, SupportedProtocolVersion};
 
@@ -43,13 +44,16 @@ fn rustls_client(files: &ClientTlsFiles) -> Arc<ClientConfig> {
     rustls_client_with(files, tokio_rustls::rustls::DEFAULT_VERSIONS)
 }
 
+#[expect(deprecated, reason = "the daemon uses ring too")]
 fn rustls_client_with(
     files: &ClientTlsFiles,
     versions: &[&'static SupportedProtocolVersion],
 ) -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from_pem_file(&files.ca_cert).unwrap()).unwrap();
-    let mut config = ClientConfig::builder_with_protocol_versions(versions)
+    let mut config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_protocol_versions(versions)
+        .unwrap()
         .with_root_certificates(roots)
         .with_client_auth_cert(
             vec![CertificateDer::from_pem_file(&files.client_cert).unwrap()],

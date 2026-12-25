@@ -535,7 +535,9 @@ fn parse_prost_generated(source: &str) -> (Vec<ProstMessage>, BTreeMap<String, V
                     state = State::Impl;
                 } else if line.starts_with("#[") {
                     assert!(
-                        line.starts_with("#[derive") || line == "#[repr(i32)]",
+                        line.starts_with("#[derive")
+                            || line == "#[repr(i32)]"
+                            || line == "#[allow(clippy::all)]",
                         "unexpected top-level attribute at generated line {at}: {trimmed:?}"
                     );
                 } else {

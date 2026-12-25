@@ -39,8 +39,8 @@ const EXPECTED_EXTRAS: &[&str] = &[
 ];
 
 fn secret_bearing_messages() -> BTreeSet<String> {
-    let manifest: toml::Value =
-        include_str!("../secret-fields.toml").parse().expect("secret-fields.toml must parse");
+    let manifest: toml::Value = toml::from_str(include_str!("../secret-fields.toml"))
+        .expect("secret-fields.toml must parse");
     let secret =
         manifest.get("secret").and_then(toml::Value::as_table).expect("missing [secret] table");
     let mut messages = BTreeSet::new();

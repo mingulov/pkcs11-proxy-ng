@@ -52,11 +52,11 @@ prost = "0.14"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+toml = "1"
 uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
 clap = { version = "4", features = ["derive", "env"] }
-libloading = "0.8"
+libloading = "0.9"
 cryptoki-sys = "0.5"
 nix = { version = "0.32", features = ["socket", "user", "fs", "mman", "signal"] }
 dashmap = "6"

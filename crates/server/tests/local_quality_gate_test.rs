@@ -546,7 +546,7 @@ const BANNED_TOKIO_FEATURES: &[&str] = &["full", "signal", "process", "rt-multi-
 /// `[dependencies.tokio]` sections) cannot evade the banned-feature
 /// scan. Unparseable manifests fail closed (reported, never skipped).
 fn tokio_manifest_violations(manifest_text: &str, member: &str) -> Vec<String> {
-    let manifest: toml::Value = match manifest_text.parse() {
+    let manifest: toml::Value = match toml::from_str(manifest_text) {
         Ok(value) => value,
         Err(err) => return vec![format!("{member}: manifest must parse as TOML: {err}")],
     };
@@ -582,7 +582,7 @@ fn tokio_manifest_violations(manifest_text: &str, member: &str) -> Vec<String> {
 /// cannot pull the server-only surface through the workspace. Parsed as
 /// TOML so a multi-line base declaration is scanned whole.
 fn workspace_tokio_base_violations(workspace_text: &str) -> Vec<String> {
-    let manifest: toml::Value = match workspace_text.parse() {
+    let manifest: toml::Value = match toml::from_str(workspace_text) {
         Ok(value) => value,
         Err(err) => return vec![format!("workspace Cargo.toml must parse as TOML: {err}")],
     };
@@ -807,7 +807,7 @@ fn dockerfile_test_references_current_workspace_crates() {
         let manifest_text =
             fs::read_to_string(&manifest).expect("crate Cargo.toml should be readable");
         let parsed_manifest: toml::Value =
-            manifest_text.parse().expect("crate Cargo.toml should be valid TOML");
+            toml::from_str(&manifest_text).expect("crate Cargo.toml should be valid TOML");
         let package_name = parsed_manifest
             .get("package")
             .and_then(|package| package.get("name"))

@@ -9,7 +9,7 @@ use std::path::Path;
 /// need a placeholder `_lib` that is never used for symbol lookup. The unix
 /// arm is the historical `dlopen(NULL)` self handle (null handle on static
 /// musl, where `dlopen` is unsupported — see below); the Windows arm is the
-/// process image handle (`GetModuleHandleExW(0, NULL, _)`, libloading 0.8.9).
+/// process image handle (`GetModuleHandleExW(0, NULL, _)`).
 #[cfg(any(test, feature = "native-owner-test-hooks"))]
 #[cfg(all(unix, not(target_env = "musl")))]
 pub(in crate::ffi) fn test_library_handle() -> libloading::Library {
@@ -35,6 +35,15 @@ pub(in crate::ffi) fn test_library_handle() -> libloading::Library {
 #[cfg(windows)]
 pub(in crate::ffi) fn test_library_handle() -> libloading::Library {
     libloading::os::windows::Library::this().expect("test process image handle").into()
+}
+
+/// The text of a loader error with its reason, for example the missing file.
+/// Since 0.9, libloading gives the reason only as the error's source.
+fn with_reason(error: &libloading::Error) -> String {
+    match std::error::Error::source(error) {
+        Some(reason) => format!("{error}: {reason}"),
+        None => error.to_string(),
+    }
 }
 
 /// Type alias for the `C_GetInterface` symbol signature.
@@ -79,7 +88,7 @@ impl FfiBackend {
             Ok(lib) => lib,
             Err(e) => {
                 permit.rollback_before_native();
-                return Err(format!("native module load failed: {e}"));
+                return Err(format!("native module load failed: {}", with_reason(&e)));
             }
         };
 
