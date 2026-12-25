@@ -287,7 +287,17 @@ async fn a_crash_touches_one_client_only() {
     assert_eq!(error, CkRv::CRYPTOKI_NOT_INITIALIZED);
     // The same connection can start again.
     a.initialize().await.expect("a new worker");
-    open_user_session(&mut a, slot, &pin, false).await.unwrap();
+    // The worker was started in advance. If it read SoftHSM2's token file while the
+    // logins above wrote it, it does not know the token or its PIN. The runbook says
+    // what to do.
+    let start = Instant::now();
+    while let Err(error) = open_user_session(&mut a, slot, &pin, false).await {
+        let half_read = ["CKR_TOKEN_NOT_RECOGNIZED", "CKR_USER_PIN_NOT_INITIALIZED"];
+        assert!(half_read.iter().any(|rv| error.contains(rv)), "{error}");
+        assert!(start.elapsed() < DEADLINE, "no worker knows the token");
+        a.finalize().await.unwrap();
+        a.initialize().await.expect("another worker");
+    }
 }
 
 #[tokio::test]
