@@ -64,6 +64,11 @@ pub(super) async fn login(
         }
     };
 
+    if super::super::service_utils::caller_has_gone() {
+        // It has given up while it waited: do not spend an attempt on its PIN.
+        return Err(Status::cancelled("the client has given up"));
+    }
+
     // W1-L6-25: authoritative resolve UNDER the slot lock. Close takes the
     // same lock around suspend, so a session closed between the pre-resolve
     // and here now resolves to None — fail cleanly instead of driving the

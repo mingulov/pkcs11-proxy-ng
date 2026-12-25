@@ -1,14 +1,15 @@
 use crate::server::slot_map::{BackendSlotId, VirtualSlotId};
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use tokio::sync::{mpsc, oneshot};
-use tonic::Status;
+use tonic::{Response, Status};
+use tracing::Instrument as _;
 
 use pkcs11_proxy_ng_types::*;
 
@@ -79,6 +80,33 @@ where
 
 pub(super) fn current_peer() -> Option<SocketAddr> {
     CURRENT_PEER.try_with(|peer| *peer).ok().flatten()
+}
+
+tokio::task_local! {
+    /// Set in [`detached`] calls. It has no owner once the client has given up.
+    static CALLER: Weak<()>;
+}
+
+/// Whether nobody waits for the answer of this [`detached`] call any longer.
+pub(super) fn caller_has_gone() -> bool {
+    CALLER.try_with(|caller| caller.strong_count() == 0).unwrap_or(false)
+}
+
+/// Run a call in a task of its own, so that it comes to its end although the
+/// client gives up (F1). The request's task-locals are published there again.
+pub(super) async fn detached<R, F>(call: F) -> Result<Response<R>, Status>
+where
+    R: Send + 'static,
+    F: Future<Output = Result<Response<R>, Status>> + Send + 'static,
+{
+    let caller = Arc::new(());
+    let call = CALLER.scope(Arc::downgrade(&caller), call);
+    let call = scope_context_operation(current_context_operation_guard(), call);
+    let call = scope_peer_admission(current_peer(), call);
+    match tokio::spawn(call.in_current_span()).await {
+        Ok(outcome) => outcome,
+        Err(error) => Err(Status::internal(format!("detached call failed: {error}"))),
+    }
 }
 
 /// Derive the per-principal quota key (W1-L7-02), shared by the

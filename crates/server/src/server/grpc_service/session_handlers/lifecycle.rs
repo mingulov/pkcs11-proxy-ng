@@ -1,5 +1,4 @@
 use crate::server::slot_map::BackendSlotId;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +17,7 @@ use super::super::super::handle_map::{BackendHandle, VirtualHandle};
 use super::super::authorization;
 use super::super::service_utils::{
     OpenSessionCompletionOwner, ck_rv_only, context_exists, current_context_operation_guard,
-    current_peer, login_lock_timeout, principal_quota_key, register_session_handle,
+    current_peer, detached, login_lock_timeout, principal_quota_key, register_session_handle,
     resolve_session, resolve_slot, scope_context_operation, scope_peer_admission, spawn_backend,
     spawn_backend_with_optional_timeout,
 };
@@ -181,30 +180,6 @@ pub(super) async fn open_session(
                 session_handle: 0,
             }))
         }
-    }
-}
-
-/// Run close completion (worker await + post-settle logout) detached from
-/// handler cancellation (F1): the spawned task owns the whole sequence to
-/// true completion, so dropping the handler future (tonic timeout, client
-/// disconnect) cannot skip the last-holder logout. The handler still awaits
-/// the task for its response — RV and `Status` semantics are unchanged;
-/// only a cancellation detaches, and the self-guarded logout then still
-/// runs. The request task-locals (peer, operation guard) are re-published
-/// inside so breaker admission and context pinning match the direct path.
-async fn await_close_completion_detached<R, F>(completion: F) -> Result<Response<R>, Status>
-where
-    R: Send + 'static,
-    F: Future<Output = Result<Response<R>, Status>> + Send + 'static,
-{
-    let peer = current_peer();
-    let guard = current_context_operation_guard();
-    let task = tokio::spawn(async move {
-        scope_peer_admission(peer, scope_context_operation(guard, completion)).await
-    });
-    match task.await {
-        Ok(outcome) => outcome,
-        Err(error) => Err(Status::internal(format!("close completion task failed: {error}"))),
     }
 }
 
@@ -379,7 +354,7 @@ pub(super) async fn close_session_with_timeout(
     let backend_task = Arc::clone(backend_ref);
     let ctx_id_owned = ctx_id.0.clone();
     let vh_raw = req.session_handle;
-    await_close_completion_detached(async move {
+    detached(async move {
         let result = spawn_backend_with_optional_timeout(timeout_override, operation).await?;
 
         let ck_rv = ck_rv_only(result);
@@ -526,7 +501,7 @@ pub(super) async fn close_all_sessions_with_timeout(
     let backend_task = Arc::clone(backend_ref);
     let ctx_id_owned = ctx_id.0.clone();
     let slot_id_raw = req.slot_id;
-    await_close_completion_detached(async move {
+    detached(async move {
         let (completed_tx, completed_rx) = oneshot::channel();
         let ck_rv = if backend_sessions.is_empty() {
             // Nothing runs: the batch is vacuously complete, so the
