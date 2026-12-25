@@ -43,8 +43,17 @@ fn cancelled_message_operations(flags: u64) -> Vec<MessageOperation> {
 /// `C_Login` does (`session.rs:177`) — W1-C1-03. The inner handler runs
 /// first, then the outcome is recorded; a rejected emit fails the call with
 /// `CKR_FUNCTION_FAILED` rather than confirming an unaudited security action
-/// (same accepted divergence as `C_Login`, ADR-0012).
+/// (same accepted divergence as `C_Login`, ADR-0012). It also comes to its end
+/// when the client gives up, like `C_Login`.
 pub(super) async fn login_user(
+    ctx: &HandlerContext,
+    request: Request<pkcs11_proxy_ng_proto::LoginUserRequest>,
+) -> Result<Response<pkcs11_proxy_ng_proto::LoginUserResponse>, Status> {
+    let ctx = ctx.clone();
+    super::service_utils::detached(async move { login_user_and_record(&ctx, request).await }).await
+}
+
+async fn login_user_and_record(
     ctx: &HandlerContext,
     request: Request<pkcs11_proxy_ng_proto::LoginUserRequest>,
 ) -> Result<Response<pkcs11_proxy_ng_proto::LoginUserResponse>, Status> {
@@ -150,6 +159,11 @@ async fn login_user_inner(
             }));
         }
     };
+
+    if super::service_utils::caller_has_gone() {
+        // It has given up while it waited: do not spend an attempt on its PIN.
+        return Err(Status::cancelled("the client has given up"));
+    }
 
     // W1-L6-25: authoritative resolve UNDER the slot lock, same as `C_Login`.
     // Close takes the same lock around suspend, so a session closed between
@@ -763,6 +777,33 @@ mod tests {
         .unwrap()
         .into_inner()
         .ck_rv
+    }
+
+    /// A client that gives up while another login holds the slot must not spend
+    /// an attempt on its PIN. The mock accepts only one login, so the second one
+    /// tells whether the abandoned one has reached it.
+    #[tokio::test]
+    async fn an_abandoned_login_that_waits_is_not_tried() {
+        let (ctx_mgr, _mock, backend, ctx_a, _ctx_b, session_a, _session_b, slot) =
+            setup_login_user().await;
+        let context = HandlerContext::for_test(&ctx_mgr, &backend);
+        let user = CkUserType::User as u64;
+        let held = ctx_mgr.slot_login_lock(slot).lock_owned().await;
+        let limit = Duration::from_millis(50);
+        let request = login_user_request(&ctx_a, session_a, user, b"1234");
+        tokio::time::timeout(limit, login_user(&context, request)).await.unwrap_err();
+        let request = Request::new(pkcs11_proxy_ng_proto::LoginRequest {
+            client_context_id: ctx_a.0.clone(),
+            session_handle: session_a.0,
+            user_type: user,
+            pin: Some(b"1234".to_vec()),
+        });
+        let login = crate::server::grpc_service::session::login(&context, request);
+        tokio::time::timeout(limit, login).await.unwrap_err();
+        drop(held);
+        tokio::time::sleep(limit).await;
+        let rv = login_user_rv(&ctx_mgr, &backend, &ctx_a, session_a, user, b"1234").await;
+        assert_eq!(rv, CkRv::OK.0, "an abandoned login has reached the provider");
     }
 
     /// W1-C1-02: a successful `C_LoginUser` must mint `LoginState` exactly

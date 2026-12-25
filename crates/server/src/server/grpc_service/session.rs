@@ -11,6 +11,7 @@ use super::super::auth::policy::TokenPolicy;
 use super::super::context_manager::{ClientContextId, ContextManager};
 use super::super::handle_map::VirtualHandle;
 use super::audit_events::emit_auth_event;
+use super::service_utils::detached;
 #[path = "session_handlers/auth.rs"]
 pub(super) mod auth;
 #[path = "session_handlers/lifecycle.rs"]
@@ -150,7 +151,17 @@ pub(super) async fn get_session_info(
     lifecycle::get_session_info(ctx_mgr, backend_ref, request).await
 }
 
+/// `C_Login`. A client that gives up must not keep a wrong PIN from being
+/// counted and recorded.
 pub(super) async fn login(
+    ctx: &HandlerContext,
+    request: Request<pkcs11_proxy_ng_proto::LoginRequest>,
+) -> Result<Response<pkcs11_proxy_ng_proto::LoginResponse>, Status> {
+    let ctx = ctx.clone();
+    detached(async move { login_and_record(&ctx, request).await }).await
+}
+
+async fn login_and_record(
     ctx: &HandlerContext,
     request: Request<pkcs11_proxy_ng_proto::LoginRequest>,
 ) -> Result<Response<pkcs11_proxy_ng_proto::LoginResponse>, Status> {
