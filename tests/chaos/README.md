@@ -13,9 +13,9 @@ Docker build context, which requires the checkout directory to be named
 ```bash
 # 1. Build the chaos daemon image (one-time):
 # 1. Build the daemon image, consumer runner, and test module:
-docker build --build-arg ALPINE_BUILD_IMAGE=alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0 \
+docker build --build-arg ALPINE_BUILD_IMAGE=alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
     -f packaging/alpine/Dockerfile.alpine \
-    -t pkcs11-proxy-ng:test-alpine3.23 .
+    -t pkcs11-proxy-ng:test-alpine3.25 .
 docker compose -f tests/consumers/docker-compose.yml --profile softhsm2 build consumer-shell
 (cd tests/r2_resilience/slow_backend && \
   docker run --rm -v "$PWD:/src" -w /src --entrypoint sh rust:1.94-alpine -c \

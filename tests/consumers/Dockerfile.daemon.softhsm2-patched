@@ -5,9 +5,9 @@
 # end: daemon's registry advertises it (via TOML overlay) AND the
 # backend actually performs the operation.
 
-FROM pkcs11-proxy-ng:test-alpine3.23 AS pkcs11ng
+FROM pkcs11-proxy-ng:test-alpine3.25 AS pkcs11ng
 
-FROM alpine:3.23 AS softhsm-builder
+FROM alpine:3.25 AS softhsm-builder
 
 RUN apk add --no-cache \
         bash build-base autoconf automake libtool pkgconf \
@@ -29,7 +29,7 @@ RUN sh autogen.sh \
  && make -j"$(nproc)" \
  && make install
 
-FROM alpine:3.23
+FROM alpine:3.25
 
 RUN apk add --no-cache bash opensc openssl libstdc++ sqlite-libs p11-kit
 

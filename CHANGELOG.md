@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Building from source needs Rust 1.89 or newer** (before: 1.88), because current
   dependencies need it. The published binaries are built with Rust 1.101.0.
+- The Alpine package recipe uses and supports Alpine 3.25. Before, it was tested with
+  3.22 and 3.23.
 - All dependencies are updated, among them `rustls`, `tokio`, `tonic`, `libloading` 0.9
   and `toml` 1.
 

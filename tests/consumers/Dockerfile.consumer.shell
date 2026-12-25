@@ -2,9 +2,9 @@
 # Bundles: pkcs11-tool (OpenSC), p11tool (GnuTLS), OpenSSL 3 + libp11
 # engine + libp11 provider, plus the shim.
 
-FROM pkcs11-proxy-ng:test-alpine3.23 AS pkcs11ng
+FROM pkcs11-proxy-ng:test-alpine3.25 AS pkcs11ng
 
-FROM alpine:3.23
+FROM alpine:3.25
 
 RUN apk add --no-cache \
         bash curl jq \

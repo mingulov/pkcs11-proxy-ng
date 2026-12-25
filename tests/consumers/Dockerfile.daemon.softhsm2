@@ -1,9 +1,9 @@
 # daemon image — SoftHSM2 stock backend.
 # Reuses the same pattern as tests/r2_resilience/Dockerfile.daemon.
 
-FROM pkcs11-proxy-ng:test-alpine3.23 AS pkcs11ng
+FROM pkcs11-proxy-ng:test-alpine3.25 AS pkcs11ng
 
-FROM alpine:3.23
+FROM alpine:3.25
 
 RUN apk add --no-cache softhsm opensc bash
 

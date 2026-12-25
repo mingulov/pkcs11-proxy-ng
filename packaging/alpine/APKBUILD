@@ -23,12 +23,10 @@ arch="x86_64"
 license="Apache-2.0 OR MIT"
 depends=""
 # protoc is required by tonic-prost-build (via the proto crate's
-# build.rs). protobuf-dev pulls in protoc on Alpine 3.22+.
-# cargo/rust are NOT listed: the Dockerfile installs a rustup-managed
-# toolchain so the build satisfies transitive dep MSRVs that Alpine's
-# stock cargo/rust would not (the workspace requires 1.89+, but
-# Alpine 3.22 ships 1.87). See doc/development.md for
-# the supported toolchain and MSRV checks.
+# build.rs). protobuf-dev pulls in protoc.
+# cargo/rust are NOT listed: the Dockerfile installs the pinned
+# rustup-managed toolchain. See doc/development.md for the supported
+# toolchain and MSRV checks.
 makedepends="protoc protobuf-dev python3"
 install="$pkgname-shim.post-install
         $pkgname-shim.post-deinstall

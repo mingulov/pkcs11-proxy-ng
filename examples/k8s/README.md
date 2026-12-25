@@ -59,9 +59,9 @@ expects the checkout directory to be named `pkcs11-proxy-ng`.
 ```bash
 # 1) Build the pkcs11-proxy-ng images.
 ( cd ../.. && \
-  docker build --build-arg ALPINE_BUILD_IMAGE=alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0 \
+  docker build --build-arg ALPINE_BUILD_IMAGE=alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
     -f packaging/alpine/Dockerfile.alpine \
-    -t pkcs11-proxy-ng:test-alpine3.23 . )
+    -t pkcs11-proxy-ng:test-alpine3.25 . )
 
 # 2) Build the runner image we use as the consumer-pod base.
 ( cd ../../tests/r2_resilience && docker compose build )

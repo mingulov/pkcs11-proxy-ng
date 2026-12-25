@@ -35,7 +35,7 @@ exclusive daemon services share a container name.
 
 ```bash
 docker build -f packaging/alpine/Dockerfile.alpine \
-  -t pkcs11-proxy-ng:test-alpine3.23 .
+  -t pkcs11-proxy-ng:test-alpine3.25 .
 for backend in softhsm2 softhsm2-patched nss p11kit kryoptic; do
   docker compose -f tests/consumers/docker-compose.yml --profile "$backend" build
 done

@@ -32,13 +32,13 @@ spec:
       terminationGracePeriodSeconds: 45
       containers:
         - name: daemon
-          # Runnable daemon image — Alpine 3.23 with the
+          # Runnable daemon image — Alpine 3.25 with the
           # pkcs11-proxy-ng-daemon APK and SoftHSM2 installed. Built
           # by the resilience fixture
           # (tests/r2_resilience/Dockerfile.daemon); kind operators
           # load it with `kind load docker-image
           # r2_resilience-daemon:latest --name <cluster>`. The
-          # carrier image `pkcs11-proxy-ng:test-alpine3.23` is
+          # carrier image `pkcs11-proxy-ng:test-alpine3.25` is
           # FROM scratch and not directly usable as a runtime
           # image. For your own deployment, build a runtime
           # variant from your distro of choice.

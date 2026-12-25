@@ -1,7 +1,7 @@
 # consumer image — Go-based PKCS#11 consumers.
 # Bundles: miekg/pkcs11 + ThalesGroup/crypto11 harnesses + the shim.
 
-FROM pkcs11-proxy-ng:test-alpine3.23 AS pkcs11ng
+FROM pkcs11-proxy-ng:test-alpine3.25 AS pkcs11ng
 
 FROM golang:1.25-alpine AS builder
 
@@ -17,7 +17,7 @@ RUN go mod tidy && go build -o /out/harness_miekg    ./cmd/miekg \
     && go build -o /out/harness_crypto11 ./cmd/crypto11 \
     && go build -o /out/harness_vendor   ./cmd/vendor
 
-FROM alpine:3.23
+FROM alpine:3.25
 
 RUN apk add --no-cache bash opensc libgcc
 

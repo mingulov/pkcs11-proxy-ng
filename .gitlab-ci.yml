@@ -77,21 +77,13 @@ workflow:
       docker push "${image_name}"
       echo "Carrier image pushed to: ${image_name}"
 
-# Phase-1 matrix: Alpine 3.22, Alpine 3.23, Amazon Linux 2023.
-# Older Alpine versions ship a Rust toolchain below the workspace
-# MSRV (1.89); they are intentionally not part of Phase 1.
+# Matrix: Alpine 3.25, Amazon Linux 2023. Older Alpine versions are not tested.
 
-alpine_3_22:
+alpine_3_25:
   extends: .alpine_build_template
   variables:
-    ALPINE_VERSION: "3.22"
-    ALPINE_BUILD_IMAGE: "alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8"
-
-alpine_3_23:
-  extends: .alpine_build_template
-  variables:
-    ALPINE_VERSION: "3.23"
-    ALPINE_BUILD_IMAGE: "alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0"
+    ALPINE_VERSION: "3.25"
+    ALPINE_BUILD_IMAGE: "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
 
 amazon_2023:
   extends: .amazon_build_template

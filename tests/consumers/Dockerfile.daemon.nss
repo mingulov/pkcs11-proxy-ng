@@ -3,9 +3,9 @@
 # crypto). It exposes a different mechanism set than SoftHSM2 (notably
 # fewer AES wrap modes, no SHA-3 by default, different DH/EC support).
 
-FROM pkcs11-proxy-ng:test-alpine3.23 AS pkcs11ng
+FROM pkcs11-proxy-ng:test-alpine3.25 AS pkcs11ng
 
-FROM alpine:3.23
+FROM alpine:3.25
 
 # NSS tooling: `certutil` initializes the NSS DB; `softokn3.so` is the
 # actual PKCS#11 module the daemon loads.
