@@ -8,17 +8,13 @@
 #   RUN --mount=type=bind,from=pkcs11ng,source=/apk,target=/apk \
 #       apk --no-cache add --allow-untrusted --repository /apk pkcs11-proxy-ng-shim
 #
-# Supported base images for Phase 1: Alpine 3.22 and 3.23, pinned via
-# ALPINE_BUILD_IMAGE below. Older Alpine releases ship a Rust toolchain
-# below the workspace MSRV (1.89) — the matrix is intentionally narrow.
+# Supported base image: Alpine 3.25. Older versions are not tested; to try
+# one, pass its image as ALPINE_BUILD_IMAGE.
 
-# Deferred T22 F6: base pinned by digest (tag kept for readability; the
-# digest is what Docker pulls). Supported values: the 3.22 and 3.23
-# digests (resolved live 2026-09-22); CI passes the version-matching
-# image per job (.gitlab-ci.yml). Local 3.22 builds override with
-# --build-arg ALPINE_BUILD_IMAGE=alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8.
-# Re-pin with the registry's current digests when moving Alpine versions.
-ARG ALPINE_BUILD_IMAGE=alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0
+# The base is pinned by digest (the digest is what Docker pulls; the tag is
+# for readers). CI passes the same image (.gitlab-ci.yml). Pin the current
+# digest of the registry when moving to another Alpine version.
+ARG ALPINE_BUILD_IMAGE=alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 ARG READY_IMAGE=scratch
 
 # Build metadata — supplied by CI (or auto-derived in the build stage).
@@ -29,10 +25,9 @@ ARG GIT_COMMIT=unknown
 
 FROM ${ALPINE_BUILD_IMAGE} AS buildapk
 
-# Install build tooling. cargo/rust come from rustup rather than
-# Alpine packages so the toolchain is uniform across the matrix and
-# new enough for the workspace's transitive dependency MSRVs (Alpine
-# 3.22 stock rust is 1.87, but the workspace requires 1.89+). See doc/development.md for the supported toolchain.
+# Install build tooling. cargo/rust come from rustup rather than Alpine
+# packages, so that all packages are built with the same compiler. See
+# doc/development.md for the supported toolchain.
 # The toolchain version is pinned (RUST_TOOLCHAIN) and the
 # rustup-init binary is SHA-verified (RUSTUP_VERSION + RUSTUP_SHA256_*).
 ENV RUSTUP_HOME=/usr/local/rustup

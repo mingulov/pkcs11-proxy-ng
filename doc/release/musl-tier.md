@@ -45,4 +45,4 @@ scripts/run-musl-test.sh --build-only  # build and file checks only
 
 `MUSL_MODE=host` uses a host musl toolchain for the build; the Alpine stage
 still uses Docker. `MUSL_KEEP_STAGE=1` retains staged artifacts, and
-`MUSL_ALPINE_VER` selects the Alpine image (default `3.23`).
+`MUSL_ALPINE_VER` selects the Alpine image (default `3.25`).

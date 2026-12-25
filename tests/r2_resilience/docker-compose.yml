@@ -11,7 +11,7 @@
 # poke that endpoint to add/remove `toxics`.
 #
 # Usage:
-#   docker build -f packaging/alpine/Dockerfile.alpine -t pkcs11-proxy-ng:test-alpine3.23 .
+#   docker build -f packaging/alpine/Dockerfile.alpine -t pkcs11-proxy-ng:test-alpine3.25 .
 #   docker compose -f tests/r2_resilience/docker-compose.yml build
 #   docker compose -f tests/r2_resilience/docker-compose.yml up -d
 #   docker compose -f tests/r2_resilience/docker-compose.yml exec runner /scenarios/run_scenario.sh <N>  # 1..6
@@ -24,7 +24,7 @@
 # The runner image is built once from tests/r2_resilience/Dockerfile.runner;
 # the daemon and SoftHSM2 share a small alpine-based image built from
 # tests/r2_resilience/Dockerfile.daemon. Both images install musl-built
-# APKs from the separately built pkcs11-proxy-ng:test-alpine3.23 carrier
+# APKs from the separately built pkcs11-proxy-ng:test-alpine3.25 carrier
 # image; see packaging/alpine/Dockerfile.alpine.
 
 services:

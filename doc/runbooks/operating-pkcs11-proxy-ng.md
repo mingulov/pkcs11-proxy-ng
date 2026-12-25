@@ -66,18 +66,18 @@ provide your own runtime image and manifests.
 ```bash
 # 1) Package the daemon and provider in a runnable image and publish it.
 #    Dockerfile.alpine produces APKs only; it is not the runtime image.
-docker build --build-arg ALPINE_BUILD_IMAGE=alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0 \
+docker build --build-arg ALPINE_BUILD_IMAGE=alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
   -f packaging/alpine/Dockerfile.alpine \
-  -t pkcs11-proxy-ng:test-alpine3.23 .
+  -t pkcs11-proxy-ng:test-alpine3.25 .
 docker build -f "<your-runtime-Dockerfile>" \
-  -t "<registry>/pkcs11-proxy-ng:<version>-alpine3.23" .
-docker push "<registry>/pkcs11-proxy-ng:<version>-alpine3.23"
+  -t "<registry>/pkcs11-proxy-ng:<version>-alpine3.25" .
+docker push "<registry>/pkcs11-proxy-ng:<version>-alpine3.25"
 
 # 2) Apply the reference manifests (or your Helm overlay), pointed at
 #    the image you just published.
 kubectl apply -f examples/k8s/
 kubectl -n pkcs11-proxy-demo set image deploy/daemon \
-  "daemon=<registry>/pkcs11-proxy-ng:<version>-alpine3.23"
+  "daemon=<registry>/pkcs11-proxy-ng:<version>-alpine3.25"
 
 # 3) Edit the ConfigMap to point at your backend module.
 kubectl -n pkcs11-proxy-demo edit configmap daemon-config
@@ -96,7 +96,7 @@ use demo credentials and unauthenticated TCP.
 
 ```bash
 # 1) Bump the image tag in the daemon Deployment.
-kubectl -n "<ns>" set image "deploy/<daemon-deploy>" "daemon=<registry>/pkcs11-proxy-ng:<new-version>-alpine3.23"
+kubectl -n "<ns>" set image "deploy/<daemon-deploy>" "daemon=<registry>/pkcs11-proxy-ng:<new-version>-alpine3.25"
 
 # 2) Watch the rolling update.
 kubectl -n "<ns>" rollout status "deploy/<daemon-deploy>"
@@ -1136,7 +1136,7 @@ beyond that is deferred, not part of v0.2.
 ### Unpinned provider-matrix fixtures (accepted residual)
 
 `tests/consumers/Dockerfile.daemon.kryoptic` builds from unpinned
-`alpine:3.23` bases, an unhashed kryoptic checkout, an unhashed
+`alpine:3.25` bases, an unhashed kryoptic checkout, an unhashed
 OpenSSL source pull, and an unlocked rustup stable toolchain: the
 image is not reproducible and makes no release claim. It is a
 provider-matrix test fixture only. Fixture pinning is separate,

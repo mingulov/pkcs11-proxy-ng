@@ -2,9 +2,9 @@
 # OpenJDK 17 ships a built-in PKCS11 provider that loads a native
 # module via a config file. We point it at the shim.
 
-FROM pkcs11-proxy-ng:test-alpine3.23 AS pkcs11ng
+FROM pkcs11-proxy-ng:test-alpine3.25 AS pkcs11ng
 
-FROM alpine:3.23
+FROM alpine:3.25
 
 RUN apk add --no-cache bash opensc openjdk17-jdk libgcc
 

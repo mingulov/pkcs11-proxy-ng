@@ -1074,7 +1074,7 @@ jobs:
             esac
             docker run --rm \
               -v "${{ runner.temp }}/apk-smoke/apk:/apk:ro" \
-              "alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0" \
+              "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e" \
               sh -eu -c "apk --no-cache add --allow-untrusted --repository /apk $pkg && test -e $expect && apk del $pkg && test ! -e $expect"
           done
 
@@ -1090,7 +1090,7 @@ jobs:
             -v "${{ runner.temp }}/apk-smoke/apk:/apk:ro" \
             -v "$GITHUB_WORKSPACE/scripts:/smoke-scripts:ro" \
             -v "${{ runner.temp }}/apk-smoke/work:/smoke-work" \
-            "alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0" \
+            "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e" \
             sh -eu -c 'apk --no-cache add --allow-untrusted --repository /apk pkcs11-proxy-ng-shim pkcs11-proxy-ng-daemon pkcs11-proxy-ng-cli pkcs11-proxy-ng-compat && apk --no-cache add softhsm opensc python3 && python3 /smoke-scripts/ci-package-smoke.py installed-verify --daemon /usr/bin/pkcs11-proxy-ng --shim /usr/lib/pkcs11/libpkcs11_proxy_ng_shim.so --cli /usr/bin/pkcs11-proxy-ng-cli --expected-hashes /apk/payload-hashes.json --record-out /smoke-work/installed-hashes.json && python3 /smoke-scripts/ci-package-smoke.py installed-smoke --daemon /usr/bin/pkcs11-proxy-ng --shim /usr/lib/pkcs11/libpkcs11_proxy_ng_shim.so --cli /usr/bin/pkcs11-proxy-ng-cli --workdir /smoke-work --template /etc/pkcs11-proxy-ng/proxy.toml.default'
 
       - name: Fix smoke workdir ownership for upload
@@ -1101,7 +1101,7 @@ jobs:
           # upload below (runner user) fails EACCES on root-owned files.
           docker run --rm \
             -v "${{ runner.temp }}/apk-smoke/work:/smoke-work" \
-            "alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0" \
+            "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e" \
             sh -c 'chmod -R a+rwX /smoke-work'
 
       - name: Upload APK smoke evidence

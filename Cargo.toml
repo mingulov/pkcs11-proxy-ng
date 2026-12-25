@@ -22,10 +22,7 @@ edition = "2024"
 # the changelog.
 #
 # Distribution matrix (see AGENTS.md §5):
-#   * Alpine 3.23  — stock rustc ≥ 1.91. Supported; CI uses rustup-managed
-#                    stable uniformly across the Alpine matrix.
-#   * Alpine 3.22  — stock rustc 1.87. Supported via the rustup-managed
-#                    toolchain because stock Rust is below MSRV.
+#   * Alpine 3.25  — packages are built with the rustup-managed stable.
 #   * Amazon Linux 2023 — stock rustc ~1.86. Below MSRV; users must
 #                    install Rust via rustup or vendor toolchain.
 # If a supported build target's stock Rust is older than 1.89, use a

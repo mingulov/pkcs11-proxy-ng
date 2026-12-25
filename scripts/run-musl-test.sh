@@ -50,7 +50,7 @@
 #                      (default: fresh mktemp dir, removed afterwards
 #                      unless MUSL_KEEP_STAGE=1)
 #   MUSL_KEEP_STAGE    1 keeps the staged artifacts for inspection
-#   MUSL_ALPINE_VER    Alpine version for the proof stage (default: 3.23)
+#   MUSL_ALPINE_VER    Alpine version for the proof stage (default: 3.25)
 #
 # The docker build mounts the workspace read-only and keeps all build
 # output in containers/volumes, so the host tree is never dirtied.
@@ -61,7 +61,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="x86_64-unknown-linux-musl"
 IMAGE="${MUSL_IMAGE:-pkcs11-proxy-ng-musl}"
 MODE="${MUSL_MODE:-auto}"
-ALPINE_VER="${MUSL_ALPINE_VER:-3.23}"
+ALPINE_VER="${MUSL_ALPINE_VER:-3.25}"
 
 build_only=0
 quick=0
