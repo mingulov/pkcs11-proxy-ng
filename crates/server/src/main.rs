@@ -23,6 +23,11 @@ struct Args {
     /// FOLLOWUP-env-var-cli-help.
     #[arg(long)]
     print_env_vars: bool,
+
+    /// Serve one client of the daemon that started this process. Only the
+    /// daemon itself uses it, with `proxy.provider_mode = "separate"`.
+    #[arg(long, hide = true)]
+    worker: bool,
 }
 
 /// Wait for either SIGINT (ctrl-c) or SIGTERM, then log and return.
@@ -286,12 +291,12 @@ fn load_backend(config: &config::DaemonConfig) -> Result<Backend, server::shutdo
 async fn build_service(
     config: &config::DaemonConfig,
     backend: &Backend,
+    registry_source: MechanismRegistrySource,
     audit_sink: Option<server::audit::AuditSink>,
 ) -> Result<
     (
         pkcs11_proxy_ng_proto::Pkcs11ProxyServer<server::grpc_service::Pkcs11ProxyService>,
         Arc<server::context_manager::ContextManager>,
-        MechanismRegistrySource,
     ),
     server::shutdown::ShutdownError,
 > {
@@ -331,10 +336,7 @@ async fn build_service(
         }
     }
 
-    // Load mechanism registry from configured file (or embedded default).
     // Logged so the operator can see the served revision at startup.
-    let registry_source = MechanismRegistrySource::load(config.mechanisms.config_path.as_deref())
-        .map_err(|e| format!("Mechanism registry load failed: {e}"))?;
     {
         // W1-C3-26: fail closed with a startup error, never a panic
         // (the lock is freshly constructed here, so poison is
@@ -385,7 +387,7 @@ async fn build_service(
         .max_decoding_message_size(config.proxy.max_message_bytes)
         .max_encoding_message_size(config.proxy.max_message_bytes);
 
-    Ok((grpc_service, context_manager, registry_source))
+    Ok((grpc_service, context_manager))
 }
 
 /// Apply the configured transport concurrency limits to a tonic server
@@ -523,6 +525,31 @@ async fn reload_registry_on_blocking_pool(
         .map_err(|e| format!("mechanism registry reload task failed: {e}"))?
 }
 
+/// Reload the mechanism registry and log the outcome. Returns whether it is new.
+#[cfg(unix)]
+async fn reload_mechanisms(source: &MechanismRegistrySource) -> bool {
+    match reload_registry_on_blocking_pool(source).await {
+        Ok(payload) => {
+            tracing::info!(
+                revision = %payload.revision,
+                discovery_mode = %payload.discovery_mode,
+                parameterless = payload.parameterless.len(),
+                param_shapes = payload.params.len(),
+                "mechanism registry reloaded"
+            );
+            true
+        }
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                config_path = ?source.config_path(),
+                "mechanism registry reload failed; retaining previous registry"
+            );
+            false
+        }
+    }
+}
+
 /// Reload the TLS files on the blocking pool and log the outcome.
 #[cfg(unix)]
 async fn reload_tls(tls: Option<&ListenerTls>) {
@@ -541,33 +568,17 @@ async fn reload_tls(tls: Option<&ListenerTls>) {
 
 #[cfg(unix)]
 fn spawn_sighup_handler(registry_source: MechanismRegistrySource, tls: Option<ListenerTls>) {
+    // Before anything is served: until then the signal ends the process.
+    let mut sighup = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "failed to install SIGHUP handler");
+            return;
+        }
+    };
     tokio::spawn(async move {
-        let mut sighup = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-        {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to install SIGHUP handler");
-                return;
-            }
-        };
         while sighup.recv().await.is_some() {
-            let reload_registry = async {
-                match reload_registry_on_blocking_pool(&registry_source).await {
-                    Ok(payload) => tracing::info!(
-                        revision = %payload.revision,
-                        discovery_mode = %payload.discovery_mode,
-                        parameterless = payload.parameterless.len(),
-                        param_shapes = payload.params.len(),
-                        "mechanism registry reloaded"
-                    ),
-                    Err(e) => tracing::error!(
-                        error = %e,
-                        config_path = ?registry_source.config_path(),
-                        "mechanism registry reload failed; retaining previous registry"
-                    ),
-                }
-            };
-            tokio::join!(reload_registry, reload_tls(tls.as_ref()));
+            tokio::join!(reload_mechanisms(&registry_source), reload_tls(tls.as_ref()));
         }
     });
 }
@@ -654,9 +665,28 @@ fn fallible_main() -> Result<(), server::shutdown::ShutdownError> {
 
     // W1-L2-07: pin daemon pages against swap when permitted; denial is
     // loud but never fatal.
-    report_memory_lock(&lock_process_memory());
+    let locked = lock_process_memory();
+    // Once is enough: for the workers it is the same as for the front process.
+    if !args.worker {
+        report_memory_lock(&locked);
+    }
 
-    let config = config::DaemonConfig::load(&args.config)?;
+    #[cfg(unix)]
+    if args.worker {
+        // Shown by `ps` and `top` instead of the name of the link it runs from.
+        #[cfg(target_os = "linux")]
+        let _ = std::fs::write("/proc/self/comm", env!("CARGO_PKG_NAME"));
+        let (link, start) = server::separate::Inherited::take()?;
+        let config = config::DaemonConfig::for_worker(&start.config, &args.config)?;
+        let mechanisms = MechanismRegistrySource::given(
+            start.mechanisms.into_owned(),
+            config.mechanisms.config_path.as_deref(),
+        );
+        let main = async_main(&config, mechanisms, Some(link));
+        return run(&config, Some(WORKER_THREADS), main);
+    }
+
+    let (config, text) = config::DaemonConfig::load_with_text(&args.config)?;
     validate_runtime_listener_support(&config)?;
     // Hook-gated control plane (C3M.6 row 18): fail closed BEFORE backend
     // load. Validating after the load (TO26b negative-leg finding) drops
@@ -665,12 +695,36 @@ fn fallible_main() -> Result<(), server::shutdown::ShutdownError> {
     // the message intact and never touches provider code.
     server::validate_test_hooks_config(&config).map_err(std::io::Error::other)?;
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .max_blocking_threads(config.proxy.max_blocking_threads)
-        .build()?;
+    let mechanisms = MechanismRegistrySource::load(config.mechanisms.config_path.as_deref())
+        .map_err(|e| startup_err(format!("Mechanism registry load failed: {e}")))?;
 
-    let outcome = runtime.block_on(async_main(config));
+    if config.proxy.provider_mode == config::ProviderMode::Separate {
+        #[cfg(unix)]
+        return run(&config, None, front_main(&config, text, args.config, mechanisms));
+        #[cfg(not(unix))]
+        return Err(startup_err("proxy.provider_mode = \"separate\" is not supported on this OS"));
+    }
+    let _ = text;
+    run(&config, None, async_main(&config, mechanisms, None))
+}
+
+/// Threads of a worker for asynchronous tasks. It serves only one client.
+#[cfg(unix)]
+const WORKER_THREADS: usize = 2;
+
+fn run(
+    config: &config::DaemonConfig,
+    threads: Option<usize>,
+    main: impl std::future::Future<Output = Result<(), server::shutdown::ShutdownError>>,
+) -> Result<(), server::shutdown::ShutdownError> {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    if let Some(threads) = threads {
+        builder.worker_threads(threads);
+    }
+    let runtime =
+        builder.enable_all().max_blocking_threads(config.proxy.max_blocking_threads).build()?;
+
+    let outcome = runtime.block_on(main);
     // T10: `async_main` returning does NOT prove process exit — a bare
     // runtime drop waits forever for blocking threads. Bound the
     // teardown join (healthy shutdown leaves no running workers) and
@@ -679,20 +733,365 @@ fn fallible_main() -> Result<(), server::shutdown::ShutdownError> {
     outcome
 }
 
-async fn async_main(config: config::DaemonConfig) -> Result<(), server::shutdown::ShutdownError> {
-    validate_runtime_listener_support(&config)?;
+#[cfg(unix)]
+type Link = server::separate::Inherited;
+/// There are no workers.
+#[cfg(not(unix))]
+type Link = std::convert::Infallible;
+
+/// Warn about listeners that let everybody in.
+fn warn_about_open_listeners(config: &config::DaemonConfig) {
+    // Loud one-time warning if TCP listener is running without auth
+    // (the design's default for SaaS deployments behind external
+    // network protection). Stays visible in operator log scans.
+    if let Some(tcp) = config.listener.remote.as_ref()
+        && matches!(tcp.auth, config::TcpAuthMode::None)
+        && tcp.allow_insecure_tcp
+    {
+        tracing::warn!(
+            bind = %tcp.bind,
+            "listening on tcp without authentication; relying on external network \
+             protection (k8s NetworkPolicy / VPC). do not use in untrusted networks."
+        );
+    }
+
+    // Loud one-time warning if the Unix listener runs without peer-credential
+    // auth (requires the explicit allow_insecure_unix opt-in to even start).
+    if let Some(local) = config.listener.local.as_ref()
+        && matches!(local.auth, config::UnixAuthMode::None)
+        && local.allow_insecure_unix
+    {
+        tracing::warn!(
+            path = %local.path.display(),
+            "listening on unix socket without peer-credential authentication; every \
+             local user can reach every token. only for trusted single-user hosts."
+        );
+    }
+}
+
+type ShutdownChannel = (
+    tokio::sync::watch::Sender<Option<server::shutdown::ShutdownReason>>,
+    tokio::sync::watch::Receiver<Option<server::shutdown::ShutdownReason>>,
+);
+
+fn shutdown_on_signal() -> ShutdownChannel {
+    // One shutdown reason fans out to every listener via a watch channel
+    // so the TCP and Unix listeners shut down together on SIGINT/SIGTERM
+    // (or on a stuck-call trip from the eviction task, which shares this
+    // channel first-wins with the signal below).
+    let (shutdown_tx, shutdown_rx) =
+        tokio::sync::watch::channel(None::<server::shutdown::ShutdownReason>);
+    tokio::spawn({
+        let shutdown_tx = shutdown_tx.clone();
+        async move {
+            shutdown_signal().await;
+            shutdown_tx.send_modify(|reason| {
+                if reason.is_none() {
+                    *reason = Some(server::shutdown::ShutdownReason::Signal);
+                }
+            });
+        }
+    });
+    (shutdown_tx, shutdown_rx)
+}
+
+/// Open every configured listener for `routes`.
+async fn bind_listeners(
+    config: &config::DaemonConfig,
+    listener_tls: Option<ListenerTls>,
+    routes: tonic::service::Routes,
+    connections: Arc<server::connection_state::ConnectionRegistry>,
+    shutdown_rx: &tokio::sync::watch::Receiver<Option<server::shutdown::ShutdownReason>>,
+    calls: &server::active_calls::ActiveCalls,
+) -> Result<Vec<server::shutdown::ServeFuture>, server::shutdown::ShutdownError> {
+    // Bind every configured listener *before* flipping Health/SERVING. The
+    // consumer matrix surfaced a race where shim consumers saw the gRPC health
+    // probe report SERVING but their connect was refused because tonic hadn't
+    // bound yet. Binding here makes the SERVING flip below truthful: by the
+    // time external probes can see it, accept() is already running.
+    let mut serve_futures: Vec<server::shutdown::ServeFuture> = Vec::new();
+
+    // TCP listener (mTLS / insecure-tcp), when [listener.remote] is configured.
+    if let Some(ref tcp_cfg) = config.listener.remote {
+        let addr: std::net::SocketAddr = tcp_cfg.bind.parse().map_err(startup_err)?;
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let local_addr = listener.local_addr().unwrap_or(addr);
+        let router = server_builder(config)
+            .layer(calls.clone())
+            .layer(server::trace_id::TraceIdLayer)
+            // ADR-0013 pre-decode validation inside the trace layer so
+            // rejections inherit the request_id span. First `.layer()` is
+            // outermost: trace wraps validation wraps the routes.
+            .layer(server::protected_decode::ProtectedDecodeLayer::new(
+                config.proxy.max_message_bytes,
+            ))
+            .add_routes(routes.clone());
+        // Track each accepted connection in the shared registry
+        // (per-connection group, TCP peer key below): the tracked
+        // stream releases its group on drop, so contexts bound to
+        // it become transport-dead exactly when the connection
+        // dies. A connection whose peer address is unavailable is
+        // peerless — nothing is registered and its contexts bind
+        // `None` (never transport-dead); there is no fallback key,
+        // because the request side can never produce one either.
+        let connection_registry = connections.clone();
+        let end = calls.end_after(shutdown_rx.clone());
+        let incoming = {
+            use tokio_stream::StreamExt as _;
+            tcp_incoming(listener, config).map(move |item| {
+                item.map(|stream| {
+                    let peer_key = stream
+                        .peer_addr()
+                        .ok()
+                        .map(pkcs11_proxy_ng::server::connection_state::tcp_peer_key);
+                    pkcs11_proxy_ng::server::connection_state::TrackedStream::new(
+                        server::active_calls::Ending::new(stream, end.clone()),
+                        connection_registry.clone(),
+                        peer_key,
+                    )
+                })
+            })
+        };
+        let shutdown = server::shutdown::listener_shutdown(shutdown_rx.clone());
+        tracing::info!(addr = %local_addr, auth = ?tcp_cfg.auth, "listening on tcp");
+        serve_futures.push(match listener_tls {
+            Some(tls) => {
+                Box::pin(router.serve_with_incoming_shutdown(tls_incoming(incoming, tls), shutdown))
+            }
+            None => Box::pin(router.serve_with_incoming_shutdown(incoming, shutdown)),
+        });
+    }
+
+    // Unix-domain-socket listener (peer-cred / none), when [listener.local] is
+    // configured. No TLS: SO_PEERCRED is the local-IPC authentication (ADR-0005).
+    // Not compiled on non-Unix hosts — validate_runtime_listener_support has
+    // already rejected a [listener.local] config there.
+    #[cfg(unix)]
+    if let Some(ref uds_cfg) = config.listener.local {
+        let listener = server::transport::bind_unix_listener(&uds_cfg.path)?;
+        let router = server_builder(config)
+            .layer(calls.clone())
+            .layer(server::trace_id::TraceIdLayer)
+            // ADR-0013 pre-decode validation (see the TCP listener above for
+            // the layer-order rationale).
+            .layer(server::protected_decode::ProtectedDecodeLayer::new(
+                config.proxy.max_message_bytes,
+            ))
+            .add_routes(routes.clone());
+        // Tracked connections as on TCP, except UDS groups are
+        // per-process (peer key: peer pid). A connection whose
+        // peer pid is unavailable is peerless — nothing is
+        // registered and its contexts bind `None` (never
+        // transport-dead); there is no socket-path fallback key,
+        // because the request side can never produce one either.
+        let connection_registry = connections.clone();
+        let end = calls.end_after(shutdown_rx.clone());
+        let incoming = {
+            use tokio_stream::StreamExt as _;
+            tokio_stream::wrappers::UnixListenerStream::new(listener).map(move |item| {
+                item.map(|stream| {
+                    let cred = stream.peer_cred().ok();
+                    let peer_key =
+                        pkcs11_proxy_ng::server::connection_state::uds_peer_key(cred.as_ref());
+                    pkcs11_proxy_ng::server::connection_state::TrackedStream::new(
+                        server::active_calls::Ending::new(stream, end.clone()),
+                        connection_registry.clone(),
+                        peer_key,
+                    )
+                })
+            })
+        };
+        let shutdown = server::shutdown::listener_shutdown(shutdown_rx.clone());
+        tracing::info!(path = %uds_cfg.path.display(), auth = ?uds_cfg.auth, "listening on unix socket");
+        serve_futures.push(Box::pin(router.serve_with_incoming_shutdown(incoming, shutdown)));
+    }
+    Ok(serve_futures)
+}
+
+/// End a worker when its client has finished or its lease has expired.
+#[cfg(unix)]
+async fn end_with_client(
+    contexts: Arc<server::context_manager::ContextManager>,
+    shutdown: tokio::sync::watch::Sender<Option<server::shutdown::ShutdownReason>>,
+) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    while contexts.total_contexts_removed() == 0 {
+        tick.tick().await;
+    }
+    shutdown.send_if_modified(|reason| {
+        let first = reason.is_none();
+        reason.get_or_insert(server::shutdown::ShutdownReason::ClientGone);
+        first
+    });
+}
+
+/// The least time that the workers get to end when the daemon stops.
+#[cfg(unix)]
+const WORKERS_END: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The front process of `provider_mode = "separate"`.
+#[cfg(unix)]
+async fn front_main(
+    config: &config::DaemonConfig,
+    text: String,
+    config_path: std::path::PathBuf,
+    mechanisms: MechanismRegistrySource,
+) -> Result<(), server::shutdown::ShutdownError> {
+    use server::separate::{Front, Launcher};
+    use std::time::Duration;
+
+    let audit = server::audit::spawn_managed_audit_sink(&config.audit)
+        .map_err(|e| startup_err(format!("audit sink failed to initialise: {e}")))?;
+    let (mut health_reporter, health_service) = tonic_health::server::health_reporter();
+    health::set_not_serving(&mut health_reporter).await;
+    server::rate_limit::configure(
+        Duration::from_secs(config.proxy.rate_limit_window_secs),
+        config.proxy.rate_limit_get_backend_interfaces,
+    );
+    server::rate_quota::configure(&config.rate_limit);
+    warn_about_open_listeners(config);
+    let listener_tls = match config.listener.remote.as_ref() {
+        Some(tcp) => ListenerTls::load(tcp).map_err(std::io::Error::other)?,
+        None => None,
+    };
+
+    let grace = Duration::from_secs(config.proxy.shutdown_grace_secs);
+    let (ended_tx, ended) = tokio::sync::mpsc::unbounded_channel();
+    let launcher = Launcher::new(
+        text,
+        config_path,
+        mechanisms.clone(),
+        Duration::from_secs(config.proxy.startup_timeout_secs),
+        grace + Duration::from_secs(5),
+        ended_tx,
+    );
+    let connections = server::connection_state::ConnectionRegistry::new();
+    let front = Front::new(
+        launcher,
+        config.proxy.max_contexts,
+        Duration::from_secs(config.proxy.lease_seconds),
+        connections.clone(),
+        config.listener.remote.as_ref().map_or(config::TcpAuthMode::None, |tcp| tcp.auth),
+        config.listener.local.as_ref().map_or(config::UnixAuthMode::PeerCred, |uds| uds.auth),
+        audit.as_ref().map(|audit| audit.sink.clone()),
+        Duration::from_secs(config.proxy.login_lock_timeout_secs),
+        config.auth.anonymous_principal.clone(),
+    );
+    // A provider that does not load stops the daemon here.
+    front.refill(1).await?;
+
+    let (_shutdown_tx, shutdown_rx) = shutdown_on_signal();
+    let calls = server::active_calls::ActiveCalls::default();
+    let routes = tonic::service::Routes::new(health_service).add_service(front.clone());
+    let serving =
+        bind_listeners(config, listener_tls.clone(), routes, connections, &shutdown_rx, &calls)
+            .await?;
+    spawn_front_sighup_handler(front.clone(), mechanisms, listener_tls);
+    let metrics_socket = config.resilience.metrics_socket.clone();
+    let ask_for_metrics = metrics_socket.is_some();
+    if let Some(path) = metrics_socket {
+        let front = front.clone();
+        tracing::info!(path = %path.display(), "resilience metrics endpoint bound");
+        server::resilience::spawn_metrics_endpoint_for(path, move || front.clone().metrics())
+            .await
+            .map_err(startup_err)?;
+    }
+    let interval = Duration::from_secs(config.proxy.eviction_interval_secs);
+    let (ready, mut is_ready) = tokio::sync::watch::channel(true);
+    let maintenance = tokio::spawn(front.clone().maintain(ended, interval, ask_for_metrics, ready));
+    health::set_serving(&mut health_reporter).await;
+    tokio::spawn(async move {
+        while is_ready.changed().await.is_ok() {
+            if *is_ready.borrow_and_update() {
+                health::set_serving(&mut health_reporter).await;
+            } else {
+                health::set_not_serving(&mut health_reporter).await;
+            }
+        }
+    });
+    tracing::info!(max_clients = config.proxy.max_contexts, "a provider process for each client");
+
+    let signal = server::shutdown::listener_shutdown(shutdown_rx);
+    let (served, start) = server::shutdown::serve_with_grace(serving, signal, grace).await;
+    maintenance.abort();
+    if let Some(local) = &config.listener.local {
+        let _ = std::fs::remove_file(&local.path);
+    }
+    // Even after the grace, a worker needs a moment to finalize its provider.
+    let deadline = (start + grace).max(std::time::Instant::now() + WORKERS_END);
+    front.stop(deadline.into()).await;
+    if let Some(audit) = audit
+        && let Err(e) = audit.shutdown.shutdown(audit.sink, Duration::from_secs(5)).await
+    {
+        tracing::error!(error = %e, "audit shutdown on daemon stop failed");
+    }
+    if let Some(Err(e)) = served {
+        return Err(startup_err(format!("serve failed: {e}")));
+    }
+    tracing::info!("Daemon stopped");
+    Ok(())
+}
+
+#[cfg(unix)]
+fn spawn_front_sighup_handler(
+    front: server::separate::Front,
+    mechanisms: MechanismRegistrySource,
+    tls: Option<ListenerTls>,
+) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hangup = match signal(SignalKind::hangup()) {
+        Ok(hangup) => hangup,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot install SIGHUP handler; no reload via signal");
+            return;
+        }
+    };
+    tokio::spawn(async move {
+        while hangup.recv().await.is_some() {
+            tokio::join!(
+                async {
+                    // Workers read the file only if it is valid.
+                    if reload_mechanisms(&mechanisms).await {
+                        front.reload();
+                    }
+                },
+                reload_tls(tls.as_ref())
+            );
+        }
+    });
+}
+
+async fn async_main(
+    config: &config::DaemonConfig,
+    registry_source: MechanismRegistrySource,
+    link: Option<Link>,
+) -> Result<(), server::shutdown::ShutdownError> {
+    validate_runtime_listener_support(config)?;
 
     // Initialise the audit sink (off by default → Ok(None); zero behaviour change
     // when [audit] is absent or audit.dir is not set). The managed form
     // retains the writer/timer handles for the T10 coordinator.
-    let managed_audit = server::audit::spawn_managed_audit_sink(&config.audit)
-        .map_err(|e| format!("audit sink failed to initialise: {e}"))?;
-    let audit_sink = managed_audit.as_ref().map(|m| m.sink.clone());
+    let is_worker = link.is_some();
+    let managed_audit = if is_worker {
+        None
+    } else {
+        server::audit::spawn_managed_audit_sink(&config.audit)
+            .map_err(|e| format!("audit sink failed to initialise: {e}"))?
+    };
+    let audit_sink = if is_worker {
+        config
+            .audit
+            .dir
+            .as_ref()
+            .map(|_| server::audit::AuditSink::for_worker(config.audit.data_plane))
+    } else {
+        managed_audit.as_ref().map(|m| m.sink.clone())
+    };
 
     let (mut health_reporter, health_service) = tonic_health::server::health_reporter();
     health::set_not_serving(&mut health_reporter).await;
 
-    let backend = load_backend(&config)?;
+    let backend = load_backend(config)?;
     tracing::info!("Backend module loaded and initialized");
 
     server::grpc_service::service_utils::configure_backend_guard(
@@ -736,40 +1135,15 @@ async fn async_main(config: config::DaemonConfig) -> Result<(), server::shutdown
         tracing::info!(path = %sock.display(), "test-hooks control endpoint bound");
     }
 
-    let (svc, context_manager, registry_source) =
-        build_service(&config, &backend, audit_sink.clone()).await?;
+    let (svc, context_manager) =
+        build_service(config, &backend, registry_source.clone(), audit_sink.clone()).await?;
 
     // Emit startup attestation (ADR-0012 G1 §3): captures module hash,
     // library version, and token serial/model/firmware at load time.
     // Best-effort: a dropped record is logged but does NOT abort startup.
-    server::attestation::emit_startup_attestation(&audit_sink, &backend, &config).await;
+    server::attestation::emit_startup_attestation(&audit_sink, &backend, config).await;
 
-    // Loud one-time warning if TCP listener is running without auth
-    // (the design's default for SaaS deployments behind external
-    // network protection). Stays visible in operator log scans.
-    if let Some(tcp) = config.listener.remote.as_ref()
-        && matches!(tcp.auth, config::TcpAuthMode::None)
-        && tcp.allow_insecure_tcp
-    {
-        tracing::warn!(
-            bind = %tcp.bind,
-            "listening on tcp without authentication; relying on external network \
-             protection (k8s NetworkPolicy / VPC). do not use in untrusted networks."
-        );
-    }
-
-    // Loud one-time warning if the Unix listener runs without peer-credential
-    // auth (requires the explicit allow_insecure_unix opt-in to even start).
-    if let Some(local) = config.listener.local.as_ref()
-        && matches!(local.auth, config::UnixAuthMode::None)
-        && local.allow_insecure_unix
-    {
-        tracing::warn!(
-            path = %local.path.display(),
-            "listening on unix socket without peer-credential authentication; every \
-             local user can reach every token. only for trusted single-user hosts."
-        );
-    }
+    warn_about_open_listeners(config);
 
     // Wire backend-health gating: spawn_backend reports each outcome
     // through a BOUNDED channel (L11 — never grows without bound under a failure
@@ -802,123 +1176,40 @@ async fn async_main(config: config::DaemonConfig) -> Result<(), server::shutdown
     // loaded at startup; changing them requires a daemon restart there.
     #[cfg(not(unix))]
     let _ = &registry_source;
-    // One shutdown reason fans out to every listener via a watch channel
-    // so the TCP and Unix listeners shut down together on SIGINT/SIGTERM
-    // (or on a stuck-call trip from the eviction task, which shares this
-    // channel first-wins with the signal below).
-    let (shutdown_tx, shutdown_rx) =
-        tokio::sync::watch::channel(None::<server::shutdown::ShutdownReason>);
-    tokio::spawn({
-        let shutdown_tx = shutdown_tx.clone();
-        async move {
-            shutdown_signal().await;
-            shutdown_tx.send_modify(|reason| {
-                if reason.is_none() {
-                    *reason = Some(server::shutdown::ShutdownReason::Signal);
-                }
-            });
-        }
-    });
+    let (shutdown_tx, shutdown_rx) = shutdown_on_signal();
 
-    // Bind every configured listener *before* flipping Health/SERVING. The
-    // consumer matrix surfaced a race where shim consumers saw the gRPC health
-    // probe report SERVING but their connect was refused because tonic hadn't
-    // bound yet. Binding here makes the SERVING flip below truthful: by the
-    // time external probes can see it, accept() is already running.
-    let mut serve_futures: Vec<server::shutdown::ServeFuture> = Vec::new();
-
-    // TCP listener (mTLS / insecure-tcp), when [listener.remote] is configured.
-    if let Some(ref tcp_cfg) = config.listener.remote {
-        let addr: std::net::SocketAddr = tcp_cfg.bind.parse().map_err(startup_err)?;
-        let listener = tokio::net::TcpListener::bind(addr).await?;
-        let local_addr = listener.local_addr().unwrap_or(addr);
-        let router = server_builder(&config)
-            .layer(server::trace_id::TraceIdLayer)
-            // ADR-0013 pre-decode validation inside the trace layer so
-            // rejections inherit the request_id span. First `.layer()` is
-            // outermost: trace wraps validation wraps the routes.
-            .layer(server::protected_decode::ProtectedDecodeLayer::new(
-                config.proxy.max_message_bytes,
-            ))
-            .add_service(health_service.clone())
-            .add_service(svc.clone());
-        // Track each accepted connection in the shared registry
-        // (per-connection group, TCP peer key below): the tracked
-        // stream releases its group on drop, so contexts bound to
-        // it become transport-dead exactly when the connection
-        // dies. A connection whose peer address is unavailable is
-        // peerless — nothing is registered and its contexts bind
-        // `None` (never transport-dead); there is no fallback key,
-        // because the request side can never produce one either.
-        let connection_registry = context_manager.connection_registry();
-        let incoming = {
-            use tokio_stream::StreamExt as _;
-            tcp_incoming(listener, &config).map(move |item| {
-                item.map(|stream| {
-                    let peer_key = stream
-                        .peer_addr()
-                        .ok()
-                        .map(pkcs11_proxy_ng::server::connection_state::tcp_peer_key);
-                    pkcs11_proxy_ng::server::connection_state::TrackedStream::new(
-                        stream,
-                        connection_registry.clone(),
-                        peer_key,
-                    )
-                })
-            })
-        };
-        let shutdown = server::shutdown::listener_shutdown(shutdown_rx.clone());
-        tracing::info!(addr = %local_addr, auth = ?tcp_cfg.auth, "listening on tcp");
-        serve_futures.push(match listener_tls {
-            Some(tls) => {
-                Box::pin(router.serve_with_incoming_shutdown(tls_incoming(incoming, tls), shutdown))
-            }
-            None => Box::pin(router.serve_with_incoming_shutdown(incoming, shutdown)),
-        });
-    }
-
-    // Unix-domain-socket listener (peer-cred / none), when [listener.local] is
-    // configured. No TLS: SO_PEERCRED is the local-IPC authentication (ADR-0005).
-    // Not compiled on non-Unix hosts — validate_runtime_listener_support has
-    // already rejected a [listener.local] config there.
+    let routes = tonic::service::Routes::new(health_service).add_service(svc.clone());
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut serve_futures = bind_listeners(
+        config,
+        listener_tls,
+        routes.clone(),
+        context_manager.connection_registry(),
+        &shutdown_rx,
+        &server::active_calls::ActiveCalls::default(),
+    )
+    .await?;
     #[cfg(unix)]
-    if let Some(ref uds_cfg) = config.listener.local {
-        let listener = server::transport::bind_unix_listener(&uds_cfg.path)?;
-        let router = server_builder(&config)
+    if let Some(link) = link {
+        let router = server_builder(config)
+            .initial_stream_window_size(server::separate::STREAM_WINDOW)
+            .initial_connection_window_size(server::separate::CONNECTION_WINDOW)
+            // Many calls that a client gives up at once are no attack here, and
+            // the end of this connection would end the worker.
+            .http2_max_pending_accept_reset_streams(Some(usize::MAX))
             .layer(server::trace_id::TraceIdLayer)
-            // ADR-0013 pre-decode validation (see the TCP listener above for
-            // the layer-order rationale).
-            .layer(server::protected_decode::ProtectedDecodeLayer::new(
-                config.proxy.max_message_bytes,
-            ))
-            .add_service(health_service.clone())
-            .add_service(svc.clone());
-        // Tracked connections as on TCP, except UDS groups are
-        // per-process (peer key: peer pid). A connection whose
-        // peer pid is unavailable is peerless — nothing is
-        // registered and its contexts bind `None` (never
-        // transport-dead); there is no socket-path fallback key,
-        // because the request side can never produce one either.
-        let connection_registry = context_manager.connection_registry();
-        let incoming = {
-            use tokio_stream::StreamExt as _;
-            tokio_stream::wrappers::UnixListenerStream::new(listener).map(move |item| {
-                item.map(|stream| {
-                    let cred = stream.peer_cred().ok();
-                    let peer_key =
-                        pkcs11_proxy_ng::server::connection_state::uds_peer_key(cred.as_ref());
-                    pkcs11_proxy_ng::server::connection_state::TrackedStream::new(
-                        stream,
-                        connection_registry.clone(),
-                        peer_key,
-                    )
-                })
-            })
-        };
+            .layer(server::separate::WorkerLayer(context_manager.clone()))
+            .add_routes(routes.clone());
+        let connections = link.serve(audit_sink.as_ref(), shutdown_tx.clone())?;
         let shutdown = server::shutdown::listener_shutdown(shutdown_rx.clone());
-        tracing::info!(path = %uds_cfg.path.display(), auth = ?uds_cfg.auth, "listening on unix socket");
-        serve_futures.push(Box::pin(router.serve_with_incoming_shutdown(incoming, shutdown)));
+        serve_futures.push(Box::pin(router.serve_with_incoming_shutdown(connections, shutdown)));
+        tokio::spawn(end_with_client(context_manager.clone(), shutdown_tx.clone()));
     }
+    #[cfg(not(unix))]
+    if let Some(never) = link {
+        match never {}
+    }
+    drop(routes);
 
     health::set_serving(&mut health_reporter).await;
     // T10: the eviction task is joined by the coordinator (handle
@@ -978,7 +1269,7 @@ async fn async_main(config: config::DaemonConfig) -> Result<(), server::shutdown
     )
     .await;
     if outcome.is_ok() {
-        tracing::info!("Daemon stopped");
+        tracing::info!("{}", if is_worker { "Worker stopped" } else { "Daemon stopped" });
     }
     outcome
 }
@@ -1035,6 +1326,52 @@ http2_keepalive_timeout_secs = 1
         .await;
         server.abort();
         assert!(closed.is_err(), "the daemon closed an idle but healthy connection");
+    }
+
+    /// The shim answers a goodbye only during a call. Such a client must not
+    /// delay the end of the daemon, and a running call must still finish.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_idle_client_does_not_delay_the_end_but_a_call_does() {
+        use std::time::{Duration, Instant};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut config = keepalive_config();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy.sock");
+        config.listener.remote = None;
+        config.listener.local =
+            Some(toml::from_str(&format!("path = {path:?}\nauth = \"peer_cred\"")).unwrap());
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(None);
+        let calls = server::active_calls::ActiveCalls::default();
+        let (_reporter, health) = tonic_health::server::health_reporter();
+        let serving = bind_listeners(
+            &config,
+            None,
+            tonic::service::Routes::new(health),
+            server::connection_state::ConnectionRegistry::new(),
+            &shutdown_rx,
+            &calls,
+        )
+        .await
+        .unwrap();
+        let server = tokio::spawn(futures::future::try_join_all(serving));
+        let mut client = tokio::net::UnixStream::connect(&path).await.unwrap();
+        client
+            .write_all(
+                b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0\0\0\0\x04\x01\0\0\0\0",
+            )
+            .await
+            .unwrap();
+        client.read_exact(&mut [0; 9]).await.unwrap();
+
+        let running = calls.begin();
+        shutdown_tx.send_replace(Some(server::shutdown::ShutdownReason::Signal));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!server.is_finished(), "a call is still running");
+        drop(running);
+        let start = Instant::now();
+        tokio::time::timeout(Duration::from_secs(20), server).await.unwrap().unwrap().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
     }
 
     /// Dead peers are still detected, by the kernel: the accepted socket
@@ -1354,8 +1691,7 @@ auth = "peer_cred"
             helper_body.contains("spawn_blocking"),
             "reload helper must run on the blocking pool via spawn_blocking"
         );
-        let handler =
-            src.split("fn spawn_sighup_handler").nth(1).expect("SIGHUP handler must exist");
+        let handler = src.split("fn reload_mechanisms").nth(1).expect("SIGHUP handler must exist");
         let handler_body = handler.split("\n}\n").next().unwrap_or(handler);
         assert!(
             handler_body.contains("reload_registry_on_blocking_pool"),

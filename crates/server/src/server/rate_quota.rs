@@ -260,7 +260,25 @@ pub fn try_begin_principal_op(principal: &str) -> Option<PrincipalOpGuard> {
 /// configured yet. Used by `open_session` to check the derived session count
 /// against the live bookkeeping (leak-proof — no reserve/release needed).
 pub fn per_principal_max_sessions() -> Option<usize> {
-    STATE.get()?.max_sessions
+    let max = STATE.get()?.max_sessions?;
+    // In a worker, the sessions of the same principal elsewhere count, too.
+    #[cfg(unix)]
+    if let Some(notes) = super::separate::Notes::current() {
+        return Some(max.saturating_sub(notes.other_sessions()));
+    }
+    Some(max)
+}
+
+/// Whether `per_principal_max_sessions` is set.
+pub fn limits_sessions() -> bool {
+    STATE.get().is_some_and(|state| state.max_sessions.is_some())
+}
+
+/// The slots that are within a failed-login cooldown window.
+pub fn slots_in_cooldown() -> Vec<BackendSlotId> {
+    let Some(state) = STATE.get() else { return Vec::new() };
+    let slots = state.login_state.iter().map(|entry| *entry.key()).collect::<Vec<_>>();
+    slots.into_iter().filter(|slot| in_cooldown_on(&state.login_state, *slot)).collect()
 }
 
 /// Record a failed login attempt for `slot`.
@@ -269,6 +287,12 @@ pub fn per_principal_max_sessions() -> Option<usize> {
 /// (the slot has entered its cooldown window). Returns `false` otherwise.
 /// When `per_slot_failed_login_budget` is unset always returns `false`.
 pub fn record_login_failure(slot: BackendSlotId) -> bool {
+    // A worker only reports: the front process counts for all clients.
+    #[cfg(unix)]
+    if let Some(notes) = super::separate::Notes::current() {
+        notes.login(slot.0.0, false);
+        return false;
+    }
     let Some(state) = STATE.get() else { return false };
     record_failure_on(state.login_budget, state.login_cooldown, &state.login_state, slot)
 }
@@ -276,6 +300,11 @@ pub fn record_login_failure(slot: BackendSlotId) -> bool {
 /// Record a successful login for `slot`, resetting the failure count and clearing
 /// any active cooldown. No-op when `per_slot_failed_login_budget` is unset.
 pub fn record_login_success(slot: BackendSlotId) {
+    #[cfg(unix)]
+    if let Some(notes) = super::separate::Notes::current() {
+        notes.login(slot.0.0, true);
+        return;
+    }
     let Some(state) = STATE.get() else { return };
     if state.login_budget.is_none() {
         return;
@@ -286,6 +315,10 @@ pub fn record_login_success(slot: BackendSlotId) {
 /// Returns `true` if `slot` is currently within a failed-login cooldown window.
 /// Always returns `false` when `per_slot_failed_login_budget` is unset.
 pub fn login_slot_in_cooldown(slot: BackendSlotId) -> bool {
+    #[cfg(unix)]
+    if let Some(notes) = super::separate::Notes::current() {
+        return notes.is_locked(slot.0.0);
+    }
     let Some(state) = STATE.get() else { return false };
     if state.login_budget.is_none() {
         return false;

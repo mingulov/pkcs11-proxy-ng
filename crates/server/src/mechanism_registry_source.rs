@@ -35,13 +35,23 @@ impl MechanismRegistrySource {
     /// Load the registry from the configured file path (or the embedded
     /// default if `config_path` is `None`).
     pub fn load(config_path: Option<&Path>) -> Result<Self, String> {
-        let snapshot = load_snapshot(config_path)?;
-        Ok(Self {
+        Ok(Self::with(load_snapshot(config_path)?, config_path))
+    }
+
+    /// Start with a registry that was read elsewhere, and use `config_path`
+    /// only for a reload.
+    pub fn given(registry: MechanismRegistry, config_path: Option<&Path>) -> Self {
+        let payload = Arc::new((&registry).into());
+        Self::with(RegistrySnapshot { registry: Arc::new(registry), payload }, config_path)
+    }
+
+    fn with(snapshot: RegistrySnapshot, config_path: Option<&Path>) -> Self {
+        Self {
             snapshot: Arc::new(RwLock::new(Arc::new(snapshot))),
             config_path: config_path.map(Path::to_path_buf),
             #[cfg(test)]
             current_registry_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        })
+        }
     }
 
     /// Return a cheap clone of the current payload — suitable for

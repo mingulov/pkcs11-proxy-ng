@@ -69,6 +69,11 @@ fn process_start() -> Instant {
     *PROCESS_START.get_or_init(Instant::now)
 }
 
+/// The monotonic clock of the audit log.
+pub fn audit_clock_ns() -> u64 {
+    process_start().elapsed().as_nanos() as u64
+}
+
 /// Emit a single audit record for an auth/key-management operation.
 ///
 /// # Fail-closed contract
@@ -120,7 +125,7 @@ pub(super) fn emit_auth_event(
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
 
     // ts_monotonic_ns: nanoseconds since process start on the monotonic clock.
-    let ts_monotonic_ns = process_start().elapsed().as_nanos() as u64;
+    let ts_monotonic_ns = audit_clock_ns();
     let latency_us = started_at.elapsed().as_micros() as u64;
 
     // Identity: looked up from the live context map.  Absent for finalize

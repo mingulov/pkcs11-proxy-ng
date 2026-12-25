@@ -15,6 +15,9 @@ mod interface_caps;
 mod lifecycle;
 
 use crate::server::grpc_service::HandlerContext;
+#[cfg(unix)]
+pub(in crate::server) use lifecycle::{check_init_throttle, refuse_initialize};
+
 pub(super) async fn initialize(
     ctx_mgr: &Arc<ContextManager>,
     backend_ref: &Arc<dyn Pkcs11Backend>,

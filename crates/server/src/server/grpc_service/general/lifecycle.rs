@@ -38,29 +38,18 @@ pub(super) async fn initialize(
     // echoed for diagnosis — never per-RPC later. Absent bounds mean a
     // legacy v1 client. The throttle stays first so version-garbage floods
     // cannot bypass flood protection.
-    let body = request.get_ref();
-    // T29 M2: the agreed version is deliberately discarded (overlap check
-    // only) — correct while v1 is the only version; the bump procedure in
-    // `pkcs11_proxy_ng_proto::version` names this site for plumbing on the
-    // first real bump.
-    let _negotiated = negotiate_effects_version(
-        EXACT_OUTPUT_EFFECTS_VERSION_MIN,
-        EXACT_OUTPUT_EFFECTS_VERSION_MAX,
-        body.client_effects_version_min,
-        body.client_effects_version_max,
-    );
-    if _negotiated.is_none() {
-        warn!(
-            client_min = ?body.client_effects_version_min,
-            client_max = ?body.client_effects_version_max,
-            "Initialize rejected: disjoint exact-output effects version range"
-        );
-        return Ok(Response::new(pkcs11_proxy_ng_proto::InitializeResponse {
-            ck_rv: CkRv::FUNCTION_NOT_SUPPORTED.0,
-            client_context_id: String::new(),
-            daemon_effects_version_min: Some(EXACT_OUTPUT_EFFECTS_VERSION_MIN),
-            daemon_effects_version_max: Some(EXACT_OUTPUT_EFFECTS_VERSION_MAX),
-        }));
+    if let Some(refusal) = refuse_initialize(request.get_ref()) {
+        return Ok(Response::new(refusal));
+    }
+    // In a worker the front process has admitted the client and chosen the ID.
+    #[cfg(unix)]
+    if let Some(id) = request
+        .extensions()
+        .get::<crate::server::separate::FromFront>()
+        .and_then(|front| front.context.clone())
+    {
+        ctx_mgr.adopt_context(ClientContextId(id.clone()), identity.to_string());
+        return Ok(Response::new(initialized(id)));
     }
     // Resolve this request's live connection (peer key from the
     // transport extensions, as `request_identity` discriminates) so
@@ -125,12 +114,47 @@ pub(super) async fn initialize(
         );
     }
     debug!(context_id = %ctx_id.0, "Initialize: created context");
-    Ok(Response::new(pkcs11_proxy_ng_proto::InitializeResponse {
+    Ok(Response::new(initialized(ctx_id.0)))
+}
+
+fn initialized(client_context_id: String) -> pkcs11_proxy_ng_proto::InitializeResponse {
+    pkcs11_proxy_ng_proto::InitializeResponse {
         ck_rv: CkRv::OK.0,
-        client_context_id: ctx_id.0,
+        client_context_id,
         daemon_effects_version_min: Some(EXACT_OUTPUT_EFFECTS_VERSION_MIN),
         daemon_effects_version_max: Some(EXACT_OUTPUT_EFFECTS_VERSION_MAX),
-    }))
+    }
+}
+
+/// The answer to a client whose version of the exact-output effects this
+/// daemon does not support, or `None` if it does.
+pub(in crate::server) fn refuse_initialize(
+    body: &pkcs11_proxy_ng_proto::InitializeRequest,
+) -> Option<pkcs11_proxy_ng_proto::InitializeResponse> {
+    // T29 M2: the agreed version is deliberately discarded (overlap check
+    // only) — correct while v1 is the only version; the bump procedure in
+    // `pkcs11_proxy_ng_proto::version` names this site for plumbing on the
+    // first real bump.
+    let negotiated = negotiate_effects_version(
+        EXACT_OUTPUT_EFFECTS_VERSION_MIN,
+        EXACT_OUTPUT_EFFECTS_VERSION_MAX,
+        body.client_effects_version_min,
+        body.client_effects_version_max,
+    );
+    if negotiated.is_some() {
+        return None;
+    }
+    warn!(
+        client_min = ?body.client_effects_version_min,
+        client_max = ?body.client_effects_version_max,
+        "Initialize rejected: disjoint exact-output effects version range"
+    );
+    Some(pkcs11_proxy_ng_proto::InitializeResponse {
+        ck_rv: CkRv::FUNCTION_NOT_SUPPORTED.0,
+        client_context_id: String::new(),
+        daemon_effects_version_min: Some(EXACT_OUTPUT_EFFECTS_VERSION_MIN),
+        daemon_effects_version_max: Some(EXACT_OUTPUT_EFFECTS_VERSION_MAX),
+    })
 }
 
 /// W1-L7-03: per-IP admission for unauthenticated initialize.
@@ -138,7 +162,7 @@ pub(super) async fn initialize(
 /// strong identity — as do callers with no TCP peer address (local IPC).
 /// Over-budget peers get a loud `RESOURCE_EXHAUSTED` (mirrors the
 /// discovery path) before any context is minted.
-fn check_init_throttle(
+pub(in crate::server) fn check_init_throttle(
     identity: &AuthenticatedIdentity,
     peer: Option<std::net::IpAddr>,
 ) -> Result<(), Status> {
