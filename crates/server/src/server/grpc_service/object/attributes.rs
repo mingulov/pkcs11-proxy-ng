@@ -18,7 +18,6 @@ use super::super::audit_events::emit_auth_event;
 use super::super::authorization::extract_is_permitted;
 use super::super::service_utils::{
     ExactCompletion, ck_rv_only, resolve_session_and_object, spawn_backend, spawn_backend_exact,
-    spawn_task,
 };
 use super::super::{attr_value_to_bytes, ck_result_to_rv, convert_template, convert_template_opt};
 use super::attribute_results;
@@ -241,11 +240,20 @@ pub(super) async fn get_attribute_value(
     // today; no cache lookup, no cache put).
     if !crate::server::resilience::coalesce_enabled() {
         let backend = ctx.backend.clone();
-        let (result, template) = spawn_task(move || {
+        let answered = spawn_backend(move || {
             let rv = backend.get_attribute_value(session, object, &mut template);
-            (rv, template)
+            Ok((rv, template))
         })
         .await?;
+        let (result, template) = match answered {
+            Ok(answered) => answered,
+            Err(error) => {
+                return Ok(Response::new(pkcs11_proxy_ng_proto::GetAttributeValueResponse {
+                    ck_rv: error.0,
+                    results: vec![],
+                }));
+            }
+        };
         return Ok(Response::new(pkcs11_proxy_ng_proto::GetAttributeValueResponse {
             ck_rv: ck_rv_only(result),
             results: attribute_results(template),
@@ -294,11 +302,20 @@ pub(super) async fn get_attribute_value(
         CkRv::OK.0
     } else {
         let backend = ctx.backend.clone();
-        let (result, fetched_template) = spawn_task(move || {
+        let answered = spawn_backend(move || {
             let rv = backend.get_attribute_value(session, object, &mut fetch_template);
-            (rv, fetch_template)
+            Ok((rv, fetch_template))
         })
         .await?;
+        let (result, fetched_template) = match answered {
+            Ok(answered) => answered,
+            Err(error) => {
+                return Ok(Response::new(pkcs11_proxy_ng_proto::GetAttributeValueResponse {
+                    ck_rv: error.0,
+                    results: vec![],
+                }));
+            }
+        };
         let rv = ck_rv_only(result);
 
         // Populate per-position results and store cacheable entries.
@@ -941,6 +958,51 @@ mod tests {
             MockAttributeSlot::Sensitive,
         );
         mock
+    }
+
+    #[tokio::test]
+    async fn the_call_counts_for_the_limit_of_parallel_calls() {
+        // The limit is set once per process, so the second part runs in one of its own.
+        const CHILD: &str = "PKCS11_PROXY_TEST_NO_CALLS_ALLOWED";
+        let child = std::env::var_os(CHILD).is_some();
+        if child {
+            crate::server::grpc_service::service_utils::configure_backend_guard(5, 0);
+        }
+        let _coalesce_guard = crate::server::resilience::CONFIG_TEST_GUARD.lock().await;
+        for cached in [false, true] {
+            crate::server::resilience::configure(None, cached);
+            let mock = mock_with_attrs();
+            let (ctx, ctx_id, session_handle) =
+                setup_with_mock(mock.clone(), allow_policy(), Some(MTLS_IDENTITY.into())).await;
+            ctx.context_manager
+                .get_context(&ctx_id, |c| {
+                    c.map_test_object(BackendHandle(1)); // virtual = 1
+                    c.object_private.insert(VirtualHandle(1), false);
+                })
+                .await;
+            let request = pkcs11_proxy_ng_proto::GetAttributeValueRequest {
+                client_context_id: ctx_id.0.clone(),
+                session_handle,
+                object_handle: 1,
+                template: vec![pkcs11_proxy_ng_proto::Attribute {
+                    attr_type: CkAttributeType::ID.0,
+                    value: None,
+                }],
+            };
+            let answer = super::get_attribute_value(&ctx, Request::new(request)).await;
+            let worked = matches!(&answer, Ok(a) if a.get_ref().ck_rv == CkRv::OK.0);
+            assert_eq!(worked, !child, "cached: {cached}, {answer:?}");
+            assert_eq!(mock.attr_get_call_count(), usize::from(!child), "cached: {cached}");
+        }
+        if !child {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && text.contains("1 passed"), "{text}");
+        }
     }
 
     #[tokio::test]
