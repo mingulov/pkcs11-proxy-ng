@@ -32,9 +32,8 @@ pkcs11-proxy-ng-proto = { version = "=0.3.4", path = "../proto" }
 # no org-owned mirror. Fallback plan, in order: (1) re-publish or mirror the
 # crates and re-point this version requirement; (2) vendor the crate in-tree
 # behind a [patch] section.
-# 0.2.1 exposes libloading 0.9 Library; keep the 0.8 API shared with
-# cryptoki-sys until the loader migration is reviewed, including consumers.
-pkcs11-module = "=0.2.0"
+# Its API has the Library of libloading 0.9: the workspace must use the same line.
+pkcs11-module = "=0.2.4"
 libloading.workspace = true
 cryptoki-sys.workspace = true
 tracing.workspace = true
@@ -47,7 +46,7 @@ dashmap = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 # Step 20: property tests for the D4/T05 wire narrowers

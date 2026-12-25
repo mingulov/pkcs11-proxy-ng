@@ -148,8 +148,8 @@ const PIN_AUTH_ZEROIZED_MESSAGES: &[&str] = &[
 
 #[test]
 fn pin_auth_manifest_owners_match_zeroized_set_exactly() {
-    let manifest: toml::Value =
-        include_str!("../secret-fields.toml").parse().expect("secret-fields.toml must parse");
+    let manifest: toml::Value = toml::from_str(include_str!("../secret-fields.toml"))
+        .expect("secret-fields.toml must parse");
     let pin_auth = manifest
         .get("secret")
         .and_then(|secret| secret.get("pin_auth"))
@@ -234,8 +234,8 @@ fn boxed_back_edge_skip_preserves_drop_wipe_chain() {
 /// the closure also carries transit vessels with no secret bytes of their
 /// own.
 fn assert_category_owners_zeroized(category: &str) {
-    let manifest: toml::Value =
-        include_str!("../secret-fields.toml").parse().expect("secret-fields.toml must parse");
+    let manifest: toml::Value = toml::from_str(include_str!("../secret-fields.toml"))
+        .expect("secret-fields.toml must parse");
     let entries = manifest
         .get("secret")
         .and_then(|secret| secret.get(category))
@@ -411,8 +411,8 @@ fn unknown_vendor_checkpoint() {
 /// here until it gains its own `*_checkpoint` test above.
 #[test]
 fn secret_category_set_matches_reviewed_checkpoints() {
-    let manifest: toml::Value =
-        include_str!("../secret-fields.toml").parse().expect("secret-fields.toml must parse");
+    let manifest: toml::Value = toml::from_str(include_str!("../secret-fields.toml"))
+        .expect("secret-fields.toml must parse");
     let secret = manifest.get("secret").and_then(toml::Value::as_table).expect("missing [secret]");
     let actual: std::collections::BTreeSet<&str> = secret.keys().map(String::as_str).collect();
     let expected: std::collections::BTreeSet<&str> = [

@@ -115,20 +115,20 @@ class MaterialTests(unittest.TestCase):
                    "src/aws_lc_rs_algs.rs": b'#[cfg(test)]\n#[path = "."]\nmod tests {\n#[path = "alg_tests.rs"]\nmod alg_tests;\n}\n',
                    "src/alg_tests.rs": b'include_bytes!("../third-party/chromium/data/verify_signed_data/foo");\n',
                    "src/subject_name/dns_name.rs": b'#[cfg(test)]\nmod tests {\n// adapted from Chromium\n}\n'}
-        material = collect_material("rustls-webpki", "0.103.16", entries)
+        material = collect_material("rustls-webpki", "0.103.17", entries)
         self.assertEqual(material["headers/src/crl/mod.rs.txt"], header_a.rstrip() + b"\n")
         self.assertEqual(material["headers/src/subject_name/mod.rs.txt"], header_b.rstrip() + b"\n")
-        for version in ("0.103.15", "0.103.17"):
+        for version in ("0.103.16", "0.103.18"):
             with self.subTest(version=version), self.assertRaisesRegex(
                     ReleaseError, "notice review requires refresh"):
                 collect_material("rustls-webpki", version, entries)
         del entries["src/subject_name/mod.rs"]
         with self.assertRaises(ReleaseError):
-            collect_material("rustls-webpki", "0.103.16", entries)
+            collect_material("rustls-webpki", "0.103.17", entries)
         entries["src/subject_name/mod.rs"] = header_b
         entries["src/ring_algs.rs"] = b'mod tests {\n#[path = "alg_tests.rs"]\nmod alg_tests;\n}\n'
         with self.assertRaises(ReleaseError):
-            collect_material("rustls-webpki", "0.103.16", entries)
+            collect_material("rustls-webpki", "0.103.17", entries)
 
     def test_ring_requires_subcomponent_material_and_full_source_supplement(self):
         entries = {"LICENSE": b"ring root\n", "LICENSE-other-bits": b"ISC\n",

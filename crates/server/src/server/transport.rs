@@ -2,6 +2,7 @@ use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
 
+use tokio_rustls::rustls::crypto::ring;
 use tokio_rustls::rustls::pki_types::pem::PemObject as _;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::server::WebPkiClientVerifier;
@@ -51,16 +52,24 @@ pub fn server_tls_config(tcp: &TcpListenerConfig) -> Result<Option<ServerConfig>
             if ignored > 0 {
                 tracing::warn!(ignored, "unusable certificates in listener.remote.ca_cert");
             }
-            let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
-                .build()
-                .map_err(|e| format!("{CA_FIELD} cannot verify clients: {e}"))?;
+            #[expect(
+                deprecated,
+                reason = "ring has no post-quantum algorithms; tonic is built with it too"
+            )]
+            let provider = Arc::new(ring::default_provider());
+            let verifier =
+                WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+                    .build()
+                    .map_err(|e| format!("{CA_FIELD} cannot verify clients: {e}"))?;
             // The parser's error can quote the file, so it is not reported.
             let key = key
                 .expose(PrivateKeyDer::from_pem_slice)
                 .map_err(|_| format!("{KEY_FIELD} contains no usable PEM private key"))?;
             // Also checks that the key belongs to the certificate.
             // Every released client supports TLS 1.3.
-            let mut config = ServerConfig::builder_with_protocol_versions(&[&TLS13])
+            let mut config = ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&TLS13])
+                .map_err(|e| format!("TLS 1.3 is not available: {e}"))?
                 .with_client_cert_verifier(verifier)
                 .with_single_cert(parse_certs(&cert, CERT_FIELD)?, key)
                 .map_err(|e| format!("{CERT_FIELD} and {KEY_FIELD} cannot be used: {e}"))?;

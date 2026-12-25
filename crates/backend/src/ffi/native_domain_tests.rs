@@ -116,6 +116,13 @@ fn native_domain_global_serial_second_load_rejected_and_rollback() {
             retry_err.contains("native module load failed"),
             "rolled-back registry must attempt loading again, got: {retry_err}"
         );
+        // Without the loader's reason an operator cannot tell a wrong path
+        // from a missing dependency of the module.
+        #[cfg(unix)]
+        assert!(
+            retry_err.contains(&missing.display().to_string()),
+            "the error must have the reason of the loader, got: {retry_err}"
+        );
     } else {
         // Refusal precedes even `dlopen`: a loader attempt on this
         // nonexistent path would fail as "native module load failed".

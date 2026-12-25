@@ -104,6 +104,11 @@ skip = [
     { crate = "getrandom@0.2.17" },   # 0.2 line still used across the rand stack; 0.4.x is the other
     { crate = "hashbrown@0.14.5" },   # pulled by older transitive deps; newest in tree is 0.17.x
     { crate = "hashbrown@0.15.5" },   # intermediate line, same reason
+    { crate = "libloading@0.8.9" },   # cryptoki-sys 0.5; it only compiles it, all loading uses 0.9
+    { crate = "prettyplease@0.2.37" }, # tonic-build; build time only, prost-build uses 0.3
+    { crate = "syn@2.0.119" },        # derive macros that have not moved to 3.x; build time only
+    { crate = "windows-link@0.2.1" }, # for windows-sys 0.61
+    { crate = "windows-sys@0.61.2" }, # tokio, rustix and others; the backend uses 0.101
     { crate = "windows-sys@0.52.0" }, # transitive only; host target is Linux so it is never built
     # W1-L16-05 (provenance, intentionally NOT skip-listed): base64
     # 0.23.1 arrives only via pem 4 / rcgen 0.14 (server dev-deps);
