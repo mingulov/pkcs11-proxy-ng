@@ -108,13 +108,13 @@ jobs:
           components: rustfmt,clippy
 
       - name: Install protoc (all OSes)
-        uses: jdx/mise-action@8418fedb1110381a0d3ba51a7a415d7c1b884550 # v5.2.2
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.10.17
           install_args: "protoc"
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 
@@ -355,7 +355,7 @@ jobs:
           targets: i686-pc-windows-msvc
 
       - name: Install protoc
-        uses: jdx/mise-action@8418fedb1110381a0d3ba51a7a415d7c1b884550 # v5.2.2
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -379,7 +379,7 @@ jobs:
       # vs-shell is composite PowerShell (no Node runtime, no deprecation
       # warnings); ilammy/msvc-dev-cmd is unmaintained on node20.
       - name: Set up x86 MSVC toolchain
-        uses: egor-tensin/vs-shell@7710434f30f873ff4ab78184b74cc576a10726d6 # v2.2.3
+        uses: egor-tensin/vs-shell@3b829f5acc8082151a836f5a3a179f69336ae1f2 # v2.3.0
         with:
           arch: x86
 
@@ -503,7 +503,7 @@ jobs:
           targets: aarch64-pc-windows-msvc
 
       - name: Install protoc
-        uses: jdx/mise-action@8418fedb1110381a0d3ba51a7a415d7c1b884550 # v5.2.2
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -527,7 +527,7 @@ jobs:
       # vs-shell is composite PowerShell (no Node runtime, no deprecation
       # warnings); ilammy/msvc-dev-cmd is unmaintained on node20.
       - name: Set up ARM64 MSVC toolchain
-        uses: egor-tensin/vs-shell@7710434f30f873ff4ab78184b74cc576a10726d6 # v2.2.3
+        uses: egor-tensin/vs-shell@3b829f5acc8082151a836f5a3a179f69336ae1f2 # v2.3.0
         with:
           arch: arm64
 
