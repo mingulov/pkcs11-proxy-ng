@@ -7,7 +7,7 @@
 //! stay warning-free); normal stable/MSRV builds never see this module,
 //! so no manifest dependency or lockfile change is needed — `cargo kani`
 //! injects the `kani` library itself. Run:
-//! `cargo kani -p pkcs11-proxy-ng-types` (nightly lane, like Miri/fuzz).
+//! `cargo kani -p pkcs11-proxy-ng-types -Z stubbing` (nightly lane, like Miri/fuzz).
 //!
 //! Kani checks memory safety, panics, and arithmetic overflow on every
 //! path for free; the explicit asserts pin the "never silently
@@ -315,8 +315,13 @@ fn mech_flag_consts_single_bit() {
 // The wiping owner is the linchpin of ADR-0013: length/content must be
 // exact (no silent truncation or extension) and access must stay scoped.
 
+/// Replaces the barrier that keeps the compiler from removing the erase code. It is an
+/// empty line of assembler, which Kani cannot check, and it changes no data.
+fn no_barrier<T: ?Sized>(_: &T) {}
+
 /// `copy_from_slice` preserves length, emptiness, and every byte.
 #[kani::proof]
+#[kani::stub(zeroize::optimization_barrier, no_barrier)]
 fn secret_copy_preserves_bytes() {
     let src: [u8; 8] = kani::any();
     let s = SecretBytes::copy_from_slice(&src);
@@ -327,6 +332,7 @@ fn secret_copy_preserves_bytes() {
 
 /// `new` adopts the allocation with exact length; `default` is empty.
 #[kani::proof]
+#[kani::stub(zeroize::optimization_barrier, no_barrier)]
 fn secret_new_adopts_len() {
     let src: [u8; 8] = kani::any();
     let s = SecretBytes::new(src.to_vec());
@@ -345,6 +351,7 @@ fn secret_new_adopts_len() {
 /// CBMC needs the bound — plus the native round-trip tests.
 #[kani::proof]
 #[kani::unwind(10)]
+#[kani::stub(zeroize::optimization_barrier, no_barrier)]
 fn secret_copy_variable_len_exact() {
     let buf: [u8; 8] = kani::any();
     let len: usize = kani::any();
@@ -357,6 +364,7 @@ fn secret_copy_variable_len_exact() {
 
 /// `expose_mut` writes are visible through later `expose` reads.
 #[kani::proof]
+#[kani::stub(zeroize::optimization_barrier, no_barrier)]
 fn secret_expose_mut_writes_visible() {
     let src: [u8; 4] = kani::any();
     let mut s = SecretBytes::copy_from_slice(&src);
