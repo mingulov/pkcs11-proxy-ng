@@ -647,7 +647,7 @@ class FeedbackWorkflowTests(unittest.TestCase):
         text = yaml.safe_dump(job)
         self.assertIn("python3 scripts/run-native-contracts.py --output", text)
         self.assertIn("protoc", text)
-        self.assertIn("1.98.1", text)
+        self.assertIn("1.101.0", text)
         self.assertNotIn("continue-on-error", text)
 
     def test_package_consumers_overlap_archive_builds(self):
@@ -656,7 +656,7 @@ class FeedbackWorkflowTests(unittest.TestCase):
         self.assertEqual(consumer.get("needs"), "package-candidate")
         text = yaml.safe_dump(consumer)
         self.assertIn("release_checks.py consumer", text)
-        self.assertIn("--toolchain 1.88.0", text)
+        self.assertIn("--toolchain 1.89.0", text)
         self.assertIn("release_checks.py archives", text)
         for job_id in ("archive-binary-linux", "archive-binary-windows", "archive-binary-macos"):
             self.assertEqual(jobs[job_id]["needs"], "package-candidate")

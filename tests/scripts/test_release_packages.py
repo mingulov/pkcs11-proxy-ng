@@ -45,7 +45,7 @@ class ArchiveFixture(unittest.TestCase):
         (self.repo / "Cargo.toml").write_text(
             f'[workspace]\nresolver = "2"\nmembers = [{members}]\n'
             '[workspace.package]\nversion = "0.2.0"\nedition = "2024"\n'
-            'rust-version = "1.88"\nlicense = "Apache-2.0 OR MIT"\n'
+            'rust-version = "1.89"\nlicense = "Apache-2.0 OR MIT"\n'
             'repository = "https://example.invalid/proxy"\n'
             '[workspace.dependencies]\nserde = { version = "1", features = ["derive"] }\n'
         )
@@ -89,7 +89,7 @@ class ArchiveFixture(unittest.TestCase):
     def normalized(self, name, directory):
         return (
             '[package]\n' + f'name = "{name}"\nversion = "0.2.0"\n'
-            'edition = "2024"\nrust-version = "1.88"\n'
+            'edition = "2024"\nrust-version = "1.89"\n'
             'license = "Apache-2.0 OR MIT"\nrepository = "https://example.invalid/proxy"\n'
             'publish = ["crates-io"]\ndescription = "fixture"\nreadme = "README.md"\n'
             'include = ["Cargo.toml", "README.md", "LICENSE-APACHE", '

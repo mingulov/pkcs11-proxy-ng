@@ -58,7 +58,7 @@ class PackageManifestTests(unittest.TestCase):
                 included = set(manifest["package"].get("include", []))
                 self.assertTrue({"Cargo.toml", "README.md", "LICENSE-APACHE", "LICENSE-MIT", "src/**"} <= included)
                 self.assertEqual(package["edition"], "2024")
-                self.assertEqual(package["rust_version"], "1.88")
+                self.assertEqual(package["rust_version"], "1.89")
 
     def test_internal_edges_are_exact_and_dev_edges_stay_path_only(self):
         for crate in CRATES:
@@ -102,7 +102,7 @@ class PackageManifestTests(unittest.TestCase):
             with self.subTest(crate=crate):
                 readme = (ROOT / "crates" / crate / "README.md").read_text()
                 for required in (
-                    "Rust 1.88",
+                    "Rust 1.89",
                     "C compiler",
                     "pkg-config",
                     "protoc",

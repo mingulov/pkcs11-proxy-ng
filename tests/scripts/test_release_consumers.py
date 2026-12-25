@@ -176,7 +176,7 @@ class ConsumerIdentityTests(unittest.TestCase):
         seen = []
 
         def execute(command, cwd, env):
-            self.assertEqual(command[0:2], ["cargo", "+1.88.0"])
+            self.assertEqual(command[0:2], ["cargo", "+1.89.0"])
             self.assertEqual(command[2:], ["doc", "--lib", "--no-deps", "--locked",
                                             "--target", "x86_64-unknown-linux-gnu"])
             self.assertEqual(env, contexts[cwd.name.removesuffix("-0.2.0")][0])
@@ -184,7 +184,7 @@ class ConsumerIdentityTests(unittest.TestCase):
             return ""
 
         with patch("release.package_consumers._run", side_effect=execute):
-            result = _document_libraries(roots, self.root, "1.88.0", "0.2.0", {}, set(),
+            result = _document_libraries(roots, self.root, "1.89.0", "0.2.0", {}, set(),
                                          contexts, registry=False)
         self.assertEqual(tuple(seen), names)
         self.assertEqual(set(result), set(names))

@@ -32,7 +32,7 @@ ENV CARGO_INCREMENTAL=0
 # binary's SHA256 verified before execute. Hashes below are the
 # published static.rust-lang.org rustup-init.sha256 values for 1.29.1.
 ARG RUSTUP_VERSION=1.29.1
-ARG RUST_TOOLCHAIN=1.98.1
+ARG RUST_TOOLCHAIN=1.101.0
 ARG RUSTUP_SHA256_AMD64=dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71
 ARG RUSTUP_SHA256_ARM64=15f6e4ce9f583b929c996c91562bad6d4454f3281de858b02cdfdef615fac433
 
@@ -50,8 +50,8 @@ RUN <<EOF
   # curl is sufficient for the rustup bootstrap below.
   dnf -y install gcc make rpm-build rpmdevtools tar gzip protobuf-compiler systemd-rpm-macros python3.11
   python3.11 -c 'import tomllib'
-  # AL2023's stock rust/cargo (typically 1.86) is below transitive
-  # dependency MSRV (libloading 0.9, time 0.3.47 require 1.88+). The
+  # AL2023's stock rust/cargo (typically 1.86) is below the
+  # workspace MSRV (1.89). The
   # build therefore uses rustup; see doc/development.md for the
   # supported toolchain and MSRV checks.
   # The toolchain version is pinned (RUST_TOOLCHAIN) and the rustup-init

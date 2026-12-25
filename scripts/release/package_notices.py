@@ -324,8 +324,8 @@ def collect_workspace_inputs(repo: Path, binaries_dir: Path, target: str, output
     versions = {"rustc": cargo_output(["rustc", "--version"]),
                 "cargo": cargo_output(["cargo", "--version"]),
                 "protoc": cargo_output(["protoc", "--version"])}
-    require(versions["rustc"].startswith("rustc 1.98.1 ") and
-            versions["cargo"].startswith("cargo 1.98.1 "),
+    require(versions["rustc"].startswith("rustc 1.101.0 ") and
+            versions["cargo"].startswith("cargo 1.101.0 "),
             "workspace notice toolchain differs from package build pin")
     sysroot = cargo_output(["rustc", "--print", "sysroot"])
     cargo_home = Path(os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))).resolve()
@@ -431,7 +431,7 @@ def _checked_inputs(path: Path) -> tuple[dict, dict, dict]:
         rust_notice = Path(inputs["rust_sysroot"]) / "share/doc/rust/COPYRIGHT-library.html"
         require(rust_notice.is_file() and not rust_notice.is_symlink() and rust_notice.stat().st_size,
                 f"Rust standard library notice is missing: {rust_notice}")
-        require(provenance.get("tools", {}).get("rustc", "").startswith("rustc 1.98.1 "),
+        require(provenance.get("tools", {}).get("rustc", "").startswith("rustc 1.101.0 "),
                 "workspace notice compiler differs")
         return inputs, provenance, {"version": provenance["version"], "packages": []}
     inventory_path = Path(inputs.get("inventory_path", ""))
@@ -495,7 +495,7 @@ def _checked_inputs(path: Path) -> tuple[dict, dict, dict]:
     rust_notice = sysroot / "share/doc/rust/COPYRIGHT-library.html"
     require(rust_notice.is_file() and not rust_notice.is_symlink() and rust_notice.stat().st_size,
             f"Rust standard library notice is missing: {rust_notice}")
-    require(str(provenance.get("tools", {}).get("rustc", "")).startswith("rustc 1.98.1 "),
+    require(str(provenance.get("tools", {}).get("rustc", "")).startswith("rustc 1.101.0 "),
             "notice toolchain differs from binary compiler")
     return inputs, provenance, inventory
 

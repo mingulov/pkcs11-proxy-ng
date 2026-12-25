@@ -57,8 +57,8 @@ NEW_REQUIRED_JOBS = (
 AGGREGATE_JOB = "ci-success"
 REQUIRED_JOBS = EXISTING_JOBS + NEW_REQUIRED_JOBS
 
-RELEASE_RUST = "1.98.1"
-MSRV = "1.88.0"
+RELEASE_RUST = "1.101.0"
+MSRV = "1.89.0"
 MISE_ACTION = "jdx/mise-action@"
 SOFTHSM_WIN_SHA256 = (
     "85273BCC1A6B90E877F7BB4F7E90221D57103D8F5241D154A79DD730A135B910"
@@ -224,7 +224,7 @@ class PackageCandidateTests(unittest.TestCase):
         self.assertIn(RELEASE_RUST, text)
         self.assertIn(MSRV, text)
         self.assertIn(MISE_ACTION, text)
-        self.assertIn("--toolchain 1.98.1", text)
+        self.assertIn("--toolchain 1.101.0", text)
 
     def test_package_candidate_runs_archive_gate_and_consumers_remain_required(self):
         workflow = load_workflow()

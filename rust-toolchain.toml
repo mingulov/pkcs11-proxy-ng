@@ -8,9 +8,9 @@
 # pin is mirrored there), and Dockerfile.test installs it via the
 # versioned rustup-init bootstrap.
 #
-# MSRV is unchanged: the workspace rust-version stays 1.88 and the CI
-# MSRV job keeps building + testing on Rust 1.88.
+# The minimum version is separate: it is the workspace rust-version, and
+# the CI MSRV job builds and tests with it.
 [toolchain]
-channel = "1.98.1"
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

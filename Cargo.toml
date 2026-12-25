@@ -17,10 +17,9 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.4.0"
 edition = "2024"
-# MSRV raised from 1.85 to 1.88 so the workspace can use let-chains
-# (`if cond && let X = e { ... }`), stabilised in Rust 1.88. The pre-
-# existing codebase had 7 let-chain sites that were silently above the
-# old MSRV; this version reflects reality.
+# The code needs Rust 1.88 (let-chains), and current dependencies need 1.89
+# (uuid 1.30). Raise this when a dependency update needs it, and say so in
+# the changelog.
 #
 # Distribution matrix (see AGENTS.md §5):
 #   * Alpine 3.23  — stock rustc ≥ 1.91. Supported; CI uses rustup-managed
@@ -29,9 +28,9 @@ edition = "2024"
 #                    toolchain because stock Rust is below MSRV.
 #   * Amazon Linux 2023 — stock rustc ~1.86. Below MSRV; users must
 #                    install Rust via rustup or vendor toolchain.
-# If a supported build target's stock Rust is older than 1.88, use a
+# If a supported build target's stock Rust is older than 1.89, use a
 # rustup-installed toolchain.
-rust-version = "1.88"
+rust-version = "1.89"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/mingulov/pkcs11-proxy-ng"
 
@@ -61,7 +60,6 @@ cryptoki-sys = "0.5"
 nix = { version = "0.32", features = ["socket", "user", "fs", "mman", "signal"] }
 dashmap = "6"
 x509-parser = "0.18"
-tonic-build = "0.14"
 tonic-health = "0.14"
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"

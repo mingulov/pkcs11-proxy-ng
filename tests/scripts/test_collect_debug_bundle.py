@@ -312,7 +312,7 @@ class DebugBundleTest(unittest.TestCase):
             "#!/bin/sh\n"
             f": > '{ready}'\n"
             f"while [ ! -e '{proceed}' ]; do :; done\n"
-            "printf '%s\\n' 'rustc 1.88.0'\n",
+            "printf '%s\\n' 'rustc 1.89.0'\n",
             encoding="utf-8",
         )
         rustc.chmod(0o700)
@@ -361,7 +361,7 @@ class DebugBundleTest(unittest.TestCase):
 
     def test_successful_tool_version_output_cannot_embed_suffix_canary(self) -> None:
         canary = "SUCCESS-VERSION-CANARY-7c4108f2"
-        fake_bin = self.install_successful_command("rustc", f"rustc 1.88.0-{canary}")
+        fake_bin = self.install_successful_command("rustc", f"rustc 1.89.0-{canary}")
 
         result = self.run_collector(env={"PATH": f"{fake_bin}:{os.environ['PATH']}"})
 

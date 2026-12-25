@@ -7,7 +7,7 @@
     "tree": "2222222222222222222222222222222222222222",
     "lock": {"path": "Cargo.lock", "sha256": "083791b01c1a67ae66aca99070c9ee48082d04307473d494376e6de7cf9a654a"}
   },
-  "toolchain": {"rustc": "rustc 1.88.0", "cargo": "cargo 1.88.0", "target": "x86_64-unknown-linux-gnu"},
+  "toolchain": {"rustc": "rustc 1.89.0", "cargo": "cargo 1.89.0", "target": "x86_64-unknown-linux-gnu"},
   "binaries": {
     "daemon": {"path": "daemon.bin", "sha256": "30ef527c7a3e9bc9eb78b13fdc053f410eff7f2c0096b8dd2daf3415b0c7c0be"}
   },

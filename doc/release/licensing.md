@@ -63,7 +63,7 @@ Three pinned published crates lack license files in their own archives:
 their published source revision and uses hash-verified upstream license files
 from the reviewed `asn1-rs 0.7.2` or `tonic 0.14.11` sibling in the same
 target graph. Other missing or empty upstream license material stops the
-build. The selected Rust 1.98.1 sysroot must contain
+build. The selected Rust 1.101.0 sysroot must contain
 `share/doc/rust/COPYRIGHT-library.html`; its exact hash is recorded.
 
 The dependency notice review was refreshed on 2026-12-25 against the exact

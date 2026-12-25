@@ -25,7 +25,7 @@ TARGETS = ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-
 #: target builds on macos-15 (arm64); cross-building it elsewhere would fail
 #: these checks instead of silently shipping unexecuted binaries.
 NATIVE_EXEC_TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin")
-TOOLCHAIN = "1.98.1"
+TOOLCHAIN = "1.101.0"
 XWIN_VERSION = "cargo-xwin-xwin 0.23.1"
 ROOTS = ("pkcs11-proxy-ng", "pkcs11-proxy-ng-cli", "pkcs11-proxy-ng-shim")
 
