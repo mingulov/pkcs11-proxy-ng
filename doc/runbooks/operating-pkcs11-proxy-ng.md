@@ -349,8 +349,10 @@ one address remain, and clients need no change.
   its own memory is not shared: each client sees another one.
 * SoftHSM2 with its file store is only good for tests here. While one process logs in,
   another one can read a file that is half written. The daemon lets only one client
-  log in to a token at a time, but a client that starts at that moment may not see the token, or
-  get `CKR_TOKEN_NOT_RECOGNIZED` from `C_OpenSession`. Calling `C_Finalize` and
+  log in to a token at a time, but a provider process that starts at that moment may not know
+  the token. Two such processes wait for new clients, so a client can also get one later. It
+  then does not see the token, or gets `CKR_TOKEN_NOT_RECOGNIZED` from `C_OpenSession`
+  or `CKR_USER_PIN_NOT_INITIALIZED` from `C_Login`. Calling `C_Finalize` and
   `C_Initialize` helps. Without the proxy the same happens to programs that share such
   a token. openCryptoki and Kryoptic had no such problem with 100 clients.
 * Plan memory: with SoftHSM2, 100 clients need about 300 MB. Other providers need more.
