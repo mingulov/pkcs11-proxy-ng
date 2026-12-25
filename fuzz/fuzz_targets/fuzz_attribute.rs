@@ -7,7 +7,7 @@
 //!   depth>=2 nested templates (D8) with a typed `CkRv`;
 //! - accepted attributes round-trip back to an equal value;
 //! - the `CkAttributeType` predicates are mutually consistent
-//!   (template => array-flag; bool/ulong/ulong-array disjoint).
+//!   (template => array-flag, with two exceptions; bool/ulong/ulong-array disjoint).
 //!
 //! Input construction lives in `pkcs11_proxy_ng_proto::fuzz_support`, shared
 //! with the seed-semantics regression gates so the two cannot drift apart.
@@ -49,7 +49,12 @@ fuzz_target!(|data: &[u8]| {
     // Predicate consistency over the raw attr-type id.
     let t = CkAttributeType(attr.attr_type);
     if t.is_attribute_template() {
-        assert!(t.is_array_attribute(), "template implies array flag");
+        // PKCS#11 3.2 defines CKA_ENCAPSULATE_TEMPLATE and CKA_DECAPSULATE_TEMPLATE
+        // without the array flag.
+        assert!(
+            t.is_array_attribute() || matches!(t.0, 0x62A | 0x62B),
+            "template implies array flag"
+        );
     }
     let scalar_kinds = [t.is_bool(), t.is_ulong(), t.is_ulong_array()];
     assert!(

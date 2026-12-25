@@ -311,7 +311,7 @@ attribute-classifier laws, mechanism vendor/flag laws, `SecretBytes`
 length/content laws, output/session/slot/object gating laws, `CkRv`
 ok/err + vendor-range + spec-table laws, `CkInBuf` NULL/bytes pointer
 laws, and the official-mechanism table law. Run
-`cargo kani -p pkcs11-proxy-ng-types` (pinned verifier; see
+`cargo kani -p pkcs11-proxy-ng-types -Z stubbing` (pinned verifier; see
 `nightly.yml`). Each harness covers its modeled inputs exhaustively,
 but the models are bounded where CBMC needs a bound: fully symbolic
 scalars/ids for the classifier, vendor, flag-predicate, `CkRv`,

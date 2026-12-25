@@ -638,13 +638,13 @@ jobs:
           toolchain: 1.101.0
 
       - name: Install Kani verifier (pinned)
-        run: cargo install kani-verifier --locked --version 0.68.0
+        run: cargo install kani-verifier --locked --version 0.69.0
 
       - name: Kani first-time setup (toolchain + CBMC)
         run: cargo kani setup
 
       - name: Verify width proofs
-        run: cargo kani -p pkcs11-proxy-ng-types --output-format terse
+        run: cargo kani -p pkcs11-proxy-ng-types -Z stubbing --output-format terse
 
   # ── Release-path probe ────────────────────────────────────────────────────
   # Exercises the production uploader end to end against a scratch draft
