@@ -7,12 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
 ### Added
 
 - `proxy.provider_mode = "separate"`: a provider process for each client. Clients no
   longer share a login, sessions or session objects, and a provider crash affects one
   client. The default is still one provider for all clients. See "Many clients" in the
   operator runbook. For Linux; not tested on macOS and not available on Windows.
+
+### Changed
+
+- **Building from source needs Rust 1.89 or newer** (before: 1.88), because current
+  dependencies need it. The published binaries are built with Rust 1.101.0.
+- All dependencies are updated, among them `rustls`, `tokio`, `tonic`, `libloading` 0.9
+  and `toml` 1.
 
 ### Fixed
 

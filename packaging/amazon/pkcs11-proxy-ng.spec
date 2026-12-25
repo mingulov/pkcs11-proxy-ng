@@ -11,7 +11,7 @@
 # tools and the explicitly namespaced Python 3.11 interpreter.
 
 Name:           pkcs11-proxy-ng
-Version:        0.3.4
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        Rust PKCS#11 remote proxy
 
@@ -187,6 +187,11 @@ EOF
 exit 0
 
 %changelog
+* Fri Dec 25 2026 Denis Mingulov <denis@mingulov.com> - 0.4.0-1
+- Add proxy.provider_mode = "separate": a provider process for each client. Stop
+  the daemon without waiting for idle clients, and count and record failed logins
+  also when the client does not wait for the answer.
+
 * Fri Dec 25 2026 Denis Mingulov <denis@mingulov.com> - 0.3.4-1
 - Encrypt saved operation state, which let clients read and change internal data
   of the provider. Contain providers that write past output and attribute buffers,
