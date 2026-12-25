@@ -47,7 +47,7 @@ dashmap = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 # Step 20: property tests for the D4/T05 wire narrowers
