@@ -155,12 +155,17 @@ See [mTLS setup](mtls-setup.md) for deployment details.
 
 ## Unreleased testing scope
 
-The current tree is a testing candidate, not a public support claim. Use one logical
+The current tree is a testing candidate, not a public support claim. In the default
+mode, `provider_mode = "single"`, use one logical
 client in one trusted security domain per daemon and provider instance.
 Restart the daemon and provider before switching to an independent client or
 domain. Do not share an instance between mutually untrusted clients.
 `[proxy] max_contexts = 1` limits admission; it does not isolate native
-authentication state. [Multi-client isolation](v0.4.0-scope.md) remains planned.
+authentication state.
+
+With `provider_mode = "separate"`, many clients that trust each other can use one
+daemon on Linux. It has been tested with SoftHSM2, openCryptoki, Kryoptic and NSS;
+that is not a support claim for them. See the [v0.4 scope](v0.4.0-scope.md).
 
 The candidate supports `C_WaitForSlotEvent` only with `CKF_DONT_BLOCK`.
 Blocking mode returns local `CKR_FUNCTION_NOT_SUPPORTED`; clients share

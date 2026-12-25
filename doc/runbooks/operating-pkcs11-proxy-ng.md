@@ -6,15 +6,21 @@
 | Reference k8s manifests | [`examples/k8s/`](../../examples/k8s/) |
 | Example configs (dev/staging/prod) | [`examples/configs/`](../../examples/configs/) |
 
-## v0.2 single-client testing boundary
+## One client or many
+
+By default all clients of a daemon share one loaded provider, and with it the
+login. For more than one client, set `proxy.provider_mode = "separate"`: then each
+client gets a provider process of its own. See [Many clients](#4d-many-clients).
+
+The rest of this section is about the default mode, `"single"`.
 
 Use one logical client in one trusted security domain per daemon and provider
 instance. Restart both before handing the instance to an independent client or
 domain, even after disconnect or logout. `[proxy] max_contexts = 1` limits
 admission but does not clear native login state. Independent clients need
 separate daemon/provider instances; shared HSM or token isolation needs its
-own validation. See the [later scope](../release/v0.4.0-scope.md) for
-multi-client work.
+own validation. The [v0.4 scope](../release/v0.4.0-scope.md) says what is promised
+for many clients.
 
 ## v0.2 native-lifetime stop (implemented; candidate qualification separate)
 
@@ -307,6 +313,78 @@ daemons reject `[listener.local]` (§4b) — serve mTLS/TCP only there.
 macOS arm64 deployments use the same unix listener (peer credentials
 are supported on macOS); see `doc/release/macos-install.md`, shipped
 in the macOS bundle.
+
+## 4d. Many clients
+
+A PKCS#11 provider has one login for the whole process. When several clients share
+one provider, the second one gets `CKR_USER_ALREADY_LOGGED_IN`, and a logout of one
+client logs out all. With
+
+```toml
+[proxy]
+provider_mode = "separate"
+max_contexts = 100
+```
+
+the daemon starts a process for each client context, and that process loads the
+provider. To the provider it looks like 100 programs on one computer. One daemon and
+one address remain, and clients need no change.
+
+| | `"single"` (default) | `"separate"` |
+| --- | --- | --- |
+| Login, sessions, session objects | shared by all clients | each client has its own |
+| Token objects | shared | shared |
+| Provider crash | ends the daemon, all clients lose their sessions | only this client loses its sessions |
+| Memory | one provider | one provider for each client and two that wait |
+| Connections to the HSM | those of one program | those of one program for each client |
+
+**Before you use it**
+
+* Set `proxy.max_contexts` to the number of clients. The default is 1. A client over
+  the limit gets `CKR_HOST_MEMORY` from `C_Initialize`.
+* Ask the vendor how many programs or connections the HSM and its license allow. The
+  daemon needs `max_contexts` and two more, and for a moment also those of processes
+  that are just ending.
+* The provider must allow several processes at once. A token that a provider keeps in
+  its own memory is not shared: each client sees another one.
+* SoftHSM2 with its file store is only good for tests here. While one process logs in,
+  another one can read a file that is half written. The daemon lets only one client
+  log in to a token at a time, but a client that starts at that moment may not see the token, or
+  get `CKR_TOKEN_NOT_RECOGNIZED` from `C_OpenSession`. Calling `C_Finalize` and
+  `C_Initialize` helps. Without the proxy the same happens to programs that share such
+  a token. openCryptoki and Kryoptic had no such problem with 100 clients.
+* Plan memory: with SoftHSM2, 100 clients need about 300 MB. Other providers need more.
+* All provider processes run as the same user. This mode keeps clients apart that trust
+  each other. It is not a boundary between clients that do not.
+
+**What is different**
+
+* `proxy.max_concurrent_backend_calls`, `proxy.max_stuck_backend_calls` and
+  `proxy.max_blocking_threads` count for each client, not for the daemon. With
+  `max_stuck_backend_calls`, only the process of that client ends.
+* `proxy.backend_health_consecutive_failures` has no effect: failures of one client's
+  provider do not make the daemon `NOT_SERVING` for all others.
+* The limits in `[rate_limit]` are shared by all clients of one identity or one token,
+  as with one provider. Clients without authentication share one identity. There is one audit
+  log and one metrics endpoint. When a provider process ends during a call, the audit
+  log has a `System` record for that call with the result `CKR_DEVICE_ERROR`.
+* A state from `C_GetOperationState` can be restored only while the process of the
+  client that saved it runs.
+* After a crash of its provider, a client gets an error for the running call and
+  `CKR_CRYPTOKI_NOT_INITIALIZED` for the next ones. It must call `C_Initialize` and log
+  in again, as after a restart of the daemon.
+* The daemon reports `NOT_SERVING` when it cannot start provider processes and none is
+  waiting for a client.
+* If the mechanism file is broken at a SIGHUP, new clients get the last good version.
+
+In the process list, the processes of the clients are `--worker` children of the
+daemon. They end with the client, when its lease ends, or with the daemon. When the
+daemon stops, a process whose call hangs is killed five seconds after
+`proxy.shutdown_grace_secs` at the latest. Do not start or stop them yourself. The log line `client has its worker` connects a context ID with a
+process ID.
+
+This mode is for Linux. The daemon also accepts it on macOS, but it is not tested
+there. On Windows the daemon refuses to start with it.
 
 ## 5. Updating mechanism registry (vendor extensions, e.g. CloudHSM)
 
@@ -686,6 +764,7 @@ adding a config field without a row here fails CI.
 | `proxy.max_blocking_threads` | `512` | Tokio blocking pool for backend FFI calls. Must be > 0. |
 | `proxy.eviction_interval_secs` | `5` | Eviction-task sweep period, seconds. Must be > 0. |
 | `proxy.max_contexts` | `1` | Max active contexts; `0` = unlimited. The default `1` is the single-logical-client admission guardrail. |
+| `proxy.provider_mode` | `"single"` | `"single"`: all clients share one provider. `"separate"`: a provider process for each client, up to `max_contexts` ([many clients](#4d-many-clients)). |
 | `proxy.http2_keepalive_interval_secs` | `15` | Idle seconds before the daemon probes a TCP client with TCP keepalive. `0` = disabled. (The name is historical.) |
 | `proxy.http2_keepalive_timeout_secs` | `5` | Seconds between unanswered probes; the third one ends the connection. |
 | `proxy.startup_timeout_secs` | `30` | `populate_slots` deadline at startup; the daemon exits 1 past it. Raise for slow hardware HSMs. Must be > 0. |
@@ -941,7 +1020,7 @@ rotation option. Cases tolerant of multiplexing may share, but must treat
 created. For strict tenant isolation in production, partition daemons per
 tenant exactly as for crash containment (§4a).
 | a forked child starts uninitialized: it must call `C_Initialize` itself, and the parent's sessions are not valid in it | Call `C_Initialize` in the child, or use fork-then-exec | Application code (not daemon-side) |
-| A vendor module crash ends the daemon process | Use separate instances and keep each client on one replica (§4a); reopen sessions after restart (§6) | Deployment + application code |
+| A vendor module crash ends the daemon process | Use `provider_mode = "separate"` (§4d), or separate instances and keep each client on one replica (§4a); reopen sessions after restart (§6) | Deployment + application code |
 | Message-Init struct strictness: classic param structs on message Init fail closed (`CKR_MECHANISM_PARAM_INVALID`); lenient backends accept them direct | Pack the `CK_*_MESSAGE_PARAMS` struct for the mechanism on message Init | Application code |
 | Login attempts in proxy cooldown return `CKR_PIN_LOCKED` sooner than forwarded attempts | No constant-latency guarantee | Application |
 | Suspended session handles count toward the per-principal session quota; unset quotas bound nothing | Configure the quota for the trusted testing client; quotas do not qualify untrusted multi-tenancy | Deployment |

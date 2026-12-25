@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `proxy.provider_mode = "separate"`: a provider process for each client. Clients no
+  longer share a login, sessions or session objects, and a provider crash affects one
+  client. The default is still one provider for all clients. See "Many clients" in the
+  operator runbook. For Linux; not tested on macOS and not available on Windows.
+
+### Fixed
+
+- The daemon no longer waits for the whole `proxy.shutdown_grace_secs` (30 seconds by
+  default) when an idle client is connected. It ends one second after the last call, or
+  five seconds after it has sent a long answer.
+- The end of a long answer no longer gets lost when the daemon stops while a client with
+  a slow connection is reading it.
+- A login counts for `per_slot_failed_login_budget` and is in the audit log also when the
+  client does not wait for the answer. Before, a client could try PINs without a limit of
+  the proxy and without a record. The token's own limit always applied.
+- The older `GetAttributeValue` call now has the time limit and counts for the limit of
+  parallel calls, as all others do. The shim does not use it.
+
 ## [0.3.4] - 2026-12-25
 
 ### Added

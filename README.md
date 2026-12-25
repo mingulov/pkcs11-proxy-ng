@@ -28,8 +28,12 @@ Use **one logical client in one trusted security domain per daemon/provider
 instance**. Do not share it with mutually untrusted clients. Restart the daemon
 and provider before switching independent clients or domains.
 `[proxy] max_contexts = 1` limits admission; it does not establish isolation.
-Multi-client isolation is planned for a later version
-([v0.4 scope](./doc/release/v0.4.0-scope.md)).
+
+From v0.4.0 (not released yet), many clients that trust each other can use one
+daemon: set `provider_mode = "separate"`. Each
+client then gets a provider process, and so a login, of its own. The
+[runbook](./doc/runbooks/operating-pkcs11-proxy-ng.md#4d-many-clients) says what to
+check first.
 
 ## Quick start
 

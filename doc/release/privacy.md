@@ -7,11 +7,16 @@ below. These measures do not protect against a privileged process inspector.
 
 ## Client isolation scope
 
-Use one logical client in one trusted security domain per daemon/provider
-instance. Restart both before an independent client or domain takes over.
+By default, use one logical client in one trusted security domain per
+daemon/provider instance. Restart both before an independent client or domain takes over.
 `[proxy] max_contexts = 1` limits admission but does not clear native login
-state or establish cross-client object privacy. Multi-client isolation is
-deferred to the [later scope](v0.4.0-scope.md).
+state or establish cross-client object privacy.
+
+With `provider_mode = "separate"`, each client has a provider process of its own, and
+its login, sessions and session objects end with that process. All these processes run
+as one user, so this does not protect clients that do not trust each other. PINs and
+data pass through the front process of the daemon, which forwards them. See the
+[v0.4 scope](v0.4.0-scope.md).
 
 ## Classification
 
