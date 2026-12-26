@@ -138,7 +138,7 @@ qualification did not land, so support claims are unchanged from v0.3.0.
   — deploy, configure, roll out, troubleshoot; daemon and shim env vars
 - [`doc/provider-support-tables.md`](./doc/provider-support-tables.md) /
   [`doc/oasis-profile-coverage.md`](./doc/oasis-profile-coverage.md) — provider
-  and PKCS#11 spec coverage
+  tables and a dated comparison of published and working materials
 - [`doc/release/`](./doc/release/) — beta support matrix, mTLS setup, parity
   validation methodology, and the `0.x` release checklist. Scope rule for
   every direct-vs-proxied mismatch: proxy bugs get fixed here,
@@ -204,6 +204,25 @@ retention, and docs.rs follow-up — is in the
 ## Contributor rules
 
 Read [AGENTS.md](./AGENTS.md) before contributing.
+
+## Standards
+
+The shim presents a PKCS #11 interface to applications. The daemon acts as
+a consumer of the backend module. Available operations depend on the
+selected interface, the parameter formats the proxy can carry and the
+backend. A direct and a proxied call can agree even if both results differ
+from a specification requirement. See the [support matrix](./doc/release/beta-support-matrix.md)
+for the combinations tested.
+
+OASIS Open approved
+[PKCS #11 Specification Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/os/pkcs11-spec-v3.2-os.html) and
+[PKCS #11 Profiles Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/os/pkcs11-profiles-v3.2-os.html)
+on 3 June 2026.
+
+The [OASIS trademark policy](https://www.oasis-open.org/policies-guidelines/trademark/)
+identifies “OASIS” and the names of its specifications as trademarks of OASIS Open.
+The cited standards are © 2026 OASIS Open. All rights reserved.
+This project is independent of OASIS Open.
 
 ## License
 
