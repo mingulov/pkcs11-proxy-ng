@@ -7,6 +7,24 @@ reader limits were updated on 2026-09-22. For release support and
 current validation limits, see the [support matrix](release/beta-support-matrix.md)
 and [candidate notes](release/current.md).
 
+## Reading the May 2026 inventory
+
+Use [PKCS #11 Specification Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/os/pkcs11-spec-v3.2-os.html) and
+[PKCS #11 Profiles Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/os/pkcs11-profiles-v3.2-os.html) for the
+OASIS Standards approved on 3 June 2026. The inventory predates that approval.
+The [published 3.2 function list](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/published/3-02/pkcs11f.h)
+has no `C_DigestXof*` entries. The six entries below come from work on a
+later interface. Their absence does not count against v3.2 conformance.
+
+By 18 November 2026, the [working header](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/headers/pkcs11t.h)
+listed identifiers for the six KMAC, external μ and SHAKE names discussed
+below. An allocation in a working header does not change the v3.2 registry
+or add proxy support.
+
+The inventory counts three interface versions. The current shim also
+handles a backend that offers 3.1, using the 3.0 table layout with a 3.1
+version field. See the [interface selection test](../crates/shim/src/tests/interface.rs).
+
 ## Snapshot boundary
 
 The dated inventory compared external OASIS Markdown and published headers
@@ -37,7 +55,7 @@ invent missing values or extend standard function-list layouts.
 | Spec mechanism parameter structs tracked | 64 |
 | Message parameter shapes | 3 |
 | Intentional MockBackend inherited trait defaults | 2 (`C_GetFunctionStatus`, `C_CancelFunction`) |
-| Spec functions not exposed by current function-list tables | 6 (`C_DigestXof*`) |
+| Working-text functions outside the published 3.2 table | 6 (`C_DigestXof*`) |
 | Official published mechanism values | 463 |
 | Rust generated official mechanism values checked | 463 |
 | Spec mechanism names found in Markdown | 366 |
@@ -89,11 +107,10 @@ the working digest spec, all published `pkcs11f.h` headers checked, and the
 local function-list field table. The rows cite both the generated inventory
 guard and an ignored loaded-shim export-surface test proving the shim does not
 publish out-of-band `C_DigestXof*` symbols while preserving the standard
-`C_GetFunctionList` export. This records the OASIS source inconsistency as a
-deliberate ABI choice rather than a missing shim/server path.
+`C_GetFunctionList` export. The inventory compares sources from different stages of standardization.
 
-The interface matrix tracks the standard `PKCS 11` interfaces returned by the
-shim catalog: 2.40 (`CK_FUNCTION_LIST`), 3.0 (`CK_FUNCTION_LIST_3_0`), and 3.2
+The historical matrix recorded the following `PKCS 11` interfaces in the
+shim catalog at that time: 2.40 (`CK_FUNCTION_LIST`), 3.0 (`CK_FUNCTION_LIST_3_0`), and 3.2
 (`CK_FUNCTION_LIST_3_2`). It cites the OASIS `CK_INTERFACE` and
 `C_GetInterface*` spec sections plus loaded shim tests proving catalog order,
 version selection, and the default 3.2 interface. The generated interface rows
@@ -332,15 +349,14 @@ mock nonzero flags and supported operations.
 
 ## Interfaces and intentional omissions
 
-The shim exposes standard `PKCS 11` interface catalogs for 2.40, 3.0, and 3.2.
+The May inventory covered `PKCS 11` interface versions 2.40, 3.0 and 3.2.
 `C_GetFunctionList`, `C_GetInterfaceList`, and `C_GetInterface` are local
 shim entry points and do not need RPCs. Loaded-shim tests check catalog order
 and version selection.
 
 The six `C_DigestXof*` functions appear in working specification text but
 have no fields in the published function lists or the `cryptoki-sys` layouts
-used here. They remain explicit gaps; the shim adds neither private exports
-nor custom function-list fields.
+used in that snapshot. The shim keeps the published v3.2 layout intact.
 
 `MockBackend` inherits `CKR_FUNCTION_NOT_PARALLEL` defaults for
 `C_GetFunctionStatus` and `C_CancelFunction`. It does not simulate legacy
@@ -349,7 +365,7 @@ parallel execution.
 The following are intentional omissions from the default mechanism registry
 under [the contributor rules](../AGENTS.md#12-mechanism-parameter-rules):
 
-- Working-spec names without published numeric values:
+- Working names outside the published v3.2 registry:
   `CKM_KMAC128`, `CKM_KMAC256`, `CKM_ML_DSA_EXTERNAL_MU`,
   `CKM_ML_DSA_EXTERNAL_MU_GEN`, `CKM_SHAKE_128`, and `CKM_SHAKE_256`.
   They receive no project-local mechanism numbers.
@@ -403,7 +419,7 @@ including nonblocking-only native slot waits, are in the
 | Area | Functions | Coverage Level | Test Location |
 |------|-----------|---------------|---------------|
 | General | C_Initialize, C_Finalize, C_GetInfo, C_GetFunctionList | Full (including C_Initialize/C_Finalize reserved-pointer validation) | shim ABI tests, integration tests |
-| Interface | C_GetInterfaceList, C_GetInterface | Full (2.40, 3.0, 3.2) | shim interface catalog tests |
+| Interface | C_GetInterfaceList, C_GetInterface | May inventory (2.40, 3.0, 3.2) | shim interface catalog tests |
 | Slot/Token | C_GetSlotList, C_GetSlotInfo, C_GetTokenInfo, C_GetMechanismList, C_GetMechanismInfo, C_WaitForSlotEvent | Represented (including C ABI reserved-pointer validation, MockBackend blocking/nonblocking slot-event queue semantics, finalize/init slot-event lifecycle cleanup, and loaded-shim nonblocking lifecycle dispatch) | integration tests, provider matrix, MockBackend tests |
 | Session | C_OpenSession, C_CloseSession, C_CloseAllSessions, C_GetSessionInfo | Full | integration tests, concurrency tests |
 | Login/Auth | C_Login, C_Logout, C_InitToken, C_InitPIN, C_SetPIN | Full | integration tests, auth matrix |
