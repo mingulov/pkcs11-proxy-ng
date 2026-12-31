@@ -1463,7 +1463,7 @@ dependencies = [
 name = "pkcs11-proxy-ng-cli"
 version = "0.4.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "hex",
  "pkcs11-proxy-ng",
