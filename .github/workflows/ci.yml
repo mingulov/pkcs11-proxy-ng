@@ -281,7 +281,7 @@ jobs:
           sudo apt-get install -y build-essential util-linux
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -331,7 +331,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -406,7 +406,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -456,7 +456,7 @@ jobs:
           sudo apt-get install -y gcc-multilib libc6-dev-i386
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -509,7 +509,7 @@ jobs:
           sudo apt-get install -y clang lld llvm nasm
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -564,7 +564,7 @@ jobs:
           sudo apt-get install -y musl-tools
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -663,7 +663,7 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/pkg-candidate/target" >> "$GITHUB_ENV"
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -724,7 +724,7 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/pkg-consumers/target" >> "$GITHUB_ENV"
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -787,7 +787,7 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/archive-linux/target" >> "$GITHUB_ENV"
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -875,7 +875,7 @@ jobs:
           sudo apt-get install -y clang lld llvm nasm
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.10.17
           install_args: "protoc"
@@ -961,7 +961,7 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/archive-macos/target" >> "$GITHUB_ENV"
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.10.17
           install_args: "protoc"
