@@ -8,6 +8,7 @@ pub mod mechanism_official;
 pub mod mechanism_param_manifest;
 pub mod mechanism_registry;
 pub mod object;
+pub mod otp_signature;
 pub mod output;
 pub mod secret;
 pub mod session;

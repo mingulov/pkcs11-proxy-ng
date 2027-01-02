@@ -1414,7 +1414,7 @@ pub(crate) async fn message_sign_init(
 
         // R13 (S2 §6): operator exclusion → MECHANISM_INVALID before auth.
         if let Err(rv) = check_operator_exclusion(&registry, mechanism.mechanism_type)
-            .and_then(|()| check_signature_is_bytes(&registry, mechanism.mechanism_type))
+            .and_then(|()| check_signature_is_bytes(&registry, &mechanism))
         {
             return Ok(Response::new(pkcs11_proxy_ng_proto::MessageSignInitResponse {
                 ck_rv: rv.0,

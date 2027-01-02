@@ -1,4 +1,5 @@
 use cryptoki_sys::*;
+use pkcs11_proxy_ng_types::shape_descriptors::ParamAbi;
 use pkcs11_proxy_ng_types::*;
 
 use crate::state;
@@ -33,12 +34,16 @@ pub unsafe extern "C" fn c_sign_init(
             Ok(mech) => mech,
             Err(e) => return rv_err(resolve_suspect_mech_error(h_session, e)),
         };
-        let result = with_client!(client => client.sign_init(
+        let result = with_client!(client => client.sign_init_with_otp_abi(
             CkSessionHandle(h_session as u64),
             &mech,
             CkObjectHandle(h_key as u64),
+            ParamAbi::native(),
         ));
         reconcile_suspect_session(h_session, &result);
+        if result.is_ok() {
+            state::set_signs_one_time_password(h_session, mech.signs_one_time_password());
+        }
         unit_result_to_rv(result)
     })
 }

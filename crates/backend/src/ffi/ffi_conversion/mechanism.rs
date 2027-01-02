@@ -59,6 +59,14 @@ pub(crate) struct FfiMechanism {
 }
 
 impl FfiMechanism {
+    /// See [`CkMechanism::signs_one_time_password`].
+    pub(in crate::ffi) fn signs_one_time_password(&self) -> bool {
+        matches!(
+            CkMechanismType(self.ck_mechanism().mechanism as u64),
+            CkMechanismType::SECURID | CkMechanismType::HOTP | CkMechanismType::ACTI
+        ) || matches!(self._backing, FfiParamBacking::Otp(..))
+    }
+
     /// Owned copy of the heap-allocated outer `CK_MECHANISM`.
     ///
     /// Copies only: no live `&CK_MECHANISM` into retained storage escapes,

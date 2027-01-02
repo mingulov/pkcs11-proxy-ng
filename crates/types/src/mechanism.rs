@@ -3068,6 +3068,18 @@ pub struct CkMechanism {
     pub params: Option<CkMechanismParams>,
 }
 
+impl CkMechanism {
+    /// Whether `C_Sign` returns a `CK_OTP_SIGNATURE_INFO` for it instead of plain
+    /// bytes (see [`crate::otp_signature`]). Shim, daemon and backend all see the
+    /// same mechanism, so they all decide the same.
+    pub fn signs_one_time_password(&self) -> bool {
+        matches!(
+            self.mechanism_type,
+            CkMechanismType::SECURID | CkMechanismType::HOTP | CkMechanismType::ACTI
+        ) || matches!(self.params, Some(CkMechanismParams::Otp(_)))
+    }
+}
+
 /// Enum of modeled mechanism parameter types. New variants are added as
 /// parameter structures are modeled per ADR-0001 §6.
 #[derive(Debug, Clone, PartialEq)]

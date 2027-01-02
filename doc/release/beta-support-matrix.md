@@ -117,10 +117,12 @@ These remain valuable but do **not** block or qualify the beta:
   and opens the backend session with a NULL Notify. The shim logs a
   one-time warning per process when a non-NULL Notify is supplied; the
   returned `CK_RV` is unaffected.
-- **One-time passwords can be verified, not generated:** `C_SignInit` with
-  `CKM_HOTP`, `CKM_SECURID` or `CKM_ACTI` fails with `CKR_MECHANISM_INVALID`. The
-  result would be a `CK_OTP_SIGNATURE_INFO`, whose pointers name the memory of the
-  daemon and have no meaning for the client.
+- **One-time passwords need the same platform on both sides:** `C_Sign` with
+  `CKM_HOTP`, `CKM_SECURID` or `CKM_ACTI` returns a `CK_OTP_SIGNATURE_INFO`, a
+  structure with pointers. It works if shim and daemon are both newer than 0.4.0 and
+  have the same pointer and `CK_ULONG` sizes. Otherwise `C_SignInit` fails with
+  `CKR_MECHANISM_INVALID`. So do `C_SignRecoverInit` and `C_MessageSignInit`, for which
+  the standard does not define these mechanisms. Verifying always works.
 - **Backend-crash blast radius:** multiple logical clients share a backend; a
   hard backend crash can affect co-located clients. Mitigated operationally (run
   multiple daemon instances + client reconnect); see the

@@ -575,6 +575,10 @@ message SignInitRequest {
   uint64 session_handle = 2;
   Mechanism mechanism = 3;
   uint64 key_handle = 4;
+  // The client's native ABI (a NativeParameterAbi number), if it can take a
+  // CK_OTP_SIGNATURE_INFO whose pointers are offsets into the signature.
+  // 0: it cannot. The daemon then refuses one-time password mechanisms.
+  uint32 otp_signature_abi = 5;
 }
 message SignInitResponse {
   uint64 ck_rv = 1;

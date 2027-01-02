@@ -5,6 +5,8 @@ use super::{
     output_buffer::{OutputBuffer, SPARE_BYTES},
 };
 use crate::traits::CkDeriveKeyOutputResult;
+use pkcs11_proxy_ng_types::otp_signature::rebase_otp_signature;
+use pkcs11_proxy_ng_types::shape_descriptors::ParamAbi;
 use pkcs11_proxy_ng_types::*;
 
 /// Maximum output buffer the daemon will allocate for a single PKCS#11 call.
@@ -451,6 +453,47 @@ impl FfiBackend {
     /// observable behavior where cancel emptied the whole cache.
     pub(super) fn drop_mech_cache_family(&self, session: CkSessionHandle, family: OperationFamily) {
         self.mech_cache.remove(&(session.0, family));
+    }
+
+    /// Whether the session's last successful `C_SignInit` was for a one-time
+    /// password mechanism.
+    pub(super) fn signs_one_time_password(&self, session: CkSessionHandle) -> bool {
+        self.mech_cache
+            .get(&(session.0, OperationFamily::Sign))
+            .is_some_and(|mechanism| mechanism.signs_one_time_password())
+    }
+
+    /// `C_Sign` and `C_SignFinal`. The pointers of a one-time password
+    /// signature become offsets, so no address of the daemon leaves it. If they
+    /// cannot, the client gets an error and no signature.
+    pub(super) fn call_signature_exact<TFunction, F>(
+        &self,
+        admission: &OrdinaryGuard,
+        session: CkSessionHandle,
+        function: Option<TFunction>,
+        spec: &CkOutputBufferSpec,
+        mut call: F,
+    ) -> CkResult<CkOutputBufferResult>
+    where
+        TFunction: Copy,
+        F: FnMut(
+            TFunction,
+            *mut cryptoki_sys::CK_BYTE,
+            *mut cryptoki_sys::CK_ULONG,
+        ) -> cryptoki_sys::CK_RV,
+    {
+        let one_time_password = self.signs_one_time_password(session);
+        let mut address = 0;
+        let mut result =
+            Self::call_bytes_exact(admission, function, spec, |function, output, length| {
+                address = output.addr() as u64;
+                call(function, output, length)
+            })?;
+        if one_time_password && let Some(signature) = &mut result.value {
+            let abi = ParamAbi::native().ok_or(CkRv::DEVICE_ERROR)?;
+            signature.expose_mut(|bytes| rebase_otp_signature(bytes, abi, address, 0))?;
+        }
+        Ok(result)
     }
 
     /// Drop every cached mechanism of the given session, plus its last-Init

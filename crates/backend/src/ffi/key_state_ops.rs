@@ -410,7 +410,13 @@ impl FfiBackend {
             |function| unsafe {
                 function(h_session, state_ptr as *mut _, ck_state_len, h_enc_key, h_auth_key)
             },
-        )
+        )?;
+        // The restored operation replaced the one-time password operation, and
+        // its signature is plain bytes.
+        if self.signs_one_time_password(session) {
+            self.drop_mech_cache_family(session, OperationFamily::Sign);
+        }
+        Ok(())
     }
 
     pub(super) fn ffi_seed_random(

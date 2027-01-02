@@ -340,6 +340,25 @@ fn evict_message_operations(h_session: CK_SESSION_HANDLE) {
     lock_recovering(&MESSAGE_OPERATION_STATES).retain(|(session, _), _| *session != h_session);
 }
 
+/// Sessions whose last successful `C_SignInit` was for a one-time password
+/// mechanism. Their signature has offsets where the application expects
+/// pointers.
+static ONE_TIME_PASSWORD_SESSIONS: PerProcess<Mutex<HashSet<CK_SESSION_HANDLE>>> =
+    PerProcess::new();
+
+pub(crate) fn set_signs_one_time_password(h_session: CK_SESSION_HANDLE, yes: bool) {
+    let mut sessions = lock_recovering(&ONE_TIME_PASSWORD_SESSIONS);
+    if yes {
+        sessions.insert(h_session);
+    } else {
+        sessions.remove(&h_session);
+    }
+}
+
+pub(crate) fn signs_one_time_password(h_session: CK_SESSION_HANDLE) -> bool {
+    lock_recovering(&ONE_TIME_PASSWORD_SESSIONS).contains(&h_session)
+}
+
 pub(crate) fn remember_session_slot(h_session: CK_SESSION_HANDLE, slot_id: CK_SLOT_ID) {
     lock_recovering(&SESSION_SLOTS).insert(h_session, slot_id);
 }
@@ -357,6 +376,7 @@ pub(crate) fn is_session_known(h_session: CK_SESSION_HANDLE) -> bool {
 }
 
 fn forget_session_slot(h_session: CK_SESSION_HANDLE) {
+    set_signs_one_time_password(h_session, false);
     // F4 round-2: remove the membership and its suspect mark under the
     // canonical order, so a concurrent mark cannot recreate this
     // session's mark after the clear.
@@ -460,6 +480,7 @@ pub(crate) fn clear_all_caches() {
         suspect.clear();
     }
     lock_recovering(&MESSAGE_OPERATION_STATES).clear();
+    lock_recovering(&ONE_TIME_PASSWORD_SESSIONS).clear();
 }
 
 /// Forget session ownership and all message-operation discriminators without

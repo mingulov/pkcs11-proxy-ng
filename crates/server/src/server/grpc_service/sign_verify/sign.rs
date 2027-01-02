@@ -14,8 +14,9 @@ use super::super::authorization::mechanism_permitted;
 use super::super::ck_result_to_rv;
 use super::super::mechanism_handles::remap_mechanism_handles;
 use super::super::mechanism_input::{
-    check_operator_exclusion, check_signature_is_bytes, current_registry_snapshot,
-    daemon_validation_abis, sanitize_mechanism_input, validate_mechanism_transport,
+    check_client_takes_signature, check_operator_exclusion, check_signature_is_bytes,
+    current_registry_snapshot, daemon_validation_abis, sanitize_mechanism_input,
+    validate_mechanism_transport,
 };
 use super::super::service_utils::{
     check_sanitize, ck_rv_only, input_from_wire, parse_mechanism, resolve_session,
@@ -40,6 +41,7 @@ pub(crate) async fn sign_init(
     let sanitize_inputs = ctx.sanitize_inputs;
     let req = request.into_inner();
     let ctx_id = ClientContextId(req.client_context_id);
+    let otp_abi = req.otp_signature_abi;
 
     // ADR-0010 sanitize_inputs: reject NULL mechanism before reaching the module.
     if sanitize_inputs && req.mechanism.is_none() {
@@ -86,7 +88,7 @@ pub(crate) async fn sign_init(
     };
     // S2 §6: operator exclusion precedes authorization.
     if let Err(rv) = check_operator_exclusion(&registry, mechanism.mechanism_type)
-        .and_then(|()| check_signature_is_bytes(&registry, mechanism.mechanism_type))
+        .and_then(|()| check_client_takes_signature(&registry, &mechanism, otp_abi))
     {
         return Ok(Response::new(pkcs11_proxy_ng_proto::SignInitResponse { ck_rv: rv.0 }));
     }
@@ -335,7 +337,7 @@ pub(crate) async fn sign_recover_init(
     };
     // S2 §6: operator exclusion precedes authorization.
     if let Err(rv) = check_operator_exclusion(&registry, mechanism.mechanism_type)
-        .and_then(|()| check_signature_is_bytes(&registry, mechanism.mechanism_type))
+        .and_then(|()| check_signature_is_bytes(&registry, &mechanism))
     {
         return Ok(Response::new(pkcs11_proxy_ng_proto::SignRecoverInitResponse { ck_rv: rv.0 }));
     }
@@ -647,26 +649,37 @@ mod tests {
     }
 
     /// The signature of a one-time password mechanism is a structure with pointers.
-    /// They would name the daemon's memory, so the client must not get them.
+    /// A client gets it only if it can take offsets for them (issue #87).
     #[tokio::test]
-    async fn one_time_passwords_are_refused_before_the_provider_is_called() {
+    async fn one_time_passwords_need_a_client_that_takes_offsets() {
+        let native = pkcs11_proxy_ng_types::shape_descriptors::ParamAbi::native().unwrap() as u32;
         let otp = [CkMechanismType::SECURID, CkMechanismType::HOTP, CkMechanismType::ACTI];
         let offered = [&otp[..], &[CkMechanismType::RSA_PKCS]].concat();
         let (ctx, ctx_id, session) = make_ctx_with(offered).await;
-        let init = async |mechanism: CkMechanismType| {
+        // The provider is asked: the mock has no open session.
+        let provider_answer = CkRv::SESSION_HANDLE_INVALID;
+        let init = async |mechanism: CkMechanismType, otp_signature_abi: u32| {
             let mechanism = CkMechanism { mechanism_type: mechanism, params: None };
             let req = pkcs11_proxy_ng_proto::SignInitRequest {
                 client_context_id: ctx_id.0.clone(),
                 session_handle: session,
                 mechanism: Some((&mechanism).try_into().unwrap()),
                 key_handle: 0,
+                otp_signature_abi,
             };
             CkRv(super::sign_init(&ctx, Request::new(req)).await.unwrap().into_inner().ck_rv)
         };
         for mechanism in otp {
-            assert_eq!(init(mechanism).await, CkRv::MECHANISM_INVALID, "{mechanism:?}");
+            // An older client sends 0. A client with other structures cannot
+            // use the daemon's.
+            for abi in (0..=5).filter(|abi| *abi != native) {
+                assert_eq!(init(mechanism, abi).await, CkRv::MECHANISM_INVALID, "{mechanism:?}");
+            }
+            assert_eq!(init(mechanism, native).await, provider_answer, "{mechanism:?}");
         }
-        assert_ne!(init(CkMechanismType::RSA_PKCS).await, CkRv::MECHANISM_INVALID);
+        for abi in [0, native] {
+            assert_eq!(init(CkMechanismType::RSA_PKCS, abi).await, provider_answer);
+        }
 
         // The standard defines only C_SignInit for them, but a provider may do more.
         let hotp = CkMechanism { mechanism_type: CkMechanismType::HOTP, params: None };
@@ -689,9 +702,10 @@ mod tests {
         assert_eq!(CkRv(message.await.unwrap().into_inner().ck_rv), CkRv::MECHANISM_INVALID);
     }
 
-    /// Vendor mechanisms with such a result are found by their configured parameters.
+    /// Vendor mechanisms with such a result are found by their parameters. If the
+    /// configuration says so but none came, the backend could not find it.
     #[test]
-    fn a_mechanism_configured_with_one_time_password_parameters_is_refused() {
+    fn a_mechanism_configured_with_one_time_password_parameters_needs_them() {
         let registry = pkcs11_proxy_ng_types::mechanism_registry::MechanismRegistry::from_parts(
             [(0x8000_0001, "otp".to_string()), (0x8000_0002, "raw".to_string())].into(),
             Default::default(),
@@ -699,10 +713,19 @@ mod tests {
             pkcs11_proxy_ng_types::mechanism_registry::DiscoveryMode::Transparent,
             String::new(),
         );
-        let check =
-            |mechanism| super::check_signature_is_bytes(&registry, CkMechanismType(mechanism));
-        assert_eq!(check(0x8000_0001), Err(CkRv::MECHANISM_INVALID));
-        assert_eq!(check(0x8000_0002), Ok(()));
+        let native = pkcs11_proxy_ng_types::shape_descriptors::ParamAbi::native().unwrap() as u32;
+        let params = CkMechanismParams::Otp(pkcs11_proxy_ng_types::OtpParams {
+            params_presence: pkcs11_proxy_ng_types::PointerArray::present(vec![]),
+        });
+        let check = |mechanism, params: Option<&CkMechanismParams>, abi| {
+            let mechanism =
+                CkMechanism { mechanism_type: CkMechanismType(mechanism), params: params.cloned() };
+            super::check_client_takes_signature(&registry, &mechanism, abi)
+        };
+        assert_eq!(check(0x8000_0001, Some(&params), native), Ok(()));
+        assert_eq!(check(0x8000_0001, Some(&params), 0), Err(CkRv::MECHANISM_INVALID));
+        assert_eq!(check(0x8000_0001, None, native), Err(CkRv::MECHANISM_INVALID));
+        assert_eq!(check(0x8000_0002, None, 0), Ok(()));
     }
 
     /// W1-C1-13 (cross-op pin): same dual defect as the encrypt_init pin —
@@ -731,6 +754,7 @@ mod tests {
                 pkcs11_proxy_ng_proto::Mechanism::try_from(&ck).expect("HKDF must convert"),
             ),
             key_handle: 0,
+            otp_signature_abi: 0,
         };
         let resp = super::sign_init(&ctx, Request::new(req)).await.unwrap().into_inner();
         assert_eq!(

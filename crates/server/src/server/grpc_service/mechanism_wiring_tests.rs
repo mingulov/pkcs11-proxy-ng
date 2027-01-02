@@ -493,6 +493,7 @@ async fn drive_sign_init(h: &Harness, mechanism: Option<P>) -> u64 {
         client_context_id: h.ctx_id(),
         session_handle: h.session,
         key_handle: h.key,
+        otp_signature_abi: 0,
         mechanism,
     };
     super::sign_verify::sign_init(&h.ctx, Request::new(req)).await.unwrap().into_inner().ck_rv

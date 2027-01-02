@@ -120,6 +120,9 @@ pub unsafe extern "C" fn c_set_operation_state(
                 operation.shape = saved_shape;
             }
         }
+        if result.is_ok() {
+            state::set_signs_one_time_password(h_session, false);
+        }
         unit_result_to_rv(result.map_err(|error| error.ck_rv))
     })
 }

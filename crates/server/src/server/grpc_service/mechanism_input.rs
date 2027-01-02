@@ -44,21 +44,34 @@ pub(super) fn check_operator_exclusion(
     Ok(())
 }
 
-/// Refuses to generate one-time passwords. The signature would be a
-/// `CK_OTP_SIGNATURE_INFO`: a structure with pointers into the daemon's memory.
-/// Verifying takes only the password and works.
+/// Refuses one-time password mechanisms where the result must be plain bytes.
+/// Their signature is a `CK_OTP_SIGNATURE_INFO`: a structure with pointers into
+/// the daemon's memory. Verifying takes only the password and works.
 pub(super) fn check_signature_is_bytes(
     registry: &MechanismRegistry,
-    mech_type: CkMechanismType,
+    mechanism: &CkMechanism,
 ) -> Result<(), CkRv> {
-    let standard = matches!(
-        mech_type,
-        CkMechanismType::SECURID | CkMechanismType::HOTP | CkMechanismType::ACTI
-    );
-    if standard || registry.param_shape(mech_type.0) == Some("otp") {
+    if mechanism.signs_one_time_password()
+        || registry.param_shape(mechanism.mechanism_type.0) == Some("otp")
+    {
         return Err(CkRv::MECHANISM_INVALID);
     }
     Ok(())
+}
+
+/// For `C_SignInit`: the client can take a one-time password if it says so and
+/// has the daemon's native layout. The backend then sends offsets for the
+/// pointers (`pkcs11_proxy_ng_types::otp_signature`).
+pub(super) fn check_client_takes_signature(
+    registry: &MechanismRegistry,
+    mechanism: &CkMechanism,
+    client_otp_abi: u32,
+) -> Result<(), CkRv> {
+    let same_layout = ParamAbi::native().is_some_and(|abi| abi as u32 == client_otp_abi);
+    if mechanism.signs_one_time_password() && same_layout {
+        return Ok(());
+    }
+    check_signature_is_bytes(registry, mechanism)
 }
 
 /// The ABIs transport validation decides under (R13): local is this

@@ -42,6 +42,9 @@ impl FfiBackend {
     ) -> CkResult<SecretBytes> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
+        if self.signs_one_time_password(session) {
+            return Err(CkRv::MECHANISM_INVALID); // Only the exact calls send offsets.
+        }
         Self::call_bytes(
             &admission,
             unsafe { (*self.func_list).C_Sign },
@@ -66,6 +69,9 @@ impl FfiBackend {
     pub(super) fn ffi_sign_final(&self, session: CkSessionHandle) -> CkResult<SecretBytes> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
+        if self.signs_one_time_password(session) {
+            return Err(CkRv::MECHANISM_INVALID); // Only the exact calls send offsets.
+        }
         Self::call_bytes(
             &admission,
             unsafe { (*self.func_list).C_SignFinal },
@@ -128,8 +134,9 @@ impl FfiBackend {
     ) -> CkResult<CkOutputBufferResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
-        Self::call_bytes_exact(
+        self.call_signature_exact(
             &admission,
+            session,
             unsafe { (*self.func_list).C_Sign },
             spec,
             |function, signature, signature_len| {
@@ -145,8 +152,9 @@ impl FfiBackend {
     ) -> CkResult<CkOutputBufferResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
-        Self::call_bytes_exact(
+        self.call_signature_exact(
             &admission,
+            session,
             unsafe { (*self.func_list).C_SignFinal },
             spec,
             |function, signature, signature_len| {
@@ -1328,6 +1336,82 @@ mod tests {
 
     fn rsa_pkcs_mechanism() -> CkMechanism {
         CkMechanism { mechanism_type: CkMechanismType::RSA_PKCS, params: None }
+    }
+
+    /// Writes a `CK_OTP_SIGNATURE_INFO` with one value, as a provider does.
+    /// With `data` of one byte, the value is outside the buffer.
+    unsafe extern "C" fn sign_one_time_password(
+        _session: cryptoki_sys::CK_SESSION_HANDLE,
+        _data: *mut cryptoki_sys::CK_BYTE,
+        data_len: cryptoki_sys::CK_ULONG,
+        signature: *mut cryptoki_sys::CK_BYTE,
+        signature_len: *mut cryptoki_sys::CK_ULONG,
+    ) -> cryptoki_sys::CK_RV {
+        use cryptoki_sys::{CK_OTP_PARAM, CK_OTP_SIGNATURE_INFO};
+        let (head, entry) = (size_of::<CK_OTP_SIGNATURE_INFO>(), size_of::<CK_OTP_PARAM>());
+        unsafe {
+            signature_len.write((head + entry + 6) as cryptoki_sys::CK_ULONG);
+            if signature.is_null() {
+                return cryptoki_sys::CKR_OK;
+            }
+            let value = signature.add(head + entry);
+            value.copy_from(b"755224".as_ptr(), 6);
+            let outside = signature.wrapping_sub(64);
+            let param = CK_OTP_PARAM {
+                type_: cryptoki_sys::CK_OTP_VALUE,
+                pValue: if data_len == 1 { outside.cast() } else { value.cast() },
+                ulValueLen: 6,
+            };
+            signature.add(head).cast::<CK_OTP_PARAM>().write_unaligned(param);
+            let info = CK_OTP_SIGNATURE_INFO { pParams: signature.add(head).cast(), ulCount: 1 };
+            signature.cast::<CK_OTP_SIGNATURE_INFO>().write_unaligned(info);
+        }
+        cryptoki_sys::CKR_OK
+    }
+
+    /// Issue #87: offsets leave the daemon, never its addresses.
+    #[test]
+    fn a_one_time_password_signature_has_offsets_for_pointers() {
+        use cryptoki_sys::{CK_OTP_PARAM, CK_OTP_SIGNATURE_INFO};
+        let (head, entry) = (size_of::<CK_OTP_SIGNATURE_INFO>(), size_of::<CK_OTP_PARAM>());
+        let (mut backend, mut functions) = backend_with_init_stubs();
+        functions.C_Sign = Some(sign_one_time_password);
+        backend.func_list = functions.as_mut();
+        backend.lifecycle_domain.open_for_tests();
+        let session = CkSessionHandle(7);
+        let init = |mechanism: &CkMechanism| {
+            let mechanism = validated_mechanism_for_tests(mechanism);
+            backend.ffi_sign_init(session, &mechanism, CkObjectHandle(9)).unwrap();
+        };
+        let sign = |data: &[u8]| {
+            let spec = CkOutputBufferSpec {
+                buffer_present: true,
+                buffer_len: 256,
+                length_pointer_null: false,
+            };
+            backend.ffi_sign_exact(session, CkInBuf::Bytes(data), &spec)
+        };
+        let hotp = CkMechanism { mechanism_type: CkMechanismType::HOTP, params: None };
+        init(&hotp);
+        let signature = sign(b"").unwrap().value.unwrap();
+        signature.expose(|bytes| {
+            assert_eq!(bytes.len(), head + entry + 6);
+            let info = unsafe { bytes.as_ptr().cast::<CK_OTP_SIGNATURE_INFO>().read_unaligned() };
+            let param = unsafe { bytes.as_ptr().add(head).cast::<CK_OTP_PARAM>().read_unaligned() };
+            let (params, count, value) = (info.pParams, info.ulCount, param.pValue);
+            assert_eq!((params.addr(), count, value.addr()), (head, 1, head + entry));
+            assert_eq!(&bytes[head + entry..], b"755224");
+        });
+        assert_eq!(sign(b"x").unwrap_err(), CkRv::DEVICE_ERROR);
+        // The calls that return plain bytes cannot say that these are offsets.
+        assert_eq!(
+            backend.ffi_sign(session, CkInBuf::Bytes(b"")).unwrap_err(),
+            CkRv::MECHANISM_INVALID
+        );
+
+        // The next operation of the session is an ordinary one again.
+        init(&rsa_pkcs_mechanism());
+        assert!(sign(b"x").is_ok());
     }
 
     #[test]

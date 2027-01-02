@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `C_Sign` generates one-time passwords with `CKM_HOTP`, `CKM_SECURID` and `CKM_ACTI`. Shim
+  and daemon must both have this version and the same platform sizes. (#87)
 - `CKM_SALSA20_POLY1305` and `CKM_CHACHA20_POLY1305`: with the nonce length in bits, as
   the specification has it, the shim read eight times too many bytes. The program could
   crash, and up to 168 bytes of its memory after the nonce went to the daemon and the
