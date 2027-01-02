@@ -15,7 +15,10 @@ still run and compared.
 
 The gate fails when
 
-- a run ends with an exit code other than 0 or 1, or its result is incomplete;
+- a run ends with an exit code other than 0 or 1, or its result is incomplete.
+  Only the direct run may be incomplete, and only when a call of the provider
+  hung in it: SoftHSM2 on Windows never returns from making an RSA key with the
+  public exponent 1, and the rest of that file is then missing in the direct run;
 - a test is red (failed, error, crashed, timeout) proxied and not direct;
 - more than ``MAX_LOST_PASSES`` tests pass directly and do not pass proxied
   (one crash of the provider ends a shared daemon, and the rest of that file is
@@ -418,7 +421,10 @@ def judge(name, direct, proxied, direct_outcomes, proxied_outcomes, daemon_exits
     reasons = []
     for label, results in (("direct", direct), (name, proxied)):
         if results["summary"].get("incomplete"):
-            reasons.append(f"the result of the {label} run is incomplete")
+            if label == "direct" and results["summary"].get("timeout"):
+                log(f"{name}: the provider hung in the direct run, which is incomplete")
+            else:
+                reasons.append(f"the result of the {label} run is incomplete")
         if not results["summary"].get("passed"):
             reasons.append(f"nothing passed in the {label} run")
     direct_red, proxied_red = load_red(direct), load_red(proxied)

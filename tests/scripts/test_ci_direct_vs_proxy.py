@@ -256,6 +256,17 @@ class JudgeTests(unittest.TestCase):
         empty["summary"]["passed"] = 0
         self.assertTrue(self.judge(good, empty))
 
+    def test_only_the_direct_run_may_be_incomplete_after_a_hang(self) -> None:
+        good = results(status="passed")
+        hung = results(("t1", "timeout"), status="timeout", incomplete=True)
+        hung["summary"]["timeout"] = 1
+        self.assertEqual(self.judge(hung, good), [])
+        self.assertEqual(
+            self.judge(hung, hung), ["the result of the proxied run is incomplete"]
+        )
+        # What the direct run has not reached does not excuse the proxied run.
+        self.assertTrue(self.judge(hung, results(("t2", "failed"))))
+
     def test_many_lost_passes_fail(self) -> None:
         good = results(status="passed")
         few = {f"t{i}": "passed" for i in range(mod.MAX_LOST_PASSES)}
