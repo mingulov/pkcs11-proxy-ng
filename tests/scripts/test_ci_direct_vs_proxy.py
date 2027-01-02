@@ -301,6 +301,40 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(self.judge(good, good, few, {}), [])
         self.assertTrue(self.judge(good, good, {**few, "one more": "passed"}, skipped))
 
+    def test_with_a_list_only_its_passes_may_be_lost(self) -> None:
+        good = results(status="passed")
+        known = (("a.py::t[", ("proxied",), "reason"), ("b.py::", ("other run",), "reason"))
+
+        def judge(test, after):
+            return mod.judge("proxied", good, good, {test: "passed"}, after, [], known)
+
+        self.assertEqual(judge("a.py::t[1]", {"a.py::t[1]": "skipped"}), [])
+        self.assertEqual(
+            judge("a.py::u", {"a.py::u": "xfailed"}),
+            ["passes directly, xfailed proxied: a.py::u"],
+        )
+        self.assertEqual(judge("b.py::t", {}), ["passes directly, missing proxied: b.py::t"])
+
+    def test_the_list_for_haskoki_has_reasons_and_existing_runs(self) -> None:
+        for start, runs, reason in mod.HASKOKI_LOST_PASSES:
+            with self.subTest(start):
+                self.assertIn(".py::", start)
+                self.assertTrue(runs and set(runs) <= {"proxied-single", "proxied-separate"})
+                self.assertTrue(reason)
+
+    def test_regressions_must_print_the_same(self) -> None:
+        same = {"direct": (0, "a\nb\n"), "proxied-single": (0, "a\nb\n")}
+        self.assertEqual(mod.judge_regressions(same), [])
+        for other in ((0, "a\nc\n"), (-11, "a\nb\n"), ("timeout", "a\n")):
+            with self.subTest(other):
+                reasons = mod.judge_regressions({**same, "proxied-separate": other})
+                self.assertEqual(len(reasons), 1)
+                self.assertIn(f"proxied-separate (exit {other[0]}) differs", reasons[0])
+        # When the program itself fails, equal outputs prove nothing.
+        self.assertTrue(
+            mod.judge_regressions({"direct": (2, "x"), "proxied-single": (2, "x")})
+        )
+
     def test_known_answers_may_not_change_at_all(self) -> None:
         good = results(status="passed")
         for name in ("wycheproof/a.py::t", "acvp/a.py::t", "test_cctv_a.py::t"):

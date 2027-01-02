@@ -22,7 +22,8 @@ The gate fails when
 - a test is red (failed, error, crashed, timeout) proxied and not direct;
 - more than ``MAX_LOST_PASSES`` tests pass directly and do not pass proxied
   (one crash of the provider ends a shared daemon, and the rest of that file is
-  then skipped; this bound keeps such a loss small);
+  then skipped; this bound keeps such a loss small). Haskoki does not crash, so
+  there each lost pass must be in ``HASKOKI_LOST_PASSES``, with its reason;
 - the daemon ended more often than the direct run saw the provider crash;
 - a known-answer test (wycheproof, ACVP, cctv) has another outcome. These are
   deterministic, so here every change counts.
@@ -31,7 +32,7 @@ The gate fails when
 process crashed, and the provider crashes in some tests.
 
 Known residual: another test that changes between pass, skip and xfail without being
-red is printed, and only the lost passes are counted.
+red is not compared, except for the lost passes.
 
 The provider runs inside the daemon, so a crash of the provider ends the
 daemon. The direct run loses one test process then; this script starts the
@@ -54,7 +55,9 @@ Windows with stdlib only (no shell/PowerShell twin to keep in sync):
 ``--haskoki DIR`` uses the module of an unpacked haskoki release instead of
 SoftHSM2. pkcs11-check skips the tests of a mechanism that the provider does
 not have, and SoftHSM2 lacks many, so only both providers together show that
-the proxy carries them.
+the proxy carries them. With it, a small application (tests/regressions/app.c)
+runs as well, for reported faults that no test of pkcs11-check notices. Its
+output must be the same directly and through the proxy.
 
 Extra pkcs11-check args (subset tuning) pass through EXTRA_P11CHECK_ARGS
 (shell-quoted; parsed with shlex.split).
@@ -66,6 +69,7 @@ Usage (after ``cargo build --release``)::
 
 import argparse
 import concurrent.futures
+import difflib
 import functools
 import hashlib
 import glob
@@ -112,6 +116,47 @@ DAEMON_LOG_REGISTRY = "mechanism registry ready"
 
 RED_OUTCOMES = frozenset({"failed", "error", "crashed", "timeout"})
 MAX_LOST_PASSES = 150
+# (beginning of the test name, runs, reason). Only documented limits of the proxy, and
+# tests that skip themselves when calls are slow.
+BOTH_MODES = ("proxied-single", "proxied-separate")
+HASKOKI_LOST_PASSES = (
+    (
+        "ckr/test_ckr_v32_raw.py::TestAsyncErrors::test_async_get_id_",
+        BOTH_MODES,
+        "C_AsyncGetID returns CKR_STATE_UNSAVEABLE",
+    ),
+    (
+        "test_async_sessions.py::TestCancel::"
+        "test_a_canceled_operation_gives_no_result[with_identifier]",
+        BOTH_MODES,
+        "C_AsyncGetID returns CKR_STATE_UNSAVEABLE",
+    ),
+    (
+        "test_async_sessions.py::TestHandover::test_the_operation_outlives_c_finalize",
+        BOTH_MODES,
+        "C_AsyncGetID returns CKR_STATE_UNSAVEABLE",
+    ),
+    (
+        "security/test_recover_length_boundary.py::TestRecoverInputLengthBoundary::",
+        BOTH_MODES,
+        "a length that no buffer can have is refused with CKR_ARGUMENTS_BAD",
+    ),
+    (
+        "test_mutex_callback_safety.py::TestMutexCallback",
+        BOTH_MODES,
+        "the mutex functions of the application are not called",
+    ),
+    (
+        "test_profiles.py::TestPublicCertificates::",
+        ("proxied-single",),
+        "the clients share one login, so a logout does not end it",
+    ),
+    (
+        "security/test_multipart_total_length.py::TestMultipartTotalLength::",
+        BOTH_MODES,
+        "skips itself when many calls take too long",
+    ),
+)
 # The direct run reports a crash of a helper process only in the text.
 CRASH_TEXT = "module crashed with"
 KNOWN_ANSWER_PATHS = ("wycheproof/", "acvp/", "test_cctv_")
@@ -448,8 +493,22 @@ def count_crashes(results):
     return crashes
 
 
-def judge(name, direct, proxied, direct_outcomes, proxied_outcomes, daemon_exits):
-    """Reasons why this proxied run fails the gate; empty when it passes."""
+def unexpected_lost_passes(name, lost_passes, known):
+    """Lost passes that no entry of ``known`` explains for this run."""
+    return [
+        test
+        for test in sorted(lost_passes)
+        if not any(test.startswith(start) and name in runs for start, runs, _ in known)
+    ]
+
+
+def judge(
+    name, direct, proxied, direct_outcomes, proxied_outcomes, daemon_exits, known_lost=None
+):
+    """Reasons why this proxied run fails the gate; empty when it passes.
+
+    With ``known_lost`` (see HASKOKI_LOST_PASSES) no other pass may be lost.
+    """
     reasons = []
     for label, results in (("direct", direct), (name, proxied)):
         if results["summary"].get("incomplete"):
@@ -479,7 +538,11 @@ def judge(name, direct, proxied, direct_outcomes, proxied_outcomes, daemon_exits
         for test, outcome in direct_outcomes.items()
         if outcome == "passed" and proxied_outcomes.get(test) != "passed"
     }
-    if len(lost_passes) > MAX_LOST_PASSES:
+    if known_lost is not None:
+        for test in unexpected_lost_passes(name, lost_passes, known_lost):
+            after = proxied_outcomes.get(test, "missing")
+            reasons.append(f"passes directly, {after} proxied: {test}")
+    elif len(lost_passes) > MAX_LOST_PASSES:
         reasons.append(f"{len(lost_passes)} tests pass directly and not proxied")
     for test in sorted(lost_passes)[:MAX_LOST_PASSES]:
         log(f"  passes directly, not proxied: {test}")
@@ -678,6 +741,87 @@ class Suite:
         return result, server.exits
 
 
+def build_regressions(workdir, include):
+    """The application and the provider of tests/regressions; returns both paths."""
+    source = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "regressions"
+    )
+    flags = ["cc", "-std=c11", "-Wall", "-Wextra", f"-I{include}"]
+    app = os.path.join(workdir, "regression-app")
+    provider = os.path.join(workdir, "regression-provider.so")
+    for argv in (
+        [*flags, os.path.join(source, "app.c"), "-o", app, "-ldl"],
+        [*flags, "-shared", "-fPIC", os.path.join(source, "provider.c"), "-o", provider, "-ldl"],
+    ):
+        if run(argv).returncode != 0:
+            raise SystemExit("the regression programs cannot be built")
+    return app, provider
+
+
+def judge_regressions(outputs):
+    """``{run: (exit code, output)}`` with the run ``direct``; reasons to fail the gate."""
+    code, expected = outputs["direct"]
+    if code != 0:
+        return [f"regressions: the direct run ended with {code}:\n{expected}"]
+    reasons = []
+    for name, (code, output) in outputs.items():
+        if (code, output) == (0, expected):
+            continue
+        diff = difflib.unified_diff(
+            expected.splitlines(), output.splitlines(), "direct", name, lineterm="", n=0
+        )
+        reasons.append(f"regressions: {name} (exit {code}) differs:\n" + "\n".join(diff))
+    return reasons
+
+
+def run_regressions(workdir, haskoki_dir, shim, daemon):
+    app, provider = build_regressions(
+        workdir, os.path.join(haskoki_dir, "smoke", "include")
+    )
+
+    def output(run_dir, module, env):
+        try:
+            result = subprocess.run(
+                [app, module],
+                env=dict(os.environ, **env),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                timeout=120,
+            )
+            code, text = result.returncode, result.stdout
+        except subprocess.TimeoutExpired as e:
+            code, text = "timeout", (e.stdout or b"").decode(errors="replace")
+        with open(os.path.join(run_dir, "output.txt"), "w", encoding="utf-8") as f:
+            f.write(text)
+        return code, text
+
+    outputs = {}
+    for mode in (None, *provider_modes()):
+        name = f"proxied-{mode}" if mode else "direct"
+        run_dir = os.path.join(workdir, "regressions", name)
+        os.makedirs(run_dir, exist_ok=True)
+        env = prepare_haskoki_token(run_dir, haskoki_dir)
+        env["REGRESSION_PROVIDER"] = os.path.join(haskoki_dir, "lib", "libhaskoki.so")
+        if not mode:
+            outputs[name] = output(run_dir, provider, env)
+            continue
+        port = free_port()
+        config = os.path.join(run_dir, "proxy.toml")
+        with open(config, "w", encoding="utf-8") as f:
+            f.write(proxy_config_text(provider, port, mode))
+        server = Daemon(daemon, config, port, os.path.join(run_dir, "daemon.log"), env)
+        server.start()
+        try:
+            outputs[name] = output(
+                run_dir, shim, {"PKCS11_PROXY_ENDPOINT": f"http://127.0.0.1:{port}"}
+            )
+        finally:
+            server.stop()
+    return judge_regressions(outputs)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--release-dir", default=None)
@@ -689,7 +833,14 @@ def main():
         default=None,
         help="use the module of this unpacked haskoki release instead of SoftHSM2",
     )
+    ap.add_argument(
+        "--regressions-only",
+        action="store_true",
+        help="with --haskoki: only run tests/regressions, which takes seconds",
+    )
     args = ap.parse_args()
+    if args.regressions_only and not args.haskoki:
+        ap.error("--regressions-only needs --haskoki")
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     release_dir = args.release_dir or os.path.join(root, "target", "release")
@@ -706,6 +857,7 @@ def main():
             raise SystemExit(f"{what} not found at {path}; build --release first")
 
     base_tmp = os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()
+    reasons = []
     workdir = args.workdir or tempfile.mkdtemp(prefix="ci-compare-", dir=base_tmp)
     os.makedirs(workdir, exist_ok=True)
     log(f"workdir: {workdir}")
@@ -716,6 +868,10 @@ def main():
         if not os.path.isfile(module):
             raise SystemExit(f"haskoki module not found at {module}")
         new_token = functools.partial(prepare_haskoki_token, haskoki_dir=haskoki_dir)
+        reasons = run_regressions(workdir, haskoki_dir, shim, daemon)
+        if args.regressions_only:
+            finish(workdir, reasons)
+            return 0
     else:
         if sys.platform == "win32":
             module, softhsm_util = provision_softhsm_windows(workdir)
@@ -743,7 +899,6 @@ def main():
     direct_results = load_results(os.path.join(workdir, "direct", "results.json"))
     direct_outcomes = load_outcomes(os.path.join(workdir, "direct", "report.jsonl"))
 
-    reasons = []
     for name, future in proxied_runs.items():
         log(f"{name}: comparing with the direct run")
         proxied, daemon_exits = future.result()
@@ -757,14 +912,19 @@ def main():
             direct_outcomes,
             load_outcomes(os.path.join(workdir, name, "report.jsonl")),
             daemon_exits,
+            HASKOKI_LOST_PASSES if args.haskoki else None,
         )
         reasons += [f"{name}: {reason}" for reason in found]
 
+    finish(workdir, reasons)
+    return 0
+
+
+def finish(workdir, reasons):
     print(f"workdir: {workdir}")
     if reasons:
         raise SystemExit("the proxy behaves differently:\n  " + "\n  ".join(reasons))
     log("OK: nothing fails through the proxy that passes directly")
-    return 0
 
 
 if __name__ == "__main__":
