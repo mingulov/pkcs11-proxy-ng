@@ -114,6 +114,17 @@ class ExistingJobsPreservedTests(unittest.TestCase):
         self.assertIn("Direct-vs-proxied comparison", text)
         self.assertIn("run: python3 scripts/ci-direct-vs-proxy.py", text)
 
+    def test_the_comparison_also_runs_on_a_provider_with_the_rare_mechanisms(self):
+        """SoftHSM2 lacks most mechanisms of #87 to #94, and their tests are skipped."""
+        xplat = ROOT / ".github" / "workflows" / "cross-platform.yml"
+        job = yaml.safe_load(xplat.read_text(encoding="utf-8"))["jobs"]["compare-haskoki"]
+        self.assertNotIn("continue-on-error", job)
+        runs = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertIn('ci-direct-vs-proxy.py --haskoki "$RUNNER_TEMP/haskoki"', runs)
+        self.assertIn("sha256sum --check --strict", runs)
+        for leg in job["strategy"]["matrix"]["include"]:
+            self.assertRegex(leg["haskoki_sha256"], "^[0-9a-f]{64}$")
+
 
 class ReusableTriggerTests(unittest.TestCase):
     def test_workflow_call_enabled(self):

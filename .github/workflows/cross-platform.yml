@@ -199,9 +199,13 @@ jobs:
       #   failed on 2027-01-02. It also kills programs that are logged in. In
       #   the "single" mode such a login stays until the lease ends (known
       #   limit) and disturbs the files after it.
+      # - test_objects_and_sessions_change_meanwhile[token-objects]: SoftHSM
+      #   2.6.1 returns CKR_GENERAL_ERROR from C_GenerateKey in about 3 of 100
+      #   calls while another thread searches for token objects. A C program
+      #   without the proxy showed it on 2027-01-02. The haskoki job runs it.
       - name: Direct-vs-proxied comparison
         env:
-          EXTRA_P11CHECK_ARGS: '--match "(not test_decrypt_garbage) and (not test_several_processes)"'
+          EXTRA_P11CHECK_ARGS: '--match "(not test_decrypt_garbage) and (not test_several_processes) and (not test_objects_and_sessions_change_meanwhile[token-objects])"'
         run: python3 scripts/ci-direct-vs-proxy.py
         shell: bash
 
@@ -210,6 +214,104 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xplat-${{ matrix.os }}-${{ runner.arch }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/ci-compare-*/direct/results.json
+            ${{ runner.temp }}/ci-compare-*/direct/report.jsonl
+            ${{ runner.temp }}/ci-compare-*/*/run.log
+            ${{ runner.temp }}/ci-compare-*/proxied-*/results.json
+            ${{ runner.temp }}/ci-compare-*/proxied-*/report.jsonl
+            ${{ runner.temp }}/ci-compare-*/proxied-*/daemon.log
+          retention-days: 14
+
+  # ── haskoki ───────────────────────────────────────────────────────────────
+  # The same gate with a PKCS#11 3.2 token. SoftHSM2 has no one-time passwords,
+  # message calls, asynchronous sessions, KMAC, IKE, TLS key derivation or
+  # older ciphers, so pkcs11-check skips their tests above, and the faults of
+  # v0.4.0 in them (#87 to #94) were not seen. Without the large vector files:
+  # they add no mechanism, and the job above runs them.
+  compare-haskoki:
+    name: direct-vs-proxied (haskoki, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            haskoki_arch: x86_64
+            haskoki_sha256: 4f7e2646bf4e043cda9c2497d0424cbd3c16c47c2b18418c4bf9cc0eb3e7cc41
+          - os: ubuntu-26.04-arm
+            haskoki_arch: aarch64
+            haskoki_sha256: f4d1120873af022a7eb3c8c3f721fc7cec12a0554feac74465741b6c1dfc93e7
+    env:
+      HASKOKI_VERSION: "0.10.0.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.101.0
+          # Match rust-toolchain.toml before restoring build artifacts so
+          # the first cargo command does not modify the toolchain.
+          components: rustfmt,clippy
+
+      - name: Install protoc (all OSes)
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+        with:
+          version: 2026.12.20
+          install_args: "protoc"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Install pkcs11-check (pinned)
+        run: pip install "pkcs11-check==${P11CHECK_VERSION}"
+        shell: bash
+
+      - name: Get haskoki (pinned release)
+        run: |
+          name="haskoki-$HASKOKI_VERSION"
+          curl -sSfL --retry 5 -o "$RUNNER_TEMP/haskoki.tar.gz" \
+            "https://github.com/mingulov/haskoki/releases/download/v$HASKOKI_VERSION/$name-linux-$HASKOKI_ARCH.tar.gz"
+          echo "$HASKOKI_SHA256  $RUNNER_TEMP/haskoki.tar.gz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/haskoki"
+          tar -xzf "$RUNNER_TEMP/haskoki.tar.gz" -C "$RUNNER_TEMP/haskoki" --strip-components=1 "$name"
+        env:
+          HASKOKI_ARCH: ${{ matrix.haskoki_arch }}
+          HASKOKI_SHA256: ${{ matrix.haskoki_sha256 }}
+
+      - name: Cache cargo registry and build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          # matrix.os scopes the key by image (ubuntu-26.04 vs 24.04) so a
+          # new image never restores another image's compiled artifacts.
+          key: ${{ matrix.os }}-${{ runner.arch }}-cargo-xplat-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ matrix.os }}-${{ runner.arch }}-cargo-xplat-
+
+      - name: Build release daemon + shim
+        run: cargo build --locked --release -p pkcs11-proxy-ng -p pkcs11-proxy-ng-shim
+        shell: bash
+
+      # - test_several_processes: as above, for the "single" mode only.
+      - name: Direct-vs-proxied comparison with haskoki
+        env:
+          EXTRA_P11CHECK_ARGS: '--match "(not wycheproof) and (not acvp) and (not test_several_processes)"'
+        run: python3 scripts/ci-direct-vs-proxy.py --haskoki "$RUNNER_TEMP/haskoki"
+
+      - name: Upload comparison artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xplat-haskoki-${{ matrix.os }}-${{ runner.arch }}-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/ci-compare-*/direct/results.json
             ${{ runner.temp }}/ci-compare-*/direct/report.jsonl

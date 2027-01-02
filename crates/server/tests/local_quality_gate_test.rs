@@ -1163,6 +1163,10 @@ const XPLAT_PINNED_EXCLUSIONS: &[&str] = &[
     // SoftHSM 2.6.1 returns CKR_GENERAL_ERROR from time to time when 10
     // processes work at once: 2 of 3 direct runs failed on 2027-01-02.
     "test_several_processes",
+    // SoftHSM 2.6.1 returns CKR_GENERAL_ERROR from C_GenerateKey while another
+    // thread searches for token objects: 60 of 1600 direct calls with two
+    // threads on 2027-01-02. The haskoki job runs this test.
+    "test_objects_and_sessions_change_meanwhile[token-objects]",
 ];
 
 #[test]

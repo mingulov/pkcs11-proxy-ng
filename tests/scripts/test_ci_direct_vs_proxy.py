@@ -163,6 +163,31 @@ class TokenProvisioningTests(unittest.TestCase):
                 envs.append(env)
             self.assertNotEqual(envs[0], envs[1])
 
+    def test_haskoki_token_has_the_same_label_and_pins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            token = os.path.join(tmp, "token")
+            os.makedirs(token)
+            Path(token, "residue").write_text("")
+            with mock.patch.object(mod, "run") as run:
+                run.return_value = types.SimpleNamespace(returncode=0)
+                env = mod.prepare_haskoki_token(tmp, "/hk")
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[:3], ["/hk/bin/haskoki-ctl", "token", "new"])
+            for flag, value in (
+                ("--dir", token),
+                ("--label", mod.TOKEN_LABEL),
+                ("--so-pin", mod.SO_PIN),
+                ("--user-pin", mod.USER_PIN),
+            ):
+                self.assertEqual(argv[argv.index(flag) + 1], value)
+            # haskoki-ctl only takes a new or empty directory.
+            self.assertFalse(os.path.exists(token))
+            self.assertEqual(env, {"HASKOKI_CONFIG": os.path.join(token, "haskoki.toml")})
+            with mock.patch.object(mod, "run") as run:
+                run.return_value = types.SimpleNamespace(returncode=1)
+                with self.assertRaises(SystemExit):
+                    mod.prepare_haskoki_token(tmp, "/hk")
+
 
 class ProxyConfigTests(unittest.TestCase):
     def test_generated_config_pins_max_contexts(self) -> None:

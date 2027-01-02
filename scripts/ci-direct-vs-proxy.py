@@ -51,6 +51,11 @@ Windows with stdlib only (no shell/PowerShell twin to keep in sync):
      the proxied run is done once per provider mode (single, separate);
   4. compare each proxied run with the direct one.
 
+``--haskoki DIR`` uses the module of an unpacked haskoki release instead of
+SoftHSM2. pkcs11-check skips the tests of a mechanism that the provider does
+not have, and SoftHSM2 lacks many, so only both providers together show that
+the proxy carries them.
+
 Extra pkcs11-check args (subset tuning) pass through EXTRA_P11CHECK_ARGS
 (shell-quoted; parsed with shlex.split).
 
@@ -61,6 +66,7 @@ Usage (after ``cargo build --release``)::
 
 import argparse
 import concurrent.futures
+import functools
 import hashlib
 import glob
 import json
@@ -256,6 +262,32 @@ def prepare_token(run_dir, softhsm_util):
     env = {"SOFTHSM2_CONF": conf}
     init_scratch_token(softhsm_util, env)
     return env
+
+
+def haskoki_token_argv(haskoki_dir, token_dir):
+    """haskoki-ctl argv for a fresh token with the same label and PINs."""
+    return [
+        os.path.join(haskoki_dir, "bin", "haskoki-ctl"),
+        "token",
+        "new",
+        "--dir",
+        token_dir,
+        "--label",
+        TOKEN_LABEL,
+        "--so-pin",
+        SO_PIN,
+        "--user-pin",
+        USER_PIN,
+    ]
+
+
+def prepare_haskoki_token(run_dir, haskoki_dir):
+    """As `prepare_token`, for the module of a haskoki release."""
+    token_dir = os.path.join(run_dir, "token")
+    shutil.rmtree(token_dir, ignore_errors=True)
+    if run(haskoki_token_argv(haskoki_dir, token_dir)).returncode != 0:
+        raise SystemExit("haskoki-ctl token new failed")
+    return {"HASKOKI_CONFIG": os.path.join(token_dir, "haskoki.toml")}
 
 
 def proxy_config_text(module_toml, port, provider_mode="single"):
@@ -551,10 +583,11 @@ def provision_softhsm_unix():
 class Suite:
     """One run of pkcs11-check per call, each in its own directory."""
 
-    def __init__(self, workdir, module, softhsm_util, shim, daemon, slot, cwd):
+    def __init__(self, workdir, module, new_token, shim, daemon, slot, cwd):
         self.workdir = workdir
         self.module = module
-        self.softhsm_util = softhsm_util
+        # Makes a token in the directory of a run and returns its environment.
+        self.new_token = new_token
         self.shim = shim
         self.daemon = daemon
         self.slot = slot
@@ -603,14 +636,14 @@ class Suite:
     def direct(self):
         run_dir = os.path.join(self.workdir, "direct")
         os.makedirs(run_dir, exist_ok=True)
-        env = prepare_token(run_dir, self.softhsm_util)
+        env = self.new_token(run_dir)
         return self._check(run_dir, self.module, env)
 
     def proxied(self, name, mode):
         """Returns the finished process and how often the daemon ended."""
         run_dir = os.path.join(self.workdir, name)
         os.makedirs(run_dir, exist_ok=True)
-        env = prepare_token(run_dir, self.softhsm_util)
+        env = self.new_token(run_dir)
         port = free_port()
         proxy_toml = os.path.join(run_dir, "proxy.toml")
         # T2run: escape backslashes for the TOML basic string — a raw Windows
@@ -650,6 +683,12 @@ def main():
     ap.add_argument("--release-dir", default=None)
     ap.add_argument("--slot", type=int, default=0)
     ap.add_argument("--workdir", default=None)
+    ap.add_argument(
+        "--haskoki",
+        metavar="DIR",
+        default=None,
+        help="use the module of this unpacked haskoki release instead of SoftHSM2",
+    )
     args = ap.parse_args()
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -671,16 +710,24 @@ def main():
     os.makedirs(workdir, exist_ok=True)
     log(f"workdir: {workdir}")
 
-    if sys.platform == "win32":
-        softhsm_lib, softhsm_util = provision_softhsm_windows(workdir)
+    if args.haskoki:
+        haskoki_dir = os.path.abspath(args.haskoki)
+        module = os.path.join(haskoki_dir, "lib", "libhaskoki.so")
+        if not os.path.isfile(module):
+            raise SystemExit(f"haskoki module not found at {module}")
+        new_token = functools.partial(prepare_haskoki_token, haskoki_dir=haskoki_dir)
     else:
-        softhsm_lib, softhsm_util = provision_softhsm_unix()
-    log(f"SoftHSM module: {softhsm_lib}")
+        if sys.platform == "win32":
+            module, softhsm_util = provision_softhsm_windows(workdir)
+        else:
+            module, softhsm_util = provision_softhsm_unix()
+        new_token = functools.partial(prepare_token, softhsm_util=softhsm_util)
+    log(f"provider module: {module}")
 
     p11_cwd = p11check_cwd()
     if p11_cwd:
         log(f"pkcs11-check cwd (Windows node-id paths): {p11_cwd}")
-    suite = Suite(workdir, softhsm_lib, softhsm_util, shim, daemon, args.slot, p11_cwd)
+    suite = Suite(workdir, module, new_token, shim, daemon, args.slot, p11_cwd)
     proxied_names = {f"proxied-{mode}": mode for mode in provider_modes()}
     with concurrent.futures.ThreadPoolExecutor() as pool:
         direct_run = pool.submit(suite.direct)
