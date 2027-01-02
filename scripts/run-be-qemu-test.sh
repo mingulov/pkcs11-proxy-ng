@@ -94,7 +94,7 @@ done
 host_has_tooling() {
     command -v cargo >/dev/null 2>&1 \
         && command -v rustc >/dev/null 2>&1 \
-        && rustup target list --installed 2>/dev/null | grep -q "$TARGET" \
+        && grep -q "$TARGET" < <(rustup target list --installed 2>/dev/null) \
         && command -v s390x-linux-gnu-gcc >/dev/null 2>&1 \
         && { command -v qemu-s390x >/dev/null 2>&1 \
             || command -v qemu-s390x-static >/dev/null 2>&1; }

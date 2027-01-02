@@ -28,7 +28,7 @@ fi
 harness_locate_softhsm32
 
 HAVE_I686=0
-if rustup target list --installed 2>/dev/null | grep -q '^i686-unknown-linux-gnu$'; then
+if grep -q '^i686-unknown-linux-gnu$' < <(rustup target list --installed 2>/dev/null); then
     HAVE_I686=1
 fi
 
