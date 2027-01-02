@@ -735,6 +735,122 @@ async fn message_decryption_forwards_an_ignored_generator_and_fixed_bits() {
     );
 }
 
+/// Programs put the header, the ciphertext and the tag of a message in one buffer. They
+/// give its whole size as the output capacity. Offsets into that buffer, each case with
+/// 4 bytes of input and a capacity of 40 from the output to the end.
+struct SharedBufferCase {
+    iv: usize,
+    aad: usize,
+    input: usize,
+    output: usize,
+    tag: usize,
+    generator: CK_GENERATOR_FUNCTION,
+    /// For encryption and for decryption.
+    accepted: [bool; 2],
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit built shim and native oracle paths required"]
+async fn message_buffers_may_share_memory_that_the_call_does_not_write() {
+    const SIZE: usize = 64;
+    let _guard = LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let harness = Harness::start().await;
+    let case = |iv, aad, input, output, tag, generator, accepted| SharedBufferCase {
+        iv,
+        aad,
+        input,
+        output,
+        tag,
+        generator,
+        accepted,
+    };
+    let (none, xor) = (CKG_NO_GENERATE, CKG_GENERATE_COUNTER_XOR);
+    let cases = [
+        // The tag is behind the output, without and with encryption in place.
+        case(0, 12, 20, 24, 28, xor, [true, true]),
+        case(0, 12, 24, 24, 28, xor, [true, true]),
+        // The IV is in the additional data.
+        case(2, 0, 24, 24, 28, none, [true, true]),
+        case(2, 0, 24, 24, 28, xor, [false, true]),
+        // The output overwrites the tag, a part of the input, or the IV.
+        case(0, 12, 20, 24, 26, none, [false, false]),
+        case(0, 12, 22, 24, 28, none, [false, false]),
+        case(22, 0, 16, 24, 40, none, [false, false]),
+    ];
+    for (index, case) in cases.iter().enumerate() {
+        for (encrypt, accepted) in [true, false].into_iter().zip(case.accepted) {
+            let functions = &harness.functions;
+            let init = if encrypt {
+                functions.C_MessageEncryptInit
+            } else {
+                functions.C_MessageDecryptInit
+            };
+            let mut mechanism = CK_MECHANISM {
+                mechanism: CKM_AES_GCM,
+                pParameter: ptr::null_mut(),
+                ulParameterLen: 0,
+            };
+            let rv = unsafe { init.unwrap()(harness.session, &mut mechanism, harness.key) };
+            assert_eq!(rv, CKR_OK);
+            let initial: [u8; SIZE] = std::array::from_fn(|index| index as u8);
+            let call = |functions: &CK_FUNCTION_LIST_3_2, session| {
+                let mut buffer = initial;
+                let base = buffer.as_mut_ptr();
+                let at = |offset| unsafe { base.add(offset) };
+                let mut parameter = CK_GCM_MESSAGE_PARAMS {
+                    pIv: at(case.iv),
+                    ulIvLen: 12,
+                    ulIvFixedBits: 0,
+                    ivGenerator: case.generator,
+                    pTag: at(case.tag),
+                    ulTagBits: 128,
+                };
+                let parameter_len = std::mem::size_of_val(&parameter) as CK_ULONG;
+                let mut length = (SIZE - case.output) as CK_ULONG;
+                harness.scenario(ExactOracleScenario {
+                    rv: CKR_OK as u64,
+                    parameter_action: 1,
+                    length_action: 1,
+                    returned_length: 4,
+                    output_action: 1,
+                    ..Default::default()
+                });
+                let function =
+                    if encrypt { functions.C_EncryptMessage } else { functions.C_DecryptMessage };
+                let rv = unsafe {
+                    function.unwrap()(
+                        session,
+                        (&raw mut parameter).cast(),
+                        parameter_len,
+                        at(case.aad),
+                        8,
+                        at(case.input),
+                        4,
+                        at(case.output),
+                        &mut length,
+                    )
+                };
+                (rv, harness.observation().calls, length, buffer)
+            };
+            let proxied = call(functions, harness.session);
+            if accepted {
+                let direct = call(&harness.native, 1);
+                assert_eq!((direct.0, direct.1, direct.2), (CKR_OK, 1, 4));
+                assert_ne!(direct.3, initial);
+                assert_eq!(proxied, direct, "case {index}, encrypt {encrypt}");
+            } else {
+                let capacity = (SIZE - case.output) as CK_ULONG;
+                let refused = (CKR_MECHANISM_PARAM_INVALID, 0, capacity, initial);
+                assert_eq!(proxied, refused, "case {index}, encrypt {encrypt}");
+            }
+        }
+    }
+    harness.shutdown().await;
+    println!(
+        "native-contract-complete:loaded::message_buffers_may_share_memory_that_the_call_does_not_write"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit built shim and native oracle paths required"]
 async fn exact_auth_wrap_error_effects_use_typed_c2b_outputs() {

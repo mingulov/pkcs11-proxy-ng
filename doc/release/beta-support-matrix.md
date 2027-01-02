@@ -130,6 +130,10 @@ These remain valuable but do **not** block or qualify the beta:
   objects, wrap keys, process messages or only take input, and if shim or daemon is 0.4.0 or older.
   `C_AsyncGetID` and `C_AsyncJoin` always fail: a job cannot move to another session.
   See [native ownership](native-mechanism-ownership.md).
+- **Overlapping buffers in message calls:** the shim reads all inputs before the call and
+  writes all outputs after it. So it refuses a call with `CKR_MECHANISM_PARAM_INVALID` if
+  a buffer that the call writes overlaps another one. Encryption in place is allowed. So
+  is a tag, or any other buffer, behind the output but inside the declared output size.
 - **Backend-crash blast radius:** multiple logical clients share a backend; a
   hard backend crash can affect co-located clients. Mitigated operationally (run
   multiple daemon instances + client reconnect); see the

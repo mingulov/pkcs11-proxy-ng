@@ -200,6 +200,12 @@
           ]
         },
         {
+          "id": "loaded::message_buffers_may_share_memory_that_the_call_does_not_write",
+          "markers": [
+            "native-contract-complete:loaded::message_buffers_may_share_memory_that_the_call_does_not_write"
+          ]
+        },
+        {
           "id": "loaded::exact_auth_wrap_error_effects_use_typed_c2b_outputs",
           "markers": [
             "native-contract-complete:loaded::exact_auth_wrap_error_effects_use_typed_c2b_outputs"

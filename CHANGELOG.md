@@ -43,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and any number of fixed bits, as PKCS#11 ignores both there. Before, values that make no
   sense for encryption were refused with `CKR_MECHANISM_PARAM_INVALID`. Shim and daemon
   must both have this version.
+- Message calls and `C_WrapKeyAuthenticated` accept overlapping buffers if the result does
+  not depend on it. Two examples: the tag is behind the ciphertext in one buffer, whose
+  whole size is the output size, and the IV is a part of the additional data. Before, the
+  shim refused both with `CKR_MECHANISM_PARAM_INVALID`. Update the shim.
 - Mechanisms of the PKCS#11 3.3 working draft work with their parameters: `CKM_KMAC128`,
   `CKM_KMAC256`, `CKM_IKE2_PRF_MULTI_KEY_DERIVE`, `CKM_IKE2_PRF_RESUME_DERIVE`,
   `CKM_ML_DSA_EXTERNAL_MU_GEN` and `CKM_ML_DSA_EXTERNAL_MU`. Shim and daemon must both
