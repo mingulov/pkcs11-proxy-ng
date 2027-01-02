@@ -11,7 +11,10 @@ mod metrics_endpoint;
 pub use metrics_endpoint::{spawn_metrics_endpoint, spawn_metrics_endpoint_for};
 
 #[cfg(not(unix))]
-pub async fn spawn_metrics_endpoint(_path: std::path::PathBuf) -> Result<(), String> {
+pub async fn spawn_metrics_endpoint(
+    _path: std::path::PathBuf,
+    _max_connections: Option<usize>,
+) -> Result<(), String> {
     Err("resilience.metrics_socket requires Unix-domain socket support".to_string())
 }
 

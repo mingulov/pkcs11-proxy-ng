@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.1] - 2027-01-02
 
+### Added
+
+- Settings for limits that were fixed. The defaults are the values of before. In `[proxy]`:
+  `rate_limit_initialize` and `rate_limit_initialize_window_secs` (600 `C_Initialize` calls
+  per minute from one IP address without authentication), `max_context_idle_secs`,
+  `teardown_timeout_secs`, `slot_event_timeout_secs`, `token_info_cache_secs`,
+  `tls_handshake_timeout_secs`, `tcp_keepalive_retries` and `spare_providers`. Also
+  `resilience.metrics_max_connections` and `audit.checkpoint_interval_records`. The operator
+  runbook describes them.
+
 ### Fixed
 
 - `C_Sign` generates one-time passwords with `CKM_HOTP`, `CKM_SECURID` and `CKM_ACTI`. Shim
@@ -43,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   listed as mechanisms without a parameter. The structure went to the provider with the
   application's own pointer in it, and the provider could read or write at that address in
   the daemon and crash it. Shim and daemon must both have this version.
+- `PKCS11_PROXY_CONNECT_TIMEOUT` works for values above 5 seconds. Before, the TCP connection
+  still had to be there after 5 seconds and the TLS handshake after 10. Update the shim.
 
 ### Changed
 

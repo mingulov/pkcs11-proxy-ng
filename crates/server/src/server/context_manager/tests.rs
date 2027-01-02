@@ -136,6 +136,19 @@ fn token_info_cache_serves_within_ttl_and_expires_after() {
 }
 
 #[test]
+fn token_info_cache_time_comes_from_the_configuration() {
+    let slot = crate::server::slot_map::BackendSlotId(CkSlotId(0));
+    for (secs, cached) in [(0, false), (60, true)] {
+        let proxy =
+            crate::config::ProxyConfig { token_info_cache_secs: secs, ..Default::default() };
+        let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0)
+            .with_limits(Limits::from(&proxy));
+        mgr.cache_token_info(slot, "MockToken".into(), "SN1".into());
+        assert_eq!(mgr.cached_token_info(slot).is_some(), cached, "{secs}");
+    }
+}
+
+#[test]
 fn invalidate_token_info_drops_the_entry() {
     let mgr = ContextManager::new(std::time::Duration::from_secs(300), 0);
     mgr.cache_token_info(

@@ -331,6 +331,34 @@ async fn the_number_of_clients_is_limited() {
 }
 
 #[tokio::test]
+async fn the_limit_for_initialize_can_be_changed() {
+    for mode in ["single", "separate"] {
+        for (limit, allowed) in [(2, 2), (0, 5)] {
+            let proxy = format!("max_contexts = 8\nrate_limit_initialize = {limit}");
+            let Some(mut daemon) = Daemon::start_as(mode, 1, &proxy).await else { return };
+            let endpoint = daemon.endpoint().await;
+            let mut clients = Vec::new();
+            for _ in 0..5 {
+                let mut client = Pkcs11Client::connect(&endpoint).await.expect("connect");
+                if client.initialize().await.is_ok() {
+                    clients.push(client);
+                }
+            }
+            assert_eq!(clients.len(), allowed, "{mode}, limit {limit}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_number_of_spare_providers_can_be_changed() {
+    let mut daemon = daemon!("max_contexts = 8\nspare_providers = 4");
+    daemon.endpoint().await;
+    wait_until("four workers wait", || daemon.workers().len() == 4).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(daemon.workers().len(), 4);
+}
+
+#[tokio::test]
 async fn workers_end_with_the_daemon() {
     for signal in [libc::SIGTERM, libc::SIGKILL] {
         let mut daemon = daemon!("max_contexts = 8");

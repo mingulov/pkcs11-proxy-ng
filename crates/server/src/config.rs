@@ -77,17 +77,26 @@ pub const OPERATOR_KNOBS: &[&str] = &[
     "proxy.login_lock_timeout_secs",
     "proxy.max_blocking_threads",
     "proxy.max_concurrent_backend_calls",
+    "proxy.max_context_idle_secs",
     "proxy.max_contexts",
     "proxy.max_message_bytes",
     "proxy.max_stuck_backend_calls",
     "proxy.mechanism_discovery",
     "proxy.provider_mode",
     "proxy.rate_limit_get_backend_interfaces",
+    "proxy.rate_limit_initialize",
+    "proxy.rate_limit_initialize_window_secs",
     "proxy.rate_limit_window_secs",
     "proxy.request_timeout_secs",
     "proxy.sanitize_inputs",
     "proxy.shutdown_grace_secs",
+    "proxy.slot_event_timeout_secs",
+    "proxy.spare_providers",
     "proxy.startup_timeout_secs",
+    "proxy.tcp_keepalive_retries",
+    "proxy.teardown_timeout_secs",
+    "proxy.tls_handshake_timeout_secs",
+    "proxy.token_info_cache_secs",
     "listener.local.allow_insecure_unix",
     "listener.local.auth",
     "listener.local.path",
@@ -112,8 +121,10 @@ pub const OPERATOR_KNOBS: &[&str] = &[
     "mechanisms.config_path",
     "resilience.coalesce_attributes",
     "resilience.find_result_warn_threshold",
+    "resilience.metrics_max_connections",
     "resilience.metrics_socket",
     "audit.channel_capacity",
+    "audit.checkpoint_interval_records",
     "audit.checkpoint_interval_secs",
     "audit.data_plane",
     "audit.dir",
@@ -642,6 +653,38 @@ pub struct ProxyConfig {
     /// rejection while burning memory.
     #[serde(default = "default_grpc_load_shed")]
     pub grpc_load_shed: bool,
+    /// Max `C_Initialize` calls per `rate_limit_initialize_window_secs` from one
+    /// IP address over TCP without authentication. 0 = no limit.
+    #[serde(default = "default_rate_limit_initialize")]
+    pub rate_limit_initialize: u32,
+    /// Window for `rate_limit_initialize`, in seconds.
+    #[serde(default = "default_rate_limit_initialize_window_secs")]
+    pub rate_limit_initialize_window_secs: u64,
+    /// How long a connected client with open sessions may be idle. The lease
+    /// does not apply to it, so this keeps an abandoned one from staying forever.
+    #[serde(default = "default_max_context_idle_secs")]
+    pub max_context_idle_secs: u64,
+    /// Limit for each provider call that cleans up after a client that is gone.
+    #[serde(default = "default_teardown_timeout_secs")]
+    pub teardown_timeout_secs: u64,
+    /// How long an authorization check may use the token's label and serial
+    /// number before it reads them again. 0 = read them for every check.
+    #[serde(default = "default_token_info_cache_secs")]
+    pub token_info_cache_secs: u64,
+    /// How long the provider may take to answer `C_WaitForSlotEvent`, which
+    /// never waits for an event here.
+    #[serde(default = "default_slot_event_timeout_secs")]
+    pub slot_event_timeout_secs: u64,
+    /// Limit for the TLS handshake of a new connection.
+    #[serde(default = "default_tls_handshake_timeout_secs")]
+    pub tls_handshake_timeout_secs: u64,
+    /// Unanswered TCP keepalive probes that end a connection.
+    #[serde(default = "default_tcp_keepalive_retries")]
+    pub tcp_keepalive_retries: u32,
+    /// With `provider_mode = "separate"`: provider processes that are started
+    /// before a client needs them.
+    #[serde(default = "default_spare_providers")]
+    pub spare_providers: usize,
 }
 
 /// Whether the daemon should self-exit given the stuck-call gauge and the
@@ -676,6 +719,15 @@ impl Default for ProxyConfig {
             grpc_concurrency_limit_per_connection: default_grpc_concurrency_limit_per_connection(),
             grpc_max_concurrent_streams: default_grpc_max_concurrent_streams(),
             grpc_load_shed: default_grpc_load_shed(),
+            rate_limit_initialize: default_rate_limit_initialize(),
+            rate_limit_initialize_window_secs: default_rate_limit_initialize_window_secs(),
+            max_context_idle_secs: default_max_context_idle_secs(),
+            teardown_timeout_secs: default_teardown_timeout_secs(),
+            token_info_cache_secs: default_token_info_cache_secs(),
+            slot_event_timeout_secs: default_slot_event_timeout_secs(),
+            tls_handshake_timeout_secs: default_tls_handshake_timeout_secs(),
+            tcp_keepalive_retries: default_tcp_keepalive_retries(),
+            spare_providers: default_spare_providers(),
         }
     }
 }
@@ -736,6 +788,33 @@ fn default_grpc_max_concurrent_streams() -> u32 {
 fn default_grpc_load_shed() -> bool {
     true
 }
+fn default_rate_limit_initialize() -> u32 {
+    600
+}
+fn default_rate_limit_initialize_window_secs() -> u64 {
+    60
+}
+fn default_max_context_idle_secs() -> u64 {
+    24 * 60 * 60
+}
+fn default_teardown_timeout_secs() -> u64 {
+    5
+}
+fn default_token_info_cache_secs() -> u64 {
+    5
+}
+fn default_slot_event_timeout_secs() -> u64 {
+    5
+}
+fn default_tls_handshake_timeout_secs() -> u64 {
+    10
+}
+fn default_tcp_keepalive_retries() -> u32 {
+    3
+}
+fn default_spare_providers() -> usize {
+    2
+}
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -758,6 +837,8 @@ pub struct ResilienceConfig {
     /// If set, a Unix-domain metrics endpoint (mode 0600) is bound here, serving
     /// Prometheus text on `GET /metrics`.
     pub metrics_socket: Option<PathBuf>,
+    /// Connections that the metrics endpoint serves at the same time. Unset = 32.
+    pub metrics_max_connections: Option<usize>,
     /// Opt-in session-scoped attribute result coalescer (R2). Default `false`
     /// (off). When `true`, the daemon caches per-`(session, object, attribute)`
     /// backend results and serves repeated `C_GetAttributeValue` calls for the
@@ -838,6 +919,10 @@ pub struct AuditConfig {
     /// without a signer has no value since there is nothing to sign.
     #[serde(default = "default_audit_checkpoint_interval_secs")]
     pub checkpoint_interval_secs: u64,
+    /// Write a signed checkpoint after this many records. Only effective when
+    /// `signing_key` is set.
+    #[serde(default = "default_audit_checkpoint_interval_records")]
+    pub checkpoint_interval_records: u64,
     /// Opt-in data-plane audit emission. When `false` (default) DataPlane-class
     /// records are not emitted; when `true` they are subject to fail-open
     /// admission (dropped if channel is near capacity rather than blocking).
@@ -873,6 +958,9 @@ impl AuditConfig {
                  (0 disables pruning; audit logs would grow without bound)"
                 .into());
         }
+        if self.checkpoint_interval_records == 0 {
+            return Err("audit.checkpoint_interval_records must be > 0".into());
+        }
         if self.channel_capacity == 0 {
             return Err("audit.channel_capacity must be > 0 \
                  (tokio::sync::mpsc::channel(0) panics at startup)"
@@ -897,6 +985,7 @@ impl Default for AuditConfig {
             rotate_max_bytes: default_audit_rotate_max_bytes(),
             rotate_keep_files: default_audit_rotate_keep_files(),
             checkpoint_interval_secs: default_audit_checkpoint_interval_secs(),
+            checkpoint_interval_records: default_audit_checkpoint_interval_records(),
             data_plane: false,
             channel_capacity: default_audit_channel_capacity(),
             fail_closed_reserve: default_audit_fail_closed_reserve(),
@@ -912,6 +1001,9 @@ fn default_audit_rotate_keep_files() -> u32 {
     10
 }
 
+fn default_audit_checkpoint_interval_records() -> u64 {
+    100
+}
 fn default_audit_checkpoint_interval_secs() -> u64 {
     300 // 5 minutes
 }
@@ -1312,6 +1404,26 @@ impl DaemonConfig {
             return Err("proxy.login_lock_timeout_secs must be > 0 (0 fails every \
                  login-lock acquisition immediately)"
                 .into());
+        }
+        for (name, value) in [
+            ("rate_limit_initialize_window_secs", self.proxy.rate_limit_initialize_window_secs),
+            ("max_context_idle_secs", self.proxy.max_context_idle_secs),
+            ("teardown_timeout_secs", self.proxy.teardown_timeout_secs),
+            ("slot_event_timeout_secs", self.proxy.slot_event_timeout_secs),
+            ("tls_handshake_timeout_secs", self.proxy.tls_handshake_timeout_secs),
+            ("tcp_keepalive_retries", self.proxy.tcp_keepalive_retries.into()),
+            ("spare_providers", self.proxy.spare_providers as u64),
+        ] {
+            if value == 0 {
+                return Err(format!("proxy.{name} must be > 0"));
+            }
+        }
+        // The kernel accepts no more.
+        if self.proxy.tcp_keepalive_retries > 127 {
+            return Err("proxy.tcp_keepalive_retries must be <= 127".into());
+        }
+        if self.resilience.metrics_max_connections == Some(0) {
+            return Err("resilience.metrics_max_connections must be > 0".into());
         }
         // Refuse to start if backend.module is still the shipped
         // placeholder — fail loud at startup rather than at first call.

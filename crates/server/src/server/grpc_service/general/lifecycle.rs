@@ -412,10 +412,10 @@ mod tests {
             assert_eq!(resp.ck_rv, CkRv::OK.0, "in-budget initializes must pass");
         }
         assert_eq!(ctx_mgr.context_count(), 2);
-        // Fill the rest of the always-on budget directly (2 units were
+        // Fill the rest of the default budget directly (2 units were
         // consumed by the initializes above); the next check trips the
         // throttle — no explicit limiter setup anywhere in this path.
-        for _ in 0..(crate::server::rate_limit::INIT_THROTTLE_MAX_PER_WINDOW - 2) {
+        for _ in 0..(crate::config::ProxyConfig::default().rate_limit_initialize - 2) {
             assert!(
                 super::check_init_throttle(&AuthenticatedIdentity::Unauthenticated, Some(ip))
                     .is_ok(),

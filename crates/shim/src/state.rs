@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;
 
 use cryptoki_sys::{CK_SESSION_HANDLE, CK_SLOT_ID};
-use pkcs11_proxy_ng_client::Pkcs11Client;
+use pkcs11_proxy_ng_client::{ConnectTimeouts, Pkcs11Client};
 use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
 use pkcs11_proxy_ng_types::{CkRv, MechanismRegistry};
 
@@ -930,6 +930,13 @@ pub(crate) fn connect_exhausted_message(
     }
 }
 
+/// The timeouts for the parts of one connection attempt. The attempt as a whole
+/// ends after `total`, so no part may end it earlier.
+fn connect_timeouts(total: Duration) -> ConnectTimeouts {
+    let defaults = ConnectTimeouts::default();
+    ConnectTimeouts { connect: total, tls_handshake: defaults.tls_handshake.max(total), ..defaults }
+}
+
 async fn connect_with_retry(
     endpoint: &str,
     tls_files: Option<pkcs11_proxy_ng_client::tls::ClientTlsFiles>,
@@ -956,12 +963,11 @@ async fn connect_with_retry(
             tokio::time::sleep(delay).await;
         }
 
-        let connect = async {
-            match tls_files.clone() {
-                Some(tls_files) => Pkcs11Client::connect_with_tls_files(endpoint, tls_files).await,
-                None => Pkcs11Client::connect(endpoint).await,
-            }
-        };
+        let connect = Pkcs11Client::connect_with_timeouts(
+            endpoint,
+            tls_files.clone(),
+            connect_timeouts(connect_timeout),
+        );
         match tokio::time::timeout(connect_timeout, connect).await {
             Ok(Ok(client)) => return Ok(client),
             Ok(Err(e)) => {
@@ -1118,6 +1124,16 @@ mod env_warning_tests {
     fn connect_timeout_warning_silent_when_valid_or_unset() {
         assert_eq!(connect_timeout_warning(None), None);
         assert_eq!(connect_timeout_warning(Some("10")), None);
+    }
+
+    #[test]
+    fn no_part_of_a_connection_attempt_ends_before_its_timeout() {
+        for secs in [1, 5, 30] {
+            let total = Duration::from_secs(secs);
+            let parts = connect_timeouts(total);
+            assert_eq!(parts.connect, total);
+            assert_eq!(parts.tls_handshake, total.max(Duration::from_secs(10)));
+        }
     }
 
     // W1-L8-15: same loud-warning contract for

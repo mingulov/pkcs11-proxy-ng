@@ -13,7 +13,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use super::{Snapshot, render_prometheus, snapshot};
 use crate::server::request_head::read_request_line;
 
-/// Max concurrent metrics connections (W1-L6-09). Past the cap, newly
+/// Default for `resilience.metrics_max_connections` (W1-L6-09). Past the cap, newly
 /// accepted connections are dropped loudly instead of spawning
 /// unbounded tasks. 32 is ample for a local debug endpoint; each
 /// admitted task is small (one bounded read + one render).
@@ -22,20 +22,25 @@ const MAX_CONCURRENT_METRICS_CONNS: usize = 32;
 /// Bind a mode-0600 Unix metrics socket and serve on a spawned task.
 /// Returns once bound. Uses [`crate::server::transport::bind_unix_listener`]
 /// for atomic 0600 creation (umask guard + is_socket stale-path check).
-pub async fn spawn_metrics_endpoint(path: PathBuf) -> Result<(), String> {
-    spawn_metrics_endpoint_for(path, || std::future::ready(snapshot())).await
+pub async fn spawn_metrics_endpoint(
+    path: PathBuf,
+    max_connections: Option<usize>,
+) -> Result<(), String> {
+    spawn_metrics_endpoint_for(path, max_connections, || std::future::ready(snapshot())).await
 }
 
 /// The same with numbers that do not come from this process alone.
 pub async fn spawn_metrics_endpoint_for<F>(
     path: PathBuf,
+    max_connections: Option<usize>,
     numbers: impl Fn() -> F + Clone + Send + 'static,
 ) -> Result<(), String>
 where
     F: Future<Output = Snapshot> + Send,
 {
     let listener = crate::server::transport::bind_unix_listener(&path)?;
-    let admission = std::sync::Arc::new(Semaphore::new(MAX_CONCURRENT_METRICS_CONNS));
+    let max = max_connections.unwrap_or(MAX_CONCURRENT_METRICS_CONNS).min(Semaphore::MAX_PERMITS);
+    let admission = std::sync::Arc::new(Semaphore::new(max));
     tokio::spawn(async move {
         let mut consecutive_failures: u32 = 0;
         loop {
@@ -51,7 +56,7 @@ where
                         Ok(permit) => permit,
                         Err(_) => {
                             tracing::warn!(
-                                max = MAX_CONCURRENT_METRICS_CONNS,
+                                max,
                                 "metrics connection dropped: too many concurrent connections"
                             );
                             continue;
@@ -172,7 +177,7 @@ mod tests {
     async fn serves_prometheus_on_get_metrics() {
         let path = temp_sock("ok");
         let _ = std::fs::remove_file(&path);
-        spawn_metrics_endpoint(path.clone()).await.expect("bind");
+        spawn_metrics_endpoint(path.clone(), None).await.expect("bind");
 
         let mut s = UnixStream::connect(&path).await.expect("connect");
         s.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
@@ -204,7 +209,7 @@ mod tests {
     async fn serves_a_request_that_arrives_in_pieces() {
         let path = temp_sock("pieces");
         let _ = std::fs::remove_file(&path);
-        spawn_metrics_endpoint(path.clone()).await.expect("bind");
+        spawn_metrics_endpoint(path.clone(), None).await.expect("bind");
 
         let mut s = UnixStream::connect(&path).await.expect("connect");
         for piece in ["GET", " /metrics", " HTTP/1.1\r\n", "Host: localhost\r\n", "\r\n"] {
@@ -219,18 +224,17 @@ mod tests {
 
     /// W1-L6-09: socket-spam must not spawn unbounded tasks. With the
     /// cap held by silent connections, an over-cap connection is dropped
-    /// (peer sees EOF) instead of spawning another task. The holder
-    /// count must exceed `MAX_CONCURRENT_METRICS_CONNS`.
+    /// (peer sees EOF) instead of spawning another task.
     #[tokio::test]
     async fn metrics_endpoint_drops_connections_past_cap() {
         let path = temp_sock("cap");
         let _ = std::fs::remove_file(&path);
-        spawn_metrics_endpoint(path.clone()).await.expect("bind");
+        spawn_metrics_endpoint(path.clone(), Some(4)).await.expect("bind");
 
         // Silent holders: each admitted connection blocks its server task
         // in the 2s request-read, holding one admission permit.
         let mut holders = Vec::new();
-        for _ in 0..64 {
+        for _ in 0..4 {
             holders.push(UnixStream::connect(&path).await.expect("connect holder"));
         }
         // Let the accept loop drain the backlog and fill the cap.
@@ -265,7 +269,7 @@ mod tests {
     async fn metrics_permits_release_after_each_connection() {
         let path = temp_sock("caprelease");
         let _ = std::fs::remove_file(&path);
-        spawn_metrics_endpoint(path.clone()).await.expect("bind");
+        spawn_metrics_endpoint(path.clone(), None).await.expect("bind");
 
         for _ in 0..48 {
             let mut s = UnixStream::connect(&path).await.expect("connect");
@@ -287,7 +291,7 @@ mod tests {
     async fn returns_404_on_other_path() {
         let path = temp_sock("404");
         let _ = std::fs::remove_file(&path);
-        spawn_metrics_endpoint(path.clone()).await.expect("bind");
+        spawn_metrics_endpoint(path.clone(), None).await.expect("bind");
         let mut s = UnixStream::connect(&path).await.unwrap();
         s.write_all(b"GET /nope HTTP/1.1\r\n\r\n").await.unwrap();
         let mut resp = Vec::new();

@@ -495,3 +495,36 @@ mod sighup {
         daemon.wait_for_log("Daemon stopped", 1).await;
     }
 }
+
+#[tokio::test]
+async fn a_client_that_sends_nothing_is_dropped_after_the_handshake_timeout() {
+    use pkcs11_proxy_ng::config::{TcpAuthMode, TcpListenerConfig};
+    use pkcs11_proxy_ng::server::tls_listener::{ListenerTls, tls_incoming};
+    use tokio::io::AsyncReadExt as _;
+    use tokio_stream::{StreamExt as _, wrappers::TcpListenerStream};
+
+    let dir = TempDir::new().unwrap();
+    let (ca, issuer) = new_ca();
+    let leaf = server_leaf(&issuer);
+    let tls = ListenerTls::load(&TcpListenerConfig {
+        bind: "127.0.0.1:0".into(),
+        auth: TcpAuthMode::Mtls,
+        ca_cert: Some(write_file(&dir, "ca.pem", &ca.pem())),
+        server_cert: Some(write_file(&dir, "server.pem", &leaf.cert_pem)),
+        server_key: Some(write_file(&dir, "server-key.pem", &leaf.key_pem)),
+        allow_insecure_tcp: false,
+    })
+    .unwrap()
+    .unwrap()
+    .with_handshake_timeout(std::time::Duration::from_millis(300));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut incoming = Box::pin(tls_incoming(TcpListenerStream::new(listener), tls));
+    tokio::spawn(async move { while incoming.next().await.is_some() {} });
+
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let start = std::time::Instant::now();
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), client.read_u8()).await;
+    read.expect("still connected").unwrap_err();
+    assert!(start.elapsed() >= std::time::Duration::from_millis(250));
+}

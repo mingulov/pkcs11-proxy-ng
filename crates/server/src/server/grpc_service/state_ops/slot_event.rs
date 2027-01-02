@@ -11,14 +11,6 @@ use super::super::super::context_manager::{ClientContextId, ContextManager};
 use super::super::authorization::slot_is_authorized;
 use super::super::service_utils::{current_context_operation_guard, spawn_task};
 
-/// Bound for a `CKF_DONT_BLOCK` backend wait (W1-L6-10). A correct provider
-/// answers a nonblocking poll in microseconds; only a faulty one parks it.
-/// Past this grace the daemon answers transport deadline (client-mapped to
-/// `CKR_FUNCTION_FAILED` per ADR-0003) and abandons the parked call instead
-/// of blocking a poll that must never block. The detached worker keeps its
-/// ownership through settlement, but a late event may be lost.
-const NONBLOCKING_WAIT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
-
 fn no_event() -> Response<pkcs11_proxy_ng_proto::WaitForSlotEventResponse> {
     Response::new(pkcs11_proxy_ng_proto::WaitForSlotEventResponse {
         ck_rv: CkRv::NO_EVENT.0,
@@ -37,12 +29,12 @@ pub(super) async fn wait_for_slot_event(
         backend_ref,
         token_policy,
         request,
-        NONBLOCKING_WAIT_GRACE,
+        ctx_mgr.limits().slot_event_grace,
     )
     .await
 }
 
-/// Test seam: the production path always uses [`NONBLOCKING_WAIT_GRACE`];
+/// Test seam: the production path always uses `proxy.slot_event_timeout_secs`;
 /// tests inject a short grace so the parked-call deadline stays fast and
 /// deterministic.
 pub(super) async fn wait_for_slot_event_with_grace(

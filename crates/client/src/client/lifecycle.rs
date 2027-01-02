@@ -354,22 +354,7 @@ async fn connect_unix_channel(
 impl Pkcs11Client {
     /// Connect to the proxy daemon at `endpoint` (e.g. `"http://127.0.0.1:50051"`).
     pub async fn connect(endpoint: &str) -> Result<Self, ConnectError> {
-        let timeouts = ConnectTimeouts::default();
-        let channel = connect_channel(endpoint, None, &timeouts).await?;
-        let rpc_timeout = default_rpc_timeout();
-        let grpc = new_grpc_client(channel.clone(), rpc_timeout);
-        Ok(Self {
-            exact_effects_version: Default::default(),
-            typed_auth_capability: Default::default(),
-            mechanism_parameter_transport_version: Default::default(),
-            exact_token_label_probe: Default::default(),
-            grpc,
-            channel,
-            context_id: None,
-            source: ConnectionSource::Endpoint { endpoint: endpoint.to_owned(), tls_files: None },
-            rpc_timeout,
-            connect_timeouts: timeouts,
-        })
+        Self::connect_with_timeouts(endpoint, None, ConnectTimeouts::default()).await
     }
 
     /// Connect to the proxy daemon using mTLS credentials from files.
@@ -377,8 +362,17 @@ impl Pkcs11Client {
         endpoint: &str,
         tls_files: crate::tls::ClientTlsFiles,
     ) -> Result<Self, ConnectError> {
-        let timeouts = ConnectTimeouts::default();
-        let channel = connect_channel(endpoint, Some(tls_files.clone()), &timeouts).await?;
+        Self::connect_with_timeouts(endpoint, Some(tls_files), ConnectTimeouts::default()).await
+    }
+
+    /// Connect to the proxy daemon, with mTLS if there are `tls_files`. The
+    /// timeouts also apply when the client connects again.
+    pub async fn connect_with_timeouts(
+        endpoint: &str,
+        tls_files: Option<crate::tls::ClientTlsFiles>,
+        timeouts: ConnectTimeouts,
+    ) -> Result<Self, ConnectError> {
+        let channel = connect_channel(endpoint, tls_files.clone(), &timeouts).await?;
         let rpc_timeout = default_rpc_timeout();
         let grpc = new_grpc_client(channel.clone(), rpc_timeout);
         Ok(Self {
@@ -389,10 +383,7 @@ impl Pkcs11Client {
             grpc,
             channel,
             context_id: None,
-            source: ConnectionSource::Endpoint {
-                endpoint: endpoint.to_owned(),
-                tls_files: Some(tls_files),
-            },
+            source: ConnectionSource::Endpoint { endpoint: endpoint.to_owned(), tls_files },
             rpc_timeout,
             connect_timeouts: timeouts,
         })

@@ -311,10 +311,13 @@ async fn build_service(
         );
     }
 
-    let context_manager = Arc::new(server::context_manager::ContextManager::new(
-        std::time::Duration::from_secs(config.proxy.lease_seconds),
-        config.proxy.max_contexts,
-    ));
+    let context_manager = Arc::new(
+        server::context_manager::ContextManager::new(
+            std::time::Duration::from_secs(config.proxy.lease_seconds),
+            config.proxy.max_contexts,
+        )
+        .with_limits(server::context_manager::Limits::from(&config.proxy)),
+    );
 
     // Backend-probe startup timeout (config.proxy.startup_timeout_secs).
     // If populate_slots takes too long the daemon exits 1 so the operator
@@ -411,8 +414,14 @@ fn server_builder(config: &config::DaemonConfig) -> Server {
     apply_transport_limits(Server::builder(), config)
 }
 
-/// Failed probes before the kernel gives up on a TCP peer.
-const TCP_KEEPALIVE_RETRIES: u32 = 3;
+fn load_listener_tls(
+    tcp: &config::TcpListenerConfig,
+    config: &config::DaemonConfig,
+) -> std::io::Result<Option<ListenerTls>> {
+    let timeout = std::time::Duration::from_secs(config.proxy.tls_handshake_timeout_secs);
+    let tls = ListenerTls::load(tcp).map_err(std::io::Error::other)?;
+    Ok(tls.map(|tls| tls.with_handshake_timeout(timeout)))
+}
 
 /// Accept stream for the TCP listener, with kernel keepalive so a vanished
 /// peer is noticed. The peer's kernel answers these probes even while its
@@ -433,7 +442,7 @@ fn tcp_incoming(
         .with_keepalive_interval(Some(Duration::from_secs(
             config.proxy.http2_keepalive_timeout_secs.max(1),
         )))
-        .with_keepalive_retries(Some(TCP_KEEPALIVE_RETRIES))
+        .with_keepalive_retries(Some(config.proxy.tcp_keepalive_retries))
 }
 
 /// G3-PR1: refuse to start when per-object authorization is configured but the
@@ -925,6 +934,21 @@ async fn end_with_client(
     });
 }
 
+/// The limits for each IP address: for `GetBackendInterfaces`, off by default,
+/// and for `Initialize` without authentication (W1-L7-03).
+fn configure_rate_limits(config: &config::DaemonConfig) {
+    use std::time::Duration;
+    let proxy = &config.proxy;
+    server::rate_limit::configure(
+        Duration::from_secs(proxy.rate_limit_window_secs),
+        proxy.rate_limit_get_backend_interfaces,
+    );
+    server::rate_limit::configure_init(
+        Duration::from_secs(proxy.rate_limit_initialize_window_secs),
+        proxy.rate_limit_initialize,
+    );
+}
+
 /// The least time that the workers get to end when the daemon stops.
 #[cfg(unix)]
 const WORKERS_END: std::time::Duration = std::time::Duration::from_secs(5);
@@ -944,14 +968,11 @@ async fn front_main(
         .map_err(|e| startup_err(format!("audit sink failed to initialise: {e}")))?;
     let (mut health_reporter, health_service) = tonic_health::server::health_reporter();
     health::set_not_serving(&mut health_reporter).await;
-    server::rate_limit::configure(
-        Duration::from_secs(config.proxy.rate_limit_window_secs),
-        config.proxy.rate_limit_get_backend_interfaces,
-    );
+    configure_rate_limits(config);
     server::rate_quota::configure(&config.rate_limit);
     warn_about_open_listeners(config);
     let listener_tls = match config.listener.remote.as_ref() {
-        Some(tcp) => ListenerTls::load(tcp).map_err(std::io::Error::other)?,
+        Some(tcp) => load_listener_tls(tcp, config)?,
         None => None,
     };
 
@@ -976,6 +997,7 @@ async fn front_main(
         audit.as_ref().map(|audit| audit.sink.clone()),
         Duration::from_secs(config.proxy.login_lock_timeout_secs),
         config.auth.anonymous_principal.clone(),
+        config.proxy.spare_providers,
     );
     // A provider that does not load stops the daemon here.
     front.refill(1).await?;
@@ -992,9 +1014,13 @@ async fn front_main(
     if let Some(path) = metrics_socket {
         let front = front.clone();
         tracing::info!(path = %path.display(), "resilience metrics endpoint bound");
-        server::resilience::spawn_metrics_endpoint_for(path, move || front.clone().metrics())
-            .await
-            .map_err(startup_err)?;
+        server::resilience::spawn_metrics_endpoint_for(
+            path,
+            config.resilience.metrics_max_connections,
+            move || front.clone().metrics(),
+        )
+        .await
+        .map_err(startup_err)?;
     }
     let interval = Duration::from_secs(config.proxy.eviction_interval_secs);
     let (ready, mut is_ready) = tokio::sync::watch::channel(true);
@@ -1102,15 +1128,7 @@ async fn async_main(
         config.proxy.login_lock_timeout_secs,
     );
 
-    // Configure per-peer rate limiter for GetBackendInterfaces.
-    // Disabled by default (max_per_window=0); production deployments
-    // can set proxy.rate_limit_get_backend_interfaces to enable.
-    // (Unauthenticated Initialize has its own always-on per-IP budget —
-    // W1-L7-03 — which needs no configuration.)
-    server::rate_limit::configure(
-        std::time::Duration::from_secs(config.proxy.rate_limit_window_secs),
-        config.proxy.rate_limit_get_backend_interfaces,
-    );
+    configure_rate_limits(config);
 
     server::resilience::configure(
         config.resilience.find_result_warn_threshold,
@@ -1119,9 +1137,12 @@ async fn async_main(
     server::rate_quota::configure(&config.rate_limit);
 
     if let Some(ref sock) = config.resilience.metrics_socket {
-        server::resilience::spawn_metrics_endpoint(sock.clone())
-            .await
-            .map_err(|e| format!("failed to bind metrics socket {}: {e}", sock.display()))?;
+        server::resilience::spawn_metrics_endpoint(
+            sock.clone(),
+            config.resilience.metrics_max_connections,
+        )
+        .await
+        .map_err(|e| format!("failed to bind metrics socket {}: {e}", sock.display()))?;
         tracing::info!(path = %sock.display(), "resilience metrics endpoint bound");
     }
 
@@ -1162,7 +1183,7 @@ async fn async_main(
     );
 
     let listener_tls = match config.listener.remote.as_ref() {
-        Some(tcp_cfg) => ListenerTls::load(tcp_cfg).map_err(std::io::Error::other)?,
+        Some(tcp_cfg) => load_listener_tls(tcp_cfg, config)?,
         None => None,
     };
 
@@ -1384,12 +1405,14 @@ http2_keepalive_timeout_secs = 1
         let mut config = keepalive_config();
         config.proxy.http2_keepalive_interval_secs = 15;
         config.proxy.http2_keepalive_timeout_secs = 5;
+        config.proxy.tcp_keepalive_retries = 7;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let _client = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
         let accepted = tcp_incoming(listener, &config).next().await.unwrap().unwrap();
         assert!(getsockopt(&accepted, sockopt::KeepAlive).unwrap());
         assert_eq!(getsockopt(&accepted, sockopt::TcpKeepIdle).unwrap(), 15);
         assert_eq!(getsockopt(&accepted, sockopt::TcpKeepInterval).unwrap(), 5);
+        assert_eq!(getsockopt(&accepted, sockopt::TcpKeepCount).unwrap(), 7);
 
         config.proxy.http2_keepalive_interval_secs = 0;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

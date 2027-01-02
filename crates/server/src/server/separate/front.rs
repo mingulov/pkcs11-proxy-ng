@@ -41,9 +41,6 @@ use crate::server::grpc_service::{audit_clock_ns, check_init_throttle, refuse_in
 use crate::server::slot_map::BackendSlotId;
 use crate::server::{rate_quota, resilience};
 
-/// Workers that are started before a client needs them.
-const READY_WORKERS: usize = 2;
-
 /// Flag and length before a gRPC message.
 const FRAME_HEADER: usize = 5;
 
@@ -122,6 +119,8 @@ struct Inner {
     anonymous: Option<String>,
     /// Held while the sessions of a principal are counted.
     counting: Mutex<()>,
+    /// Workers that are started before a client needs them.
+    spare_workers: usize,
 }
 
 /// The gRPC service of the front process.
@@ -366,6 +365,7 @@ impl Front {
         audit: Option<AuditSink>,
         login_wait: Duration,
         anonymous: Option<String>,
+        spare_workers: usize,
     ) -> Self {
         Self(Arc::new(Inner {
             launcher,
@@ -383,6 +383,7 @@ impl Front {
             login_wait,
             anonymous,
             counting: Mutex::default(),
+            spare_workers,
         }))
     }
 
@@ -446,7 +447,7 @@ impl Front {
         let mut tick = tokio::time::interval(interval);
         loop {
             tick.tick().await;
-            let refilled = self.refill(READY_WORKERS).await;
+            let refilled = self.refill(self.0.spare_workers).await;
             if let Err(e) = &refilled {
                 tracing::error!(error = %e, "no worker can be started");
             }
@@ -626,7 +627,7 @@ impl Front {
             Some(worker) => {
                 let front = self.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = front.refill(READY_WORKERS).await {
+                    if let Err(e) = front.refill(front.0.spare_workers).await {
                         tracing::error!(error = %e, "no worker can be started");
                     }
                 });

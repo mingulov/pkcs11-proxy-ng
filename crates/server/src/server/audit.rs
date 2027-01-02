@@ -21,9 +21,6 @@ use pkcs11_proxy_ng_audit::{AuditRecord, ChainState};
 use crate::config::AuditConfig;
 use crate::server::transport::check_private_file_perms;
 
-/// Write a signed checkpoint every N records.
-const CHECKPOINT_INTERVAL: u64 = 100;
-
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
@@ -384,6 +381,7 @@ pub fn spawn_managed_audit_sink(cfg: &AuditConfig) -> io::Result<Option<ManagedA
         signer,
         cfg.rotate_max_bytes,
         cfg.rotate_keep_files,
+        cfg.checkpoint_interval_records,
         Arc::clone(&dropped),
     )?;
     let write_failed = Arc::clone(&writer.write_failed);
@@ -394,7 +392,7 @@ pub fn spawn_managed_audit_sink(cfg: &AuditConfig) -> io::Result<Option<ManagedA
     let writer_handle = tokio::task::spawn_blocking(move || writer_task(writer, rx));
 
     // A2: spawn a time-based checkpoint task so low-volume auth-only logs get
-    // sealed even if they never reach CHECKPOINT_INTERVAL (100) records.
+    // sealed even if they never reach `checkpoint_interval_records`.
     // The task holds a Sender clone and exits when `send` fails, i.e. once the
     // WRITER side of the channel is gone. That clone keeps the channel open,
     // so the T10 phase-3 join aborts this task explicitly first (retained
@@ -812,6 +810,8 @@ struct WriterState {
     signer: Option<Signer>,
     rotate_max_bytes: u64,
     rotate_keep_files: u32,
+    /// Records between two signed checkpoints.
+    checkpoint_interval: u64,
     /// Process-local count of records written since THIS sink was started. It is
     /// reset to 0 on every restart (it is not persisted or resumed), so it is an
     /// informational field in checkpoints, not a chain-wide total.
@@ -834,6 +834,7 @@ impl WriterState {
         signer: Option<Signer>,
         rotate_max_bytes: u64,
         rotate_keep_files: u32,
+        checkpoint_interval: u64,
         dropped: Arc<AtomicU64>,
     ) -> io::Result<Self> {
         let active_path = dir.join("audit.jsonl");
@@ -852,6 +853,7 @@ impl WriterState {
             signer,
             rotate_max_bytes,
             rotate_keep_files,
+            checkpoint_interval,
             record_count: 0,
             records_since_checkpoint: 0,
             dropped,
@@ -932,7 +934,7 @@ impl WriterState {
     }
 
     fn checkpoint_if_due(&mut self) -> io::Result<()> {
-        if self.records_since_checkpoint >= CHECKPOINT_INTERVAL {
+        if self.records_since_checkpoint >= self.checkpoint_interval {
             self.do_checkpoint()?;
         }
         Ok(())
@@ -1295,12 +1297,13 @@ mod tests {
             signing_key: Some(key_path),
             rotate_max_bytes: 64 * 1024, // large enough to avoid rotation
             rotate_keep_files: 10,
+            checkpoint_interval_records: 20,
             ..Default::default()
         };
 
         let sink = spawn_audit_sink(&cfg).unwrap().expect("signed sink should be created");
 
-        // Emit > CHECKPOINT_INTERVAL records to trigger at least one periodic checkpoint.
+        // Emit more than `checkpoint_interval_records` to trigger at least one periodic checkpoint.
         for _ in 0..110 {
             assert_eq!(sink.emit(make_record(EventClass::DataPlane)), EmitOutcome::Queued);
         }
@@ -1310,7 +1313,10 @@ mod tests {
         assert!(report.chain_ok, "chain must be valid");
         assert_eq!(report.records, 110);
         assert!(report.signature_checked, "signature checking must have been attempted");
-        assert!(report.checkpoints_verified >= 1, "at least one signed checkpoint must verify");
+        assert!(
+            report.checkpoints_verified >= 5,
+            "one signed checkpoint for 20 records: {report:?}"
+        );
         assert_eq!(report.checkpoints_failed, 0, "no failed checkpoints");
 
         std::fs::remove_dir_all(&dir).ok();
@@ -1376,7 +1382,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let dropped = Arc::new(AtomicU64::new(0));
         let mut state =
-            WriterState::open(dir.clone(), None, u64::MAX, 1, Arc::clone(&dropped)).unwrap();
+            WriterState::open(dir.clone(), None, u64::MAX, 1, 100, Arc::clone(&dropped)).unwrap();
         let healthy_file = std::mem::replace(
             &mut state.file,
             std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap(),
@@ -1421,7 +1427,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut state =
-            WriterState::open(dir.clone(), None, u64::MAX, 1, Arc::new(AtomicU64::new(0))).unwrap();
+            WriterState::open(dir.clone(), None, u64::MAX, 1, 100, Arc::new(AtomicU64::new(0)))
+                .unwrap();
         state.record(make_record(EventClass::Auth));
 
         let mut log = std::mem::replace(
@@ -1454,7 +1461,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let mut state =
-                WriterState::open(dir.clone(), None, u64::MAX, 1, Arc::new(AtomicU64::new(0)))
+                WriterState::open(dir.clone(), None, u64::MAX, 1, 100, Arc::new(AtomicU64::new(0)))
                     .unwrap();
             state.write_record(make_record(EventClass::Auth)).unwrap();
             if rotated {
@@ -1484,7 +1491,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let open = || {
-                WriterState::open(dir.clone(), None, u64::MAX, 1, Arc::new(AtomicU64::new(0)))
+                WriterState::open(dir.clone(), None, u64::MAX, 1, 100, Arc::new(AtomicU64::new(0)))
                     .unwrap()
             };
             let mut state = open();
@@ -1516,7 +1523,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let signer = Signer::from_seed_bytes(&[9u8; 32]).unwrap();
         let mut state =
-            WriterState::open(dir.clone(), Some(signer), 1, 3, Arc::new(AtomicU64::new(0)))
+            WriterState::open(dir.clone(), Some(signer), 1, 3, 100, Arc::new(AtomicU64::new(0)))
                 .unwrap();
         // rotate_max_bytes = 1 rotates before the second record.
         state.write_record(make_record(EventClass::Auth)).unwrap();
@@ -1999,7 +2006,7 @@ mod tests {
         // 110 records force a checkpoint at 100, which writes the anchor.
         let dropped = Arc::new(AtomicU64::new(0));
         let mut writer =
-            WriterState::open(dir.clone(), None, 64 * 1024 * 1024, 10, dropped).unwrap();
+            WriterState::open(dir.clone(), None, 64 * 1024 * 1024, 10, 100, dropped).unwrap();
         for _ in 0..110 {
             writer.write_record(make_record(EventClass::DataPlane)).unwrap();
         }
@@ -2051,7 +2058,7 @@ mod tests {
 
         let dropped = Arc::new(AtomicU64::new(0));
         let mut writer =
-            WriterState::open(dir.clone(), None, 64 * 1024 * 1024, 10, dropped).unwrap();
+            WriterState::open(dir.clone(), None, 64 * 1024 * 1024, 10, 100, dropped).unwrap();
         for _ in 0..250 {
             writer.write_record(make_record(EventClass::DataPlane)).unwrap();
         }
@@ -2095,7 +2102,7 @@ mod tests {
         // checkpoint at 100, which persists active_bytes > 0.
         let dropped = Arc::new(AtomicU64::new(0));
         let mut writer =
-            WriterState::open(dir.clone(), None, 64 * 1024 * 1024, 10, dropped).unwrap();
+            WriterState::open(dir.clone(), None, 64 * 1024 * 1024, 10, 100, dropped).unwrap();
         for _ in 0..110 {
             writer.write_record(make_record(EventClass::DataPlane)).unwrap();
         }
