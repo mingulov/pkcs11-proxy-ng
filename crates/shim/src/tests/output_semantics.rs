@@ -1562,29 +1562,202 @@ fn message_encrypt_init_sends_pointer_struct_typed_never_as_an_image() {
     assert_eq!(daemon.backend.message_init_contract_call_count(), contract_before);
 }
 
-/// Issue #37 (fail-fast): even an EMPTY message init for a
-/// pointer-struct registry shape is refused locally — an install that
-/// can never complete must never start (transitively closes
-/// Begin/Next/OneShot follow-ups).
+/// Issue #89: an application may start such an operation without a parameter
+/// and give the structure with each message.
 #[test]
-fn message_encrypt_init_refuses_empty_pointer_struct_init_locally() {
+fn message_encrypt_init_forwards_an_empty_parameter_of_a_pointer_struct_mechanism() {
     let _guard = shim_state_test_guard();
     let shim = ShimSession::new();
     let daemon = TestDaemon::shared();
-    let lifecycle_before = daemon.backend.message_lifecycle_call_count();
+    let contract_before = daemon.backend.message_init_contract_call_count();
     let key = create_object(shim.session);
     let mut mechanism = CK_MECHANISM {
         mechanism: CKM_CHACHA20,
         pParameter: std::ptr::null_mut(),
         ulParameterLen: 0,
     };
+    daemon.backend.set_next_message_lifecycle_action(MockMessageLifecycleAction::Return(CkRv::OK));
     assert_eq!(
         unsafe { dispatch::general::c_message_encrypt_init(shim.session, &mut mechanism, key) },
-        CKR_MECHANISM_PARAM_INVALID as CK_RV,
+        CKR_OK as CK_RV,
     );
-    assert_eq!(test_message_shape(shim.session, state::MessageOperation::Encrypt), None);
-    assert_eq!(daemon.backend.message_lifecycle_call_count(), lifecycle_before);
+    assert_eq!(
+        test_message_shape(shim.session, state::MessageOperation::Encrypt),
+        Some(MessageParameterShape::Classic { mechanism: CkMechanismType::CHACHA20.0 }),
+    );
+    assert_eq!(daemon.backend.message_init_contract_call_count(), contract_before + 1);
 }
+
+/// Issue #89: every message call takes the structure of the classic call. The
+/// provider gets its values, never the caller's addresses.
+#[test]
+fn every_message_call_sends_the_structure_of_the_classic_call_typed() {
+    use dispatch::general::*;
+    let _guard = shim_state_test_guard();
+    let shim = ShimSession::new();
+    let daemon = TestDaemon::shared();
+    let session = shim.session;
+    let key = create_object(session);
+
+    let mut counter = [0xC0_u8; 4];
+    let mut nonce = [0x0E_u8; 12];
+    let mut chacha = CK_CHACHA20_PARAMS {
+        pBlockCounter: counter.as_mut_ptr(),
+        blockCounterBits: 32,
+        pNonce: nonce.as_mut_ptr(),
+        ulNonceBits: 96,
+    };
+    let chacha_ptr: *mut std::ffi::c_void = (&mut chacha as *mut CK_CHACHA20_PARAMS).cast();
+    let chacha_len = std::mem::size_of_val(&chacha) as CK_ULONG;
+    // A parameter with a key handle and data of its own.
+    let mut seed = [0x5E_u8; 8];
+    let mut kip = CK_KIP_PARAMS {
+        pMechanism: std::ptr::null_mut(),
+        hKey: key,
+        pSeed: seed.as_mut_ptr(),
+        ulSeedLen: seed.len() as CK_ULONG,
+    };
+    let kip_ptr: *mut std::ffi::c_void = (&mut kip as *mut CK_KIP_PARAMS).cast();
+    let kip_len = std::mem::size_of_val(&kip) as CK_ULONG;
+    let mut aad = [0xAA_u8; 3];
+    let mut data = [0x22_u8; 2];
+    let mut output = [0_u8; 64];
+
+    type InitFn =
+        unsafe extern "C" fn(CK_SESSION_HANDLE, CK_MECHANISM_PTR, CK_OBJECT_HANDLE) -> CK_RV;
+    for (init, mechanism) in [
+        (c_message_encrypt_init as InitFn, CKM_CHACHA20),
+        (c_message_decrypt_init as InitFn, CKM_CHACHA20),
+        (c_message_sign_init as InitFn, CKM_KIP_MAC),
+        (c_message_verify_init as InitFn, CKM_KIP_MAC),
+    ] {
+        let mut mechanism =
+            CK_MECHANISM { mechanism, pParameter: std::ptr::null_mut(), ulParameterLen: 0 };
+        daemon
+            .backend
+            .set_next_message_lifecycle_action(MockMessageLifecycleAction::Return(CkRv::OK));
+        assert_eq!(unsafe { init(session, &mut mechanism, key) }, CKR_OK as CK_RV);
+    }
+
+    let (a, a_len) = (aad.as_mut_ptr(), aad.len() as CK_ULONG);
+    let (d, d_len) = (data.as_mut_ptr(), data.len() as CK_ULONG);
+    let o = output.as_mut_ptr();
+    let mut recorded = daemon.backend.classic_message_parameters().len();
+    macro_rules! call {
+        ($name:literal, $call:expr) => {{
+            let rv = unsafe { $call };
+            let parameters = daemon.backend.classic_message_parameters();
+            assert_eq!(parameters.len(), recorded + 1, "{} rv={rv:#x}", $name);
+            recorded += 1;
+            (rv, parameters.last().unwrap().clone())
+        }};
+    }
+    for encrypt in [true, false] {
+        let (one_shot, begin, next) = if encrypt {
+            (
+                c_encrypt_message as CryptFn,
+                c_encrypt_message_begin as BeginFn,
+                c_encrypt_message_next as NextFn,
+            )
+        } else {
+            (
+                c_decrypt_message as CryptFn,
+                c_decrypt_message_begin as BeginFn,
+                c_decrypt_message_next as NextFn,
+            )
+        };
+        let mut len = output.len() as CK_ULONG;
+        let results = [
+            call!(
+                "one-shot",
+                one_shot(session, chacha_ptr, chacha_len, a, a_len, d, d_len, o, &mut len)
+            ),
+            call!("begin", begin(session, chacha_ptr, chacha_len, a, a_len)),
+            call!("next", {
+                len = output.len() as CK_ULONG;
+                next(session, chacha_ptr, chacha_len, d, d_len, o, &mut len, CKF_END_OF_MESSAGE)
+            }),
+        ];
+        for (rv, parameter) in results {
+            assert_eq!(rv, CKR_OK as CK_RV, "encrypt={encrypt}");
+            assert_eq!(parameter.mechanism_type, CkMechanismType::CHACHA20);
+            let Some(CkMechanismParams::ChaCha20(parameter)) = parameter.params else {
+                panic!("a typed structure: {parameter:?}");
+            };
+            assert_eq!(parameter.block_counter_presence, PointerBytes::present_copy(&counter));
+            assert_eq!(parameter.nonce_presence, PointerBytes::present_copy(&nonce));
+        }
+    }
+
+    let backend_key = backend_object_handle(daemon, key);
+    let null = std::ptr::null_mut();
+    let mut len = output.len() as CK_ULONG;
+    let results = [
+        call!("sign", c_sign_message(session, kip_ptr, kip_len, d, d_len, o, &mut len)),
+        call!("sign begin", c_sign_message_begin(session, kip_ptr, kip_len)),
+        call!(
+            "sign feed",
+            c_sign_message_next(session, kip_ptr, kip_len, d, d_len, null, std::ptr::null_mut())
+        ),
+        call!("sign end", {
+            len = output.len() as CK_ULONG;
+            c_sign_message_next(session, kip_ptr, kip_len, d, d_len, o, &mut len)
+        }),
+        call!("verify", c_verify_message(session, kip_ptr, kip_len, d, d_len, d, d_len)),
+        call!("verify begin", c_verify_message_begin(session, kip_ptr, kip_len)),
+        call!("verify feed", c_verify_message_next(session, kip_ptr, kip_len, d, d_len, null, 0)),
+        call!("verify end", c_verify_message_next(session, kip_ptr, kip_len, d, d_len, d, d_len)),
+    ];
+    for (rv, parameter) in results {
+        assert_ne!(rv, CKR_MECHANISM_PARAM_INVALID as CK_RV);
+        assert_eq!(parameter.mechanism_type, CkMechanismType::KIP_MAC);
+        let Some(CkMechanismParams::Kip(parameter)) = parameter.params else {
+            panic!("a typed structure: {parameter:?}");
+        };
+        assert_eq!(parameter.key_handle, backend_key, "the provider's handle");
+        assert_eq!(parameter.seed_presence, PointerBytes::present_copy(&seed));
+    }
+
+    // A handle that does not belong to the application, and bytes that are not the
+    // structure, are refused before the provider.
+    kip.hKey = 0xDEAD;
+    let sign = |parameter, parameter_len| {
+        let mut len = 0;
+        unsafe { c_sign_message(session, parameter, parameter_len, d, d_len, o, &mut len) }
+    };
+    assert_eq!(sign((&mut kip as *mut CK_KIP_PARAMS).cast(), kip_len), CKR_KEY_HANDLE_INVALID);
+    assert_eq!(sign(kip_ptr, kip_len - 1), CKR_MECHANISM_PARAM_INVALID);
+    assert_eq!(daemon.backend.classic_message_parameters().len(), recorded);
+}
+
+type CryptFn = unsafe extern "C" fn(
+    CK_SESSION_HANDLE,
+    *mut std::ffi::c_void,
+    CK_ULONG,
+    *mut CK_BYTE,
+    CK_ULONG,
+    *mut CK_BYTE,
+    CK_ULONG,
+    *mut CK_BYTE,
+    *mut CK_ULONG,
+) -> CK_RV;
+type BeginFn = unsafe extern "C" fn(
+    CK_SESSION_HANDLE,
+    *mut std::ffi::c_void,
+    CK_ULONG,
+    *mut CK_BYTE,
+    CK_ULONG,
+) -> CK_RV;
+type NextFn = unsafe extern "C" fn(
+    CK_SESSION_HANDLE,
+    *mut std::ffi::c_void,
+    CK_ULONG,
+    *mut CK_BYTE,
+    CK_ULONG,
+    *mut CK_BYTE,
+    *mut CK_ULONG,
+    CK_FLAGS,
+) -> CK_RV;
 
 #[test]
 fn daemon_operation_not_initialized_preserves_output_canaries() {
@@ -3667,7 +3840,7 @@ fn null_pul_len_sign_message_next_remains_a_feed_call() {
     );
     assert_eq!(
         test_message_shape(shim.session, state::MessageOperation::Sign),
-        Some(MessageParameterShape::Unmodeled),
+        Some(MessageParameterShape::Classic { mechanism: CkMechanismType::RSA_PKCS.0 }),
         "feed call must keep the message-sign operation active",
     );
 }
@@ -3712,7 +3885,7 @@ fn verify_message_next_null_signature_nonzero_len_returns_arguments_bad() {
     );
     assert_eq!(
         test_message_shape(shim.session, state::MessageOperation::Verify),
-        Some(MessageParameterShape::Unmodeled),
+        Some(MessageParameterShape::Classic { mechanism: CkMechanismType::RSA_PKCS.0 }),
         "backend-origin rejection must keep the verify operation active",
     );
 }
@@ -3754,7 +3927,7 @@ fn verify_message_next_null_signature_zero_len_remains_a_feed_call() {
     );
     assert_eq!(
         test_message_shape(shim.session, state::MessageOperation::Verify),
-        Some(MessageParameterShape::Unmodeled),
+        Some(MessageParameterShape::Classic { mechanism: CkMechanismType::RSA_PKCS.0 }),
         "feed call must keep the message-verify operation active",
     );
 }

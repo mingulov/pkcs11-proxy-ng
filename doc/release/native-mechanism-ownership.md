@@ -165,7 +165,9 @@ requires proof that native retention ended.
 The five existing retained classic families (Encrypt, Decrypt, Digest, Sign,
 Verify) keep separate owners. Dual operations retain both. Message, recovery,
 VerifySignature and one-shot migration does not claim new arbitrary post-Init
-retention support. A `CKR_PENDING` result, unknown entry or unwind after entry
+retention support. The parameter of a single message call (`pParameter`), also if
+it is the structure of a classic call, is a copy for that call. The daemon frees it
+after the provider returned. A `CKR_PENDING` result, unknown entry or unwind after entry
 keeps the complete frame and affected owners; zero running counters or empty
 maps are insufficient.
 

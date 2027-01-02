@@ -562,6 +562,7 @@ impl Pkcs11Client {
             associated_data_null_len: None,
             parameter_out_spec: None,
             message_parameter: None,
+            parameter_mechanism: None,
         };
         Self::fill_input(aad, &mut req.associated_data, &mut req.associated_data_null_len);
         // T12: `EncryptMessageBeginResponse` is `ZeroizeOnDrop`; take the
@@ -577,6 +578,7 @@ impl Pkcs11Client {
         &mut self,
         session: CkSessionHandle,
         envelope: &CkParameterRoundtripSpec,
+        parameter_mechanism: Option<&CkMechanism>,
         message_parameter: Option<&MessageParameter>,
         aad: CkInBuf<'_>,
     ) -> Result<MessageBeginContractDecoded, MessageCallError> {
@@ -591,6 +593,7 @@ impl Pkcs11Client {
             associated_data_null_len: None,
             parameter_out_spec: Some(Self::proto_parameter_roundtrip_spec(envelope)),
             message_parameter: self.proto_message_parameter(message_parameter)?,
+            parameter_mechanism: self.proto_parameter_mechanism(parameter_mechanism)?,
         };
         Self::fill_input(aad, &mut req.associated_data, &mut req.associated_data_null_len);
         let mut response = self
@@ -685,6 +688,7 @@ impl Pkcs11Client {
             associated_data_null_len: None,
             parameter_out_spec: None,
             message_parameter: None,
+            parameter_mechanism: None,
         };
         Self::fill_input(aad, &mut req.associated_data, &mut req.associated_data_null_len);
         // T12: `DecryptMessageBeginResponse` is `ZeroizeOnDrop`; take the
@@ -697,6 +701,7 @@ impl Pkcs11Client {
         &mut self,
         session: CkSessionHandle,
         envelope: &CkParameterRoundtripSpec,
+        parameter_mechanism: Option<&CkMechanism>,
         message_parameter: Option<&MessageParameter>,
         aad: CkInBuf<'_>,
     ) -> Result<MessageBeginContractDecoded, MessageCallError> {
@@ -711,6 +716,7 @@ impl Pkcs11Client {
             associated_data_null_len: None,
             parameter_out_spec: Some(Self::proto_parameter_roundtrip_spec(envelope)),
             message_parameter: self.proto_message_parameter(message_parameter)?,
+            parameter_mechanism: self.proto_parameter_mechanism(parameter_mechanism)?,
         };
         Self::fill_input(aad, &mut req.associated_data, &mut req.associated_data_null_len);
         let mut response = self
@@ -800,6 +806,7 @@ impl Pkcs11Client {
             session_handle: session.0,
             parameter: parameter.to_vec(),
             parameter_out_spec: None,
+            parameter_mechanism: None,
         };
         // T12: `SignMessageBeginResponse` is `ZeroizeOnDrop`; take the
         // owned field out with `mem::take` instead of moving it.
@@ -811,6 +818,7 @@ impl Pkcs11Client {
         &mut self,
         session: CkSessionHandle,
         envelope: &CkParameterRoundtripSpec,
+        parameter_mechanism: Option<&CkMechanism>,
     ) -> Result<CkParameterRoundtripResult, MessageCallError> {
         let ctx = self.context_id().map_err(MessageCallError::backend)?;
         let request = pkcs11_proxy_ng_proto::SignMessageBeginRequest {
@@ -818,6 +826,7 @@ impl Pkcs11Client {
             session_handle: session.0,
             parameter: Vec::new(),
             parameter_out_spec: Some(Self::proto_parameter_roundtrip_spec(envelope)),
+            parameter_mechanism: self.proto_parameter_mechanism(parameter_mechanism)?,
         };
         let mut response = self
             .grpc
@@ -854,6 +863,7 @@ impl Pkcs11Client {
             request_signature,
             data_part_null_len: None,
             parameter_out_spec: None,
+            parameter_mechanism: None,
         };
         Self::fill_input(data_part, &mut req.data_part, &mut req.data_part_null_len);
         // T12: `SignMessageNextResponse` is `ZeroizeOnDrop`; take owned
@@ -867,6 +877,7 @@ impl Pkcs11Client {
         &mut self,
         session: CkSessionHandle,
         envelope: &CkParameterRoundtripSpec,
+        parameter_mechanism: Option<&CkMechanism>,
         data_part: CkInBuf<'_>,
     ) -> Result<CkParameterRoundtripResult, MessageCallError> {
         let ctx = self.context_id().map_err(MessageCallError::backend)?;
@@ -878,6 +889,7 @@ impl Pkcs11Client {
             request_signature: false,
             data_part_null_len: None,
             parameter_out_spec: Some(Self::proto_parameter_roundtrip_spec(envelope)),
+            parameter_mechanism: self.proto_parameter_mechanism(parameter_mechanism)?,
         };
         Self::fill_input(data_part, &mut request.data_part, &mut request.data_part_null_len);
         let mut response = self
@@ -916,6 +928,7 @@ impl Pkcs11Client {
             data_null_len: None,
             signature_null_len: None,
             parameter_out_spec: None,
+            parameter_mechanism: None,
         };
         Self::fill_input(data, &mut req.data, &mut req.data_null_len);
         Self::fill_input(signature, &mut req.signature, &mut req.signature_null_len);
@@ -926,6 +939,7 @@ impl Pkcs11Client {
         &mut self,
         session: CkSessionHandle,
         envelope: &CkParameterRoundtripSpec,
+        parameter_mechanism: Option<&CkMechanism>,
         data: CkInBuf<'_>,
         signature: CkInBuf<'_>,
     ) -> Result<CkParameterRoundtripResult, MessageCallError> {
@@ -939,6 +953,7 @@ impl Pkcs11Client {
             data_null_len: None,
             signature_null_len: None,
             parameter_out_spec: Some(Self::proto_parameter_roundtrip_spec(envelope)),
+            parameter_mechanism: self.proto_parameter_mechanism(parameter_mechanism)?,
         };
         Self::fill_input(data, &mut request.data, &mut request.data_null_len);
         Self::fill_input(signature, &mut request.signature, &mut request.signature_null_len);
@@ -972,6 +987,7 @@ impl Pkcs11Client {
             session_handle: session.0,
             parameter: parameter.to_vec(),
             parameter_out_spec: None,
+            parameter_mechanism: None,
         };
         pkcs11_unary_ok!(self.grpc.verify_message_begin(req), true)
     }
@@ -980,6 +996,7 @@ impl Pkcs11Client {
         &mut self,
         session: CkSessionHandle,
         envelope: &CkParameterRoundtripSpec,
+        parameter_mechanism: Option<&CkMechanism>,
     ) -> Result<CkParameterRoundtripResult, MessageCallError> {
         let ctx = self.context_id().map_err(MessageCallError::backend)?;
         let request = pkcs11_proxy_ng_proto::VerifyMessageBeginRequest {
@@ -987,6 +1004,7 @@ impl Pkcs11Client {
             session_handle: session.0,
             parameter: Vec::new(),
             parameter_out_spec: Some(Self::proto_parameter_roundtrip_spec(envelope)),
+            parameter_mechanism: self.proto_parameter_mechanism(parameter_mechanism)?,
         };
         let mut response = self
             .grpc
@@ -1026,6 +1044,7 @@ impl Pkcs11Client {
             data_part_null_len: None,
             signature_null_len: None,
             parameter_out_spec: None,
+            parameter_mechanism: None,
         };
         Self::fill_input(data_part, &mut req.data_part, &mut req.data_part_null_len);
         Self::fill_input(signature, &mut req.signature, &mut req.signature_null_len);
@@ -1036,6 +1055,7 @@ impl Pkcs11Client {
         &mut self,
         session: CkSessionHandle,
         envelope: &CkParameterRoundtripSpec,
+        parameter_mechanism: Option<&CkMechanism>,
         data_part: CkInBuf<'_>,
         is_final: bool,
         signature: CkInBuf<'_>,
@@ -1051,6 +1071,7 @@ impl Pkcs11Client {
             data_part_null_len: None,
             signature_null_len: None,
             parameter_out_spec: Some(Self::proto_parameter_roundtrip_spec(envelope)),
+            parameter_mechanism: self.proto_parameter_mechanism(parameter_mechanism)?,
         };
         Self::fill_input(data_part, &mut request.data_part, &mut request.data_part_null_len);
         Self::fill_input(signature, &mut request.signature, &mut request.signature_null_len);

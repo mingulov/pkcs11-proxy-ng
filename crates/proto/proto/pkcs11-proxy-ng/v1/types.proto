@@ -1261,6 +1261,8 @@ message EncryptMessageBeginRequest {
   optional uint64 associated_data_null_len = 5;
   optional ParameterRoundtripSpec parameter_out_spec = 6;
   optional MessageParameter message_parameter = 7;
+  // The per-message parameter as the structure of the classic call (issue #89).
+  optional Mechanism parameter_mechanism = 9;
 }
 message EncryptMessageBeginResponse {
   optional MessageParameterEffects message_effects = 5;
@@ -1341,6 +1343,8 @@ message DecryptMessageBeginRequest {
   optional uint64 associated_data_null_len = 5;
   optional ParameterRoundtripSpec parameter_out_spec = 6;
   optional MessageParameter message_parameter = 7;
+  // The per-message parameter as the structure of the classic call (issue #89).
+  optional Mechanism parameter_mechanism = 9;
 }
 message DecryptMessageBeginResponse {
   optional MessageParameterEffects message_effects = 5;
@@ -1403,6 +1407,8 @@ message SignMessageBeginRequest {
   uint64 session_handle = 2;
   bytes parameter = 3;
   optional ParameterRoundtripSpec parameter_out_spec = 4;
+  // The per-message parameter as the structure of the classic call (issue #89).
+  optional Mechanism parameter_mechanism = 5;
 }
 message SignMessageBeginResponse {
   uint64 ck_rv = 1;
@@ -1420,6 +1426,8 @@ message SignMessageNextRequest {
   // ADR-0010 Scope 2: present => caller passed NULL with this claimed length; data_part is then empty.
   optional uint64 data_part_null_len = 6;
   optional ParameterRoundtripSpec parameter_out_spec = 7;
+  // The per-message parameter as the structure of the classic call (issue #89).
+  optional Mechanism parameter_mechanism = 8;
 }
 message SignMessageNextResponse {
   uint64 ck_rv = 1;
@@ -1456,6 +1464,8 @@ message VerifyMessageRequest {
   // ADR-0010 Scope 2: present => caller passed NULL with this claimed length; signature is then empty.
   optional uint64 signature_null_len = 7;
   optional ParameterRoundtripSpec parameter_out_spec = 8;
+  // The per-message parameter as the structure of the classic call (issue #89).
+  optional Mechanism parameter_mechanism = 9;
 }
 message VerifyMessageResponse {
   uint64 ck_rv = 1;
@@ -1468,6 +1478,8 @@ message VerifyMessageBeginRequest {
   uint64 session_handle = 2;
   bytes parameter = 3;
   optional ParameterRoundtripSpec parameter_out_spec = 4;
+  // The per-message parameter as the structure of the classic call (issue #89).
+  optional Mechanism parameter_mechanism = 5;
 }
 message VerifyMessageBeginResponse {
   uint64 ck_rv = 1;
@@ -1488,6 +1500,8 @@ message VerifyMessageNextRequest {
   // ADR-0010 Scope 2: present => caller passed NULL with this claimed length; signature is then empty.
   optional uint64 signature_null_len = 8;
   optional ParameterRoundtripSpec parameter_out_spec = 9;
+  // The per-message parameter as the structure of the classic call (issue #89).
+  optional Mechanism parameter_mechanism = 10;
 }
 message VerifyMessageNextResponse {
   uint64 ck_rv = 1;
@@ -1685,7 +1699,9 @@ message ParameterOutputExactRequest {
   bytes parameter = 7;                           // input parameter (IV/nonce)
   ParameterRoundtripSpec parameter_out_spec = 8; // spec for parameter write-back buffer
   uint64 flags = 9;                              // for *_next functions
-  optional Mechanism mechanism = 10;             // only for wrap_key_authenticated
+  // wrap_key_authenticated: the mechanism. Message calls: the per-message
+  // parameter as the structure of the classic call (issue #89).
+  optional Mechanism mechanism = 10;
   uint64 wrapping_key_handle = 11;               // only for wrap_key_authenticated
   uint64 key_handle = 12;                        // only for wrap_key_authenticated
   optional MessageParameter message_parameter = 13; // structured message param (replaces raw `parameter` for message crypto)

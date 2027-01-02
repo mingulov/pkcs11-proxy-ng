@@ -19,7 +19,7 @@ pub mod traits;
 pub use ffi::FfiBackend;
 pub use mock::{DestroyPause, MockBackend, MockDataOpObservation};
 pub use test_backend_3x::TestBackend3x;
-pub use traits::Pkcs11Backend;
+pub use traits::{ClassicMessageCall, Pkcs11Backend};
 
 /// Whether the native-owner test-hook surface is compiled in (C3M.6 row 18).
 ///

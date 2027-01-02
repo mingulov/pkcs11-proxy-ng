@@ -20,6 +20,49 @@ impl CkDeriveKeyOutputResult {
     }
 }
 
+/// One message call whose per-message parameter is the structure of the classic
+/// call (issue #89), without that parameter. `encrypt` selects between the
+/// encryption and the decryption function.
+#[derive(Debug, Clone, Copy)]
+pub enum ClassicMessageCall<'a> {
+    Crypt {
+        encrypt: bool,
+        aad: CkInBuf<'a>,
+        input: CkInBuf<'a>,
+        output: &'a CkOutputBufferSpec,
+    },
+    CryptBegin {
+        encrypt: bool,
+        aad: CkInBuf<'a>,
+    },
+    CryptNext {
+        encrypt: bool,
+        input: CkInBuf<'a>,
+        flags: CkFlags,
+        output: &'a CkOutputBufferSpec,
+    },
+    Sign {
+        data: CkInBuf<'a>,
+        output: &'a CkOutputBufferSpec,
+    },
+    SignBegin,
+    /// Without `output` the call only feeds data.
+    SignNext {
+        data: CkInBuf<'a>,
+        output: Option<&'a CkOutputBufferSpec>,
+    },
+    Verify {
+        data: CkInBuf<'a>,
+        signature: CkInBuf<'a>,
+    },
+    VerifyBegin,
+    VerifyNext {
+        data: CkInBuf<'a>,
+        is_final: bool,
+        signature: CkInBuf<'a>,
+    },
+}
+
 /// Shared slot-wait width→mode admission (T10a).
 ///
 /// Checked native-width narrowing first (`CKR_FUNCTION_FAILED` on overflow —
@@ -864,6 +907,20 @@ pub trait Pkcs11Backend: Send + Sync {
         _output_spec: &CkOutputBufferSpec,
         _param_out_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<(CkOutputBufferResult, CkParameterRoundtripResult)> {
+        Err(CkRv::FUNCTION_NOT_SUPPORTED)
+    }
+
+    /// A message call with the structure of the classic call as its parameter.
+    ///
+    /// `Ok` carries the provider's RV, also for the calls without output; `Err`
+    /// means that the provider was not called. What the provider writes into the
+    /// structure is not returned.
+    fn message_call_classic(
+        &self,
+        _session: CkSessionHandle,
+        _parameter: &ValidatedMechanismParams,
+        _call: ClassicMessageCall<'_>,
+    ) -> CkResult<CkOutputBufferResult> {
         Err(CkRv::FUNCTION_NOT_SUPPORTED)
     }
 

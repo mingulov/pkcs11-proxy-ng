@@ -9,7 +9,7 @@ use std::time::Instant;
 use tonic::{Request, Response, Status};
 
 use pkcs11_proxy_ng_proto::convert::authenticated::{
-    decode_parameters, legacy_parameter_supported,
+    decode_parameters, decode_wrap_parameters, legacy_parameter_supported,
 };
 // ADR-0013 §5: every `secret_to_plain` use in this file is a prost wire-encoding
 // boundary (response/request construction); the standing justification lives in
@@ -65,7 +65,7 @@ pub(crate) async fn wrap_key_authenticated(
             return Ok(Err(rv));
         }
         let parameter = match req.authenticated_parameters.as_ref() {
-            Some(envelope) => match decode_parameters(p.mechanism.mechanism(), envelope) {
+            Some(envelope) => match decode_wrap_parameters(p.mechanism.mechanism(), envelope) {
                 Ok(parameter) => Some(parameter),
                 Err(rv) => return Ok(Err(rv)),
             },

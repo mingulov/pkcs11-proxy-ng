@@ -69,6 +69,8 @@ struct CallerRange {
     start: usize,
     end: usize,
     role: CallerRangeRole,
+    /// The call writes here. Otherwise it only reads.
+    written: bool,
 }
 
 /// Additional caller buffers that participate in one message operation.
@@ -147,11 +149,20 @@ fn checked_caller_range(
     }
     let start = pointer as usize;
     let end = start.checked_add(len).ok_or(CkRv::MECHANISM_PARAM_INVALID)?;
-    Ok(Some(CallerRange { start, end, role }))
+    let written = matches!(role, CallerRangeRole::MainOutput | CallerRangeRole::OutputLength);
+    Ok(Some(CallerRange { start, end, role, written }))
 }
 
 fn ranges_overlap(left: CallerRange, right: CallerRange) -> bool {
     left.start < right.end && right.start < left.end
+}
+
+/// One buffer that a message parameter points to.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct EmbeddedRange {
+    pub(super) pointer: *const u8,
+    pub(super) len: u64,
+    pub(super) written: bool,
 }
 
 fn allowed_in_place_pair(left: CallerRange, right: CallerRange) -> bool {
@@ -162,11 +173,20 @@ fn allowed_in_place_pair(left: CallerRange, right: CallerRange) -> bool {
     ) && left.start == right.start
 }
 
+/// Refuse an overlap whose result depends on the order in which the provider
+/// reads and writes: a written range that overlaps any other one. The shim
+/// reads everything before the call and writes everything after it, so it
+/// could not reproduce that result.
+///
+/// The capacity of the main output is not what the call writes. Programs give
+/// one buffer for ciphertext and tag, with its whole size as the capacity. Only
+/// the part that the input fills counts. What the provider writes beyond it
+/// goes out in the usual order, see [`write_exact_message_output`].
 pub(super) fn validate_message_caller_ranges(
     memory: MessageCallMemory,
     parameter_outer: *const std::ffi::c_void,
     parameter_outer_len: u64,
-    embedded: &[(*const u8, u64)],
+    embedded: &[EmbeddedRange],
 ) -> CkResult<()> {
     let mut ranges = Vec::with_capacity(7 + embedded.len());
     let candidates = [
@@ -186,20 +206,30 @@ pub(super) fn validate_message_caller_ranges(
         ),
     ];
     for (pointer, len, role) in candidates {
-        if let Some(range) = checked_caller_range(pointer, len, role)? {
-            ranges.push(range);
+        if let Some(mut range) = checked_caller_range(pointer, len, role)? {
+            if role == CallerRangeRole::MainOutput {
+                let declared = range.end - range.start;
+                let input = usize::try_from(memory.main_input_len).unwrap_or(usize::MAX);
+                range.end = range.start + declared.min(input);
+            }
+            if range.start < range.end {
+                ranges.push(range);
+            }
         }
     }
-    for &(pointer, len) in embedded {
+    for &EmbeddedRange { pointer, len, written } in embedded {
         if let Some(range) = checked_caller_range(pointer, len, CallerRangeRole::EmbeddedParameter)?
         {
-            ranges.push(range);
+            ranges.push(CallerRange { written, ..range });
         }
     }
 
     for (index, left) in ranges.iter().copied().enumerate() {
         for right in ranges.iter().copied().skip(index + 1) {
-            if ranges_overlap(left, right) && !allowed_in_place_pair(left, right) {
+            if (left.written || right.written)
+                && ranges_overlap(left, right)
+                && !allowed_in_place_pair(left, right)
+            {
                 return Err(CkRv::MECHANISM_PARAM_INVALID);
             }
         }
@@ -251,6 +281,8 @@ enum MessageParameterWriteback {
 #[derive(Debug, Clone)]
 pub(crate) struct MessageParameterCall {
     parameter: Option<MessageParameter>,
+    /// The structure of the classic call (issue #89). The provider only reads it.
+    mechanism: Option<CkMechanism>,
     writeback: Option<MessageParameterWriteback>,
     direction: MessageParameterDirection,
     stage: MessageParameterStage,
@@ -261,20 +293,23 @@ impl MessageParameterCall {
         self.parameter.as_ref()
     }
 
+    pub(crate) fn mechanism(&self) -> Option<&CkMechanism> {
+        self.mechanism.as_ref()
+    }
+
     pub(crate) fn into_parameter(self) -> Option<MessageParameter> {
         self.parameter
     }
 }
 
-pub(crate) fn empty_message_parameter_call(
-    direction: MessageParameterDirection,
-    stage: MessageParameterStage,
-) -> MessageParameterCall {
-    MessageParameterCall { parameter: None, writeback: None, direction, stage }
-}
-
 impl MessageParameterStage {
-    fn reads_authentication_input(self) -> bool {
+    /// The call generates the IV or nonce.
+    fn generates(self) -> bool {
+        matches!(self, Self::OneShot | Self::Begin)
+    }
+
+    /// The call reads or writes the tag.
+    fn authenticates(self) -> bool {
         matches!(self, Self::OneShot | Self::Next { final_part: true })
     }
 }
@@ -371,7 +406,9 @@ unsafe fn generated_input_bytes(
 /// `transport_version` is the caller's capability snapshot
 /// (`interface_probe::mechanism_parameter_transport_version`): at ≥ 1 the
 /// Unmodeled shape reads the caller's exact bytes as v1-opaque, at legacy
-/// 0 it keeps the historical fail-closed `MECHANISM_PARAM_INVALID`.
+/// 0 it keeps the historical fail-closed `MECHANISM_PARAM_INVALID`. The
+/// Classic shape is read field by field like the mechanism of the classic
+/// call (issue #89), also only at ≥ 1.
 ///
 /// # Safety
 ///
@@ -389,13 +426,36 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
     memory: MessageCallMemory,
     transport_version: u32,
 ) -> CkResult<MessageParameterCall> {
+    let without_writeback = |mechanism| MessageParameterCall {
+        parameter: None,
+        mechanism,
+        writeback: None,
+        direction,
+        stage,
+    };
+    let encrypt = direction == MessageParameterDirection::Encrypt;
+    let writes_tag = encrypt && stage.authenticates();
+    let writes_iv = |generator| encrypt && stage.generates() && generator != CKG_NO_GENERATE;
     if p_parameter.is_null() || ul_parameter_len == 0 {
         validate_message_caller_ranges(memory, p_parameter, ul_parameter_len as u64, &[])?;
-        return Ok(MessageParameterCall { parameter: None, writeback: None, direction, stage });
+        return Ok(without_writeback(None));
     }
 
     let (parameter, writeback) = match shape {
-        MessageParameterShape::Classic => return Err(CkRv::MECHANISM_PARAM_INVALID),
+        MessageParameterShape::Classic { mechanism } => {
+            if transport_version < SUPPORTED_MESSAGE_PARAMETER_TRANSPORT_VERSION {
+                return Err(CkRv::MECHANISM_PARAM_INVALID);
+            }
+            validate_message_caller_ranges(memory, p_parameter, ul_parameter_len as u64, &[])?;
+            let c_mechanism = CK_MECHANISM {
+                mechanism: mechanism as CK_MECHANISM_TYPE,
+                pParameter: p_parameter.cast_mut(),
+                ulParameterLen: ul_parameter_len,
+            };
+            let mechanism =
+                unsafe { read_mechanism_for_transport(&c_mechanism, Operation::General) }?;
+            return Ok(without_writeback(Some(mechanism)));
+        }
         MessageParameterShape::Unmodeled => {
             // R5/F1: under transport capability ≥ 1 the Unmodeled shape
             // (e.g. a CBC IV) travels as v1-opaque — the exact caller
@@ -440,7 +500,14 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
             let iv_len = outer.ulIvLen as u64;
             let tag_bits = outer.ulTagBits as u64;
             let tag_len = tag_bits.div_ceil(8);
-            generating_prefix_len(outer.ivGenerator as u64, outer.ulIvFixedBits as u64, iv_len)?;
+            // Decrypt ignores the generator and the fixed bits.
+            if encrypt {
+                generating_prefix_len(
+                    outer.ivGenerator as u64,
+                    outer.ulIvFixedBits as u64,
+                    iv_len,
+                )?;
+            }
             if tag_bits > 128 {
                 return Err(CkRv::MECHANISM_PARAM_INVALID);
             }
@@ -448,7 +515,14 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
                 memory,
                 p_parameter,
                 ul_parameter_len as u64,
-                &[(outer.pIv.cast_const(), iv_len), (outer.pTag.cast_const(), tag_len)],
+                &[
+                    EmbeddedRange {
+                        pointer: outer.pIv,
+                        len: iv_len,
+                        written: writes_iv(outer.ivGenerator),
+                    },
+                    EmbeddedRange { pointer: outer.pTag, len: tag_len, written: writes_tag },
+                ],
             )?;
             // Encrypt may ask the provider to generate the non-fixed suffix,
             // so before Begin only the source-defined prefix is input.  For
@@ -465,8 +539,7 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
                     copy_full_iv,
                 )
             }?;
-            let read_tag = direction == MessageParameterDirection::Decrypt
-                && stage.reads_authentication_input();
+            let read_tag = direction == MessageParameterDirection::Decrypt && stage.authenticates();
             let (tag, tag_null_len) = unsafe { embedded_bytes(outer.pTag, tag_len, read_tag) }?;
             (
                 MessageParameter::GcmMessage(GcmMessageParams {
@@ -502,16 +575,25 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
             if !(7..=13).contains(&nonce_len) || !matches!(mac_len, 4 | 6 | 8 | 10 | 12 | 14 | 16) {
                 return Err(CkRv::MECHANISM_PARAM_INVALID);
             }
-            generating_prefix_len(
-                outer.nonceGenerator as u64,
-                outer.ulNonceFixedBits as u64,
-                nonce_len,
-            )?;
+            if encrypt {
+                generating_prefix_len(
+                    outer.nonceGenerator as u64,
+                    outer.ulNonceFixedBits as u64,
+                    nonce_len,
+                )?;
+            }
             validate_message_caller_ranges(
                 memory,
                 p_parameter,
                 ul_parameter_len as u64,
-                &[(outer.pNonce.cast_const(), nonce_len), (outer.pMAC.cast_const(), mac_len)],
+                &[
+                    EmbeddedRange {
+                        pointer: outer.pNonce,
+                        len: nonce_len,
+                        written: writes_iv(outer.nonceGenerator),
+                    },
+                    EmbeddedRange { pointer: outer.pMAC, len: mac_len, written: writes_tag },
+                ],
             )?;
             // Decrypt nonces are always complete inputs.  Encrypt copies only
             // the fixed prefix until Begin has generated the remaining bytes;
@@ -527,8 +609,7 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
                     copy_full_nonce,
                 )
             }?;
-            let read_mac = direction == MessageParameterDirection::Decrypt
-                && stage.reads_authentication_input();
+            let read_mac = direction == MessageParameterDirection::Decrypt && stage.authenticates();
             let (mac, mac_null_len) = unsafe { embedded_bytes(outer.pMAC, mac_len, read_mac) }?;
             (
                 MessageParameter::CcmMessage(CcmMessageParams {
@@ -576,11 +657,13 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
                 memory,
                 p_parameter,
                 ul_parameter_len as u64,
-                &[(outer.pNonce.cast_const(), nonce_len), (outer.pTag.cast_const(), 16)],
+                &[
+                    EmbeddedRange { pointer: outer.pNonce, len: nonce_len, written: false },
+                    EmbeddedRange { pointer: outer.pTag, len: 16, written: writes_tag },
+                ],
             )?;
             let (nonce, nonce_null_len) = unsafe { embedded_bytes(outer.pNonce, nonce_len, true) }?;
-            let read_tag = direction == MessageParameterDirection::Decrypt
-                && stage.reads_authentication_input();
+            let read_tag = direction == MessageParameterDirection::Decrypt && stage.authenticates();
             let (tag, tag_null_len) = unsafe { embedded_bytes(outer.pTag, 16, read_tag) }?;
             (
                 MessageParameter::SalaChacha(Salsa20ChaCha20Poly1305MessageParams {
@@ -597,6 +680,7 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
     parameter.validate_structured_shape(shape)?;
     Ok(MessageParameterCall {
         parameter: Some(parameter),
+        mechanism: None,
         writeback: Some(writeback),
         direction,
         stage,
@@ -624,21 +708,6 @@ pub(super) fn validate_exact_output_result(
     result.validate_for(spec, CK_ULONG::MAX as u64)
 }
 
-/// Copy one validated message effect into its caller buffer (W1-L1-04).
-///
-/// # Safety
-///
-/// A null `target` (or empty `value`) is a no-op; otherwise `target`
-/// must be writable for `value.len()` bytes, and `capacity` must equal
-/// `value.len()` (the pre-RPC captured extent, debug-asserted).
-unsafe fn copy_message_bytes(target: *mut CK_BYTE, capacity: usize, value: &[u8]) {
-    if target.is_null() || value.is_empty() {
-        return;
-    }
-    debug_assert_eq!(capacity, value.len());
-    unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), target, value.len()) };
-}
-
 pub(super) fn effect_context(
     call: &MessageParameterCall,
     rv: CkRv,
@@ -651,58 +720,56 @@ pub(super) fn effect_context(
             ParameterEffectCallMode::from_output_spec(output_spec)
         },
         encrypt: call.direction == MessageParameterDirection::Encrypt,
-        generated_stage: matches!(
-            call.stage,
-            MessageParameterStage::OneShot | MessageParameterStage::Begin
-        ),
-        auth_stage: matches!(
-            call.stage,
-            MessageParameterStage::OneShot | MessageParameterStage::Next { final_part: true }
-        ),
+        generated_stage: call.stage.generates(),
+        auth_stage: call.stage.authenticates(),
         rv,
     }
 }
 
-/// Commit validated message effects into the pre-RPC embedded-pointer
-/// snapshot — the caller's outer struct is never re-read (W1-L1-04).
+/// A validated message effect with its caller buffer and the captured length of it.
+type EffectTarget<'a> = Option<(*mut CK_BYTE, usize, &'a [u8])>;
+
+/// Copy one validated message effect into its caller buffer (W1-L1-04).
 ///
 /// # Safety
 ///
-/// `call` must be the live snapshot for this PKCS#11 call (its
-/// embedded pointers still writable for their captured extents), and
-/// `response` must have validated for `call.parameter()`.
-unsafe fn commit_message_parameter_writeback(
+/// A null pointer (or empty value) is a no-op; otherwise the pointer must be
+/// writable for the length of the value, which must be equal to the captured
+/// length (debug-asserted).
+unsafe fn write_message_effect(target: EffectTarget<'_>) {
+    let Some((pointer, captured_len, value)) = target else { return };
+    if pointer.is_null() || value.is_empty() {
+        return;
+    }
+    debug_assert_eq!(captured_len, value.len());
+    unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), pointer, value.len()) };
+}
+
+/// The generated IV or nonce and the tag that go to the caller, with the
+/// embedded pointers of the pre-RPC snapshot. The caller's outer struct is
+/// never re-read (W1-L1-04).
+fn message_effect_targets<'a>(
     call: &MessageParameterCall,
-    response: &MessageEffects,
-) {
+    response: Option<&'a MessageEffects>,
+) -> (EffectTarget<'a>, EffectTarget<'a>) {
+    use MessageParameterWriteback as Writeback;
+    fn target(pointer: *mut CK_BYTE, len: usize, value: &Option<Vec<u8>>) -> EffectTarget<'_> {
+        value.as_ref().map(|value| (pointer, len, value.as_slice()))
+    }
     match (call.writeback, response) {
         (
-            Some(MessageParameterWriteback::Gcm { iv, iv_len, tag, tag_len }),
-            MessageEffects::Gcm { iv: first, tag: second },
-        ) => {
-            if let Some(value) = first {
-                unsafe { copy_message_bytes(iv, iv_len, value) };
-            }
-            if let Some(value) = second {
-                unsafe { copy_message_bytes(tag, tag_len, value) };
-            }
-        }
+            Some(Writeback::Gcm { iv, iv_len, tag, tag_len }),
+            Some(MessageEffects::Gcm { iv: first, tag: second }),
+        ) => (target(iv, iv_len, first), target(tag, tag_len, second)),
         (
-            Some(MessageParameterWriteback::Ccm { nonce, nonce_len, mac, mac_len }),
-            MessageEffects::Ccm { nonce: first, mac: second },
-        ) => {
-            if let Some(value) = first {
-                unsafe { copy_message_bytes(nonce, nonce_len, value) };
-            }
-            if let Some(value) = second {
-                unsafe { copy_message_bytes(mac, mac_len, value) };
-            }
-        }
+            Some(Writeback::Ccm { nonce, nonce_len, mac, mac_len }),
+            Some(MessageEffects::Ccm { nonce: first, mac: second }),
+        ) => (target(nonce, nonce_len, first), target(mac, mac_len, second)),
         (
-            Some(MessageParameterWriteback::SalsaChacha { tag, tag_len }),
-            MessageEffects::Salsa { tag: Some(value) },
-        ) => unsafe { copy_message_bytes(tag, tag_len, value) },
-        _ => {}
+            Some(Writeback::SalsaChacha { tag, tag_len }),
+            Some(MessageEffects::Salsa { tag: value }),
+        ) => (None, target(tag, tag_len, value)),
+        _ => (None, None),
     }
 }
 
@@ -710,6 +777,9 @@ unsafe fn commit_message_parameter_writeback(
 /// caller-visible byte or length.  The `MessageParameterCall` supplies the
 /// pre-RPC outer/embedded-pointer snapshot, so writeback never re-reads the
 /// caller's outer struct.
+///
+/// The order is that of a provider: the generated IV, the output, the tag, the
+/// length. It matters if the tag is inside the declared output buffer.
 ///
 /// # Safety
 ///
@@ -762,20 +832,20 @@ pub(crate) unsafe fn write_exact_message_output(
         Ok(len) => len,
         Err(_) => return rv_err(CkRv::GENERAL_ERROR),
     };
-    if let Some(response) = response_parameter {
-        unsafe { commit_message_parameter_writeback(call, response) };
-    }
-    if output_spec.length_pointer_null {
-        return rv_err(output_result.ck_rv);
-    }
-    if let Some(value) = output_result.value.as_ref()
+    let (generated, tag) = message_effect_targets(call, response_parameter);
+    unsafe { write_message_effect(generated) };
+    if !output_spec.length_pointer_null
+        && let Some(value) = output_result.value.as_ref()
         && !value.is_empty()
     {
         value.expose(|raw| unsafe {
             std::ptr::copy_nonoverlapping(raw.as_ptr(), p_output, raw.len())
         });
     }
-    if let Some(returned_len) = returned_len {
+    unsafe { write_message_effect(tag) };
+    if !output_spec.length_pointer_null
+        && let Some(returned_len) = returned_len
+    {
         unsafe { pul_output_len.write(returned_len) };
     }
     rv_err(output_result.ck_rv)

@@ -498,11 +498,11 @@ async fn exact_begin_error_effects_preserve_initialized_iv_and_operation() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit built shim and native oracle paths required"]
-async fn exported_standard_sign_rejects_nonempty_parameters_before_native_or_memory_access() {
+async fn exported_sign_rejects_a_wrong_sized_structure_before_native_or_memory_access() {
     let _guard = LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
     let harness = Harness::start().await;
     let mut mechanism =
-        CK_MECHANISM { mechanism: CKM_SHA256_HMAC, pParameter: ptr::null_mut(), ulParameterLen: 0 };
+        CK_MECHANISM { mechanism: CKM_KIP_MAC, pParameter: ptr::null_mut(), ulParameterLen: 0 };
     unsafe {
         assert_eq!(
             harness.functions.C_MessageSignInit.unwrap()(
@@ -517,8 +517,9 @@ async fn exported_standard_sign_rejects_nonempty_parameters_before_native_or_mem
     let mut length = 8;
     let poison = std::ptr::without_provenance_mut::<std::ffi::c_void>(1);
     harness.scenario(ExactOracleScenario { rv: CKR_OK as u64, ..Default::default() });
-    // All standard signing entry points have empty pParameter contracts,
-    // including the Next feed form whose signature length pointer is NULL.
+    // CKM_KIP_MAC takes a structure with pointers. Bytes of another length cannot be
+    // that structure. This holds for every signing entry point, including the Next
+    // feed form whose signature length pointer is NULL.
     for bytes in [1, std::mem::size_of::<CK_GCM_MESSAGE_PARAMS>() as CK_ULONG] {
         let results = unsafe {
             [
@@ -559,7 +560,294 @@ async fn exported_standard_sign_rejects_nonempty_parameters_before_native_or_mem
     }
     harness.shutdown().await;
     println!(
-        "native-contract-complete:loaded::exported_standard_sign_rejects_nonempty_parameters_before_native_or_memory_access"
+        "native-contract-complete:loaded::exported_sign_rejects_a_wrong_sized_structure_before_native_or_memory_access"
+    );
+}
+
+/// The number of cases of [`message_call`].
+const MESSAGE_CALLS: usize = 13;
+
+/// One message call with the given parameter. The data is empty.
+///
+/// # Safety
+///
+/// `functions` must be a loaded function list, with the message operations of `session`
+/// active. `parameter` must be what the provider of `functions` reads for them.
+unsafe fn message_call(
+    functions: &CK_FUNCTION_LIST_3_2,
+    session: CK_SESSION_HANDLE,
+    index: usize,
+    parameter: CK_VOID_PTR,
+    parameter_len: CK_ULONG,
+) -> CK_RV {
+    let (s, p, n, f) = (session, parameter, parameter_len, functions);
+    let null = ptr::null_mut();
+    let mut output = [0_u8; 8];
+    let mut length = output.len() as CK_ULONG;
+    let (out, len) = (output.as_mut_ptr(), &mut length as CK_ULONG_PTR);
+    let end = CKF_END_OF_MESSAGE;
+    unsafe {
+        match index {
+            0 => f.C_EncryptMessage.unwrap()(s, p, n, null, 0, null, 0, out, len),
+            1 => f.C_EncryptMessageBegin.unwrap()(s, p, n, null, 0),
+            2 => f.C_EncryptMessageNext.unwrap()(s, p, n, null, 0, out, len, end),
+            3 => f.C_DecryptMessage.unwrap()(s, p, n, null, 0, null, 0, out, len),
+            4 => f.C_DecryptMessageBegin.unwrap()(s, p, n, null, 0),
+            5 => f.C_DecryptMessageNext.unwrap()(s, p, n, null, 0, out, len, end),
+            6 => f.C_SignMessage.unwrap()(s, p, n, null, 0, out, len),
+            7 => f.C_SignMessageBegin.unwrap()(s, p, n),
+            8 => f.C_SignMessageNext.unwrap()(s, p, n, null, 0, null, ptr::null_mut()),
+            9 => f.C_SignMessageNext.unwrap()(s, p, n, null, 0, out, len),
+            10 => f.C_VerifyMessage.unwrap()(s, p, n, null, 0, null, 0),
+            11 => f.C_VerifyMessageBegin.unwrap()(s, p, n),
+            12 => f.C_VerifyMessageNext.unwrap()(s, p, n, null, 0, null, 0),
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// Issue #89: what the provider sees of the parameter of a message call is the same
+/// with and without the proxy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit built shim and native oracle paths required"]
+async fn message_calls_give_the_provider_the_structure_of_the_classic_call() {
+    let _guard = LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let harness = Harness::start().await;
+    let mut counter = [1_u8, 2, 3, 4];
+    let mut nonce = [0x4E_u8; 12];
+    let mut chacha = CK_CHACHA20_PARAMS {
+        pBlockCounter: counter.as_mut_ptr(),
+        blockCounterBits: 32,
+        pNonce: nonce.as_mut_ptr(),
+        ulNonceBits: 96,
+    };
+    let mut mac_len: CK_MAC_GENERAL_PARAMS = 16;
+    // CKM_SHA256_HMAC has no parameter: the provider decides about the bytes.
+    let mut bytes = [7_u8, 8, 9];
+    let (chacha, mac_len, bytes) = (&raw mut chacha, &raw mut mac_len, &raw mut bytes);
+    let parameters: [(_, CK_VOID_PTR, _); 3] = [
+        (CKM_CHACHA20, chacha.cast(), std::mem::size_of::<CK_CHACHA20_PARAMS>()),
+        (CKM_SHA256_HMAC_GENERAL, mac_len.cast(), std::mem::size_of::<CK_MAC_GENERAL_PARAMS>()),
+        (CKM_SHA256_HMAC, bytes.cast(), 3),
+    ];
+    let functions = &harness.functions;
+    for index in 0..MESSAGE_CALLS {
+        let (init, parameters): (CK_C_EncryptInit, _) = match index {
+            0..=2 => (functions.C_MessageEncryptInit, &parameters[..1]),
+            3..=5 => (functions.C_MessageDecryptInit, &parameters[..1]),
+            6..=9 => (functions.C_MessageSignInit, &parameters[1..]),
+            _ => (functions.C_MessageVerifyInit, &parameters[1..]),
+        };
+        for &(mechanism, parameter, parameter_len) in parameters {
+            let mut mechanism =
+                CK_MECHANISM { mechanism, pParameter: ptr::null_mut(), ulParameterLen: 0 };
+            let rv = unsafe { init.unwrap()(harness.session, &mut mechanism, harness.key) };
+            assert_eq!(rv, CKR_OK, "init of case {index}");
+            for (parameter, parameter_len) in [
+                (parameter, parameter_len as CK_ULONG),
+                (ptr::null_mut(), 0),
+                (ptr::null_mut(), 1),
+                (ptr::without_provenance_mut(1), 0),
+            ] {
+                let observe = |functions, session| {
+                    let scenario = ExactOracleScenario { rv: CKR_OK as u64, ..Default::default() };
+                    harness.scenario(scenario);
+                    let (p, n) = (parameter, parameter_len);
+                    let rv = unsafe { message_call(functions, session, index, p, n) };
+                    let seen = harness.observation();
+                    (
+                        rv,
+                        seen.calls,
+                        seen.parameter_present,
+                        seen.parameter_length,
+                        seen.parameter_bytes,
+                    )
+                };
+                let direct = observe(&harness.native, 1);
+                assert_eq!((direct.0, direct.1), (CKR_OK, 1));
+                let proxied = observe(functions, harness.session);
+                assert_eq!(proxied, direct, "case {index}, length {parameter_len}");
+            }
+        }
+    }
+    harness.shutdown().await;
+    println!(
+        "native-contract-complete:loaded::message_calls_give_the_provider_the_structure_of_the_classic_call"
+    );
+}
+
+/// PKCS#11 ignores `ivGenerator` and `ulIvFixedBits` when decrypting. Encryption uses
+/// them, so there the proxy still refuses values it cannot interpret.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit built shim and native oracle paths required"]
+async fn message_decryption_forwards_an_ignored_generator_and_fixed_bits() {
+    let _guard = LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let harness = Harness::start().await;
+    let functions = &harness.functions;
+    let mut iv = [0x11_u8; 12];
+    let mut tag = [0x22_u8; 16];
+    for (generator, fixed_bits) in [(99, 0), (CKG_GENERATE_RANDOM, 97), (99, CK_ULONG::MAX)] {
+        let mut parameter = CK_GCM_MESSAGE_PARAMS {
+            pIv: iv.as_mut_ptr(),
+            ulIvLen: 12,
+            ulIvFixedBits: fixed_bits,
+            ivGenerator: generator,
+            pTag: tag.as_mut_ptr(),
+            ulTagBits: 128,
+        };
+        let parameter_len = std::mem::size_of_val(&parameter) as CK_ULONG;
+        let parameter: CK_VOID_PTR = (&raw mut parameter).cast();
+        // One-shot, Begin and Next, as encryption and as decryption.
+        for index in 0..6 {
+            let encrypt = index < 3;
+            let init = if encrypt {
+                functions.C_MessageEncryptInit
+            } else {
+                functions.C_MessageDecryptInit
+            };
+            let mut mechanism = CK_MECHANISM {
+                mechanism: CKM_AES_GCM,
+                pParameter: ptr::null_mut(),
+                ulParameterLen: 0,
+            };
+            let rv = unsafe { init.unwrap()(harness.session, &mut mechanism, harness.key) };
+            assert_eq!(rv, CKR_OK, "init of case {index}");
+            let observe = |functions, session| {
+                harness.scenario(ExactOracleScenario { rv: CKR_OK as u64, ..Default::default() });
+                let rv =
+                    unsafe { message_call(functions, session, index, parameter, parameter_len) };
+                let seen = harness.observation();
+                (rv, seen.calls, seen.parameter_length, seen.parameter_bytes)
+            };
+            let proxied = observe(functions, harness.session);
+            if encrypt {
+                assert_eq!((proxied.0, proxied.1), (CKR_MECHANISM_PARAM_INVALID, 0));
+            } else {
+                let direct = observe(&harness.native, 1);
+                assert_eq!((direct.0, direct.1), (CKR_OK, 1));
+                assert_eq!(proxied, direct, "case {index}, {generator} and {fixed_bits}");
+            }
+        }
+    }
+    harness.shutdown().await;
+    println!(
+        "native-contract-complete:loaded::message_decryption_forwards_an_ignored_generator_and_fixed_bits"
+    );
+}
+
+/// Programs put the header, the ciphertext and the tag of a message in one buffer. They
+/// give its whole size as the output capacity. Offsets into that buffer, each case with
+/// 4 bytes of input and a capacity of 40 from the output to the end.
+struct SharedBufferCase {
+    iv: usize,
+    aad: usize,
+    input: usize,
+    output: usize,
+    tag: usize,
+    generator: CK_GENERATOR_FUNCTION,
+    /// For encryption and for decryption.
+    accepted: [bool; 2],
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit built shim and native oracle paths required"]
+async fn message_buffers_may_share_memory_that_the_call_does_not_write() {
+    const SIZE: usize = 64;
+    let _guard = LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let harness = Harness::start().await;
+    let case = |iv, aad, input, output, tag, generator, accepted| SharedBufferCase {
+        iv,
+        aad,
+        input,
+        output,
+        tag,
+        generator,
+        accepted,
+    };
+    let (none, xor) = (CKG_NO_GENERATE, CKG_GENERATE_COUNTER_XOR);
+    let cases = [
+        // The tag is behind the output, without and with encryption in place.
+        case(0, 12, 20, 24, 28, xor, [true, true]),
+        case(0, 12, 24, 24, 28, xor, [true, true]),
+        // The IV is in the additional data.
+        case(2, 0, 24, 24, 28, none, [true, true]),
+        case(2, 0, 24, 24, 28, xor, [false, true]),
+        // The output overwrites the tag, a part of the input, or the IV.
+        case(0, 12, 20, 24, 26, none, [false, false]),
+        case(0, 12, 22, 24, 28, none, [false, false]),
+        case(22, 0, 16, 24, 40, none, [false, false]),
+    ];
+    for (index, case) in cases.iter().enumerate() {
+        for (encrypt, accepted) in [true, false].into_iter().zip(case.accepted) {
+            let functions = &harness.functions;
+            let init = if encrypt {
+                functions.C_MessageEncryptInit
+            } else {
+                functions.C_MessageDecryptInit
+            };
+            let mut mechanism = CK_MECHANISM {
+                mechanism: CKM_AES_GCM,
+                pParameter: ptr::null_mut(),
+                ulParameterLen: 0,
+            };
+            let rv = unsafe { init.unwrap()(harness.session, &mut mechanism, harness.key) };
+            assert_eq!(rv, CKR_OK);
+            let initial: [u8; SIZE] = std::array::from_fn(|index| index as u8);
+            let call = |functions: &CK_FUNCTION_LIST_3_2, session| {
+                let mut buffer = initial;
+                let base = buffer.as_mut_ptr();
+                let at = |offset| unsafe { base.add(offset) };
+                let mut parameter = CK_GCM_MESSAGE_PARAMS {
+                    pIv: at(case.iv),
+                    ulIvLen: 12,
+                    ulIvFixedBits: 0,
+                    ivGenerator: case.generator,
+                    pTag: at(case.tag),
+                    ulTagBits: 128,
+                };
+                let parameter_len = std::mem::size_of_val(&parameter) as CK_ULONG;
+                let mut length = (SIZE - case.output) as CK_ULONG;
+                harness.scenario(ExactOracleScenario {
+                    rv: CKR_OK as u64,
+                    parameter_action: 1,
+                    length_action: 1,
+                    returned_length: 4,
+                    output_action: 1,
+                    ..Default::default()
+                });
+                let function =
+                    if encrypt { functions.C_EncryptMessage } else { functions.C_DecryptMessage };
+                let rv = unsafe {
+                    function.unwrap()(
+                        session,
+                        (&raw mut parameter).cast(),
+                        parameter_len,
+                        at(case.aad),
+                        8,
+                        at(case.input),
+                        4,
+                        at(case.output),
+                        &mut length,
+                    )
+                };
+                (rv, harness.observation().calls, length, buffer)
+            };
+            let proxied = call(functions, harness.session);
+            if accepted {
+                let direct = call(&harness.native, 1);
+                assert_eq!((direct.0, direct.1, direct.2), (CKR_OK, 1, 4));
+                assert_ne!(direct.3, initial);
+                assert_eq!(proxied, direct, "case {index}, encrypt {encrypt}");
+            } else {
+                let capacity = (SIZE - case.output) as CK_ULONG;
+                let refused = (CKR_MECHANISM_PARAM_INVALID, 0, capacity, initial);
+                assert_eq!(proxied, refused, "case {index}, encrypt {encrypt}");
+            }
+        }
+    }
+    harness.shutdown().await;
+    println!(
+        "native-contract-complete:loaded::message_buffers_may_share_memory_that_the_call_does_not_write"
     );
 }
 

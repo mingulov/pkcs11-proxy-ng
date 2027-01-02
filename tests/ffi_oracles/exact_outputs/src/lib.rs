@@ -35,6 +35,11 @@ pub struct ExactOracleObservation {
     /// Oversized write attempts (`output_action == 3`): the oracle tried
     /// `capacity + 8` bytes but wrote only within capacity.
     pub overrun_attempts: u64,
+    /// The parameter of the last message call: its class and length, and its
+    /// bytes. For `CK_CHACHA20_PARAMS` these are what its pointers lead to.
+    pub parameter_present: u32,
+    pub parameter_length: u64,
+    pub parameter_bytes: [u8; 16],
 }
 static STATE: Mutex<(ExactOracleScenario, ExactOracleObservation)> = Mutex::new((
     ExactOracleScenario {
@@ -59,6 +64,9 @@ static STATE: Mutex<(ExactOracleScenario, ExactOracleObservation)> = Mutex::new(
         begin_parameter_length: 0,
         zero_writes: 0,
         overrun_attempts: 0,
+        parameter_present: 0,
+        parameter_length: 0,
+        parameter_bytes: [0; 16],
     },
 ));
 

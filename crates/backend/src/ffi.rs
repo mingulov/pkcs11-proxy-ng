@@ -167,6 +167,19 @@ macro_rules! session_object_unit {
 }
 pub(crate) use session_object_unit;
 
+/// A function of the 3.0 family, from the lowest-version table that has it: 3.0,
+/// then 3.1, then the 3.0 prefix of 3.2 (issue #28).
+macro_rules! resolve_3_0_fn {
+    ($self:expr, $fn_name:ident) => {
+        [$self.func_list_3_0, $self.func_list_3_1, $self.func_list_3_2_as_3_0_prefix()]
+            .into_iter()
+            .flatten()
+            .find_map(|fl| unsafe { (*fl).$fn_name })
+            .ok_or(CkRv::FUNCTION_NOT_SUPPORTED)
+    };
+}
+pub(crate) use resolve_3_0_fn;
+
 /// Dispatch a call through a 3.x function list pointer (W1-L11-02).
 ///
 /// Looks like a plain call, but the expansion carries two hidden early
@@ -207,14 +220,7 @@ macro_rules! call_3x_fn {
         // argument expressions after table resolution — routing through
         // `call_unit` would force hoisting and change refusal precedence.
         let _admission: &crate::ffi::native_domain::OrdinaryGuard = $admission;
-        let f = [$self.func_list_3_0, $self.func_list_3_1, $self.func_list_3_2_as_3_0_prefix()]
-            .into_iter()
-            .flatten()
-            .find_map(|fl| unsafe { (*fl).$fn_name });
-        let f = match f {
-            Some(f) => f,
-            None => return Err(CkRv::FUNCTION_NOT_SUPPORTED),
-        };
+        let f = $crate::ffi::resolve_3_0_fn!($self, $fn_name)?;
         let rv = unsafe { f($($arg),*) };
         FfiBackend::ck_result(rv)
     }};
@@ -2168,6 +2174,15 @@ impl Pkcs11Backend for FfiBackend {
         pkcs11_proxy_ng_proto::convert::message_params::MessageParameter,
     )> {
         self.ffi_sign_message_next_exact_msg(session, msg_param, data_part, output_spec)
+    }
+
+    fn message_call_classic(
+        &self,
+        session: CkSessionHandle,
+        parameter: &ValidatedMechanismParams,
+        call: crate::ClassicMessageCall<'_>,
+    ) -> CkResult<CkOutputBufferResult> {
+        self.ffi_message_call_classic(session, parameter, call)
     }
 
     // --- BUG-001: Interface version transparency ---
