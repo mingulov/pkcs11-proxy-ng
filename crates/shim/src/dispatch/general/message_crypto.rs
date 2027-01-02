@@ -74,6 +74,21 @@ unsafe fn read_message_init_mechanism(
     let registry = state::try_mechanism_registry().map_err(rv_err)?;
     let shape_name = registry.param_shape(c_mech.mechanism as u64);
     let shape = MessageParameterShape::from_registry_name(shape_name);
+    let materialized = !c_mech.pParameter.is_null() && c_mech.ulParameterLen != 0;
+    // Issue #89: a structure that the classic call also takes is read field by
+    // field, as there. The provider gets a structure of the daemon's own.
+    if shape == MessageParameterShape::Unmodeled
+        && materialized
+        && shape_name.is_some()
+        && !pkcs11_proxy_ng_types::shape_descriptors::message_opaque_admits_shape(shape_name)
+    {
+        let mechanism = unsafe { read_mechanism_for_transport(p_mechanism, Operation::General) }
+            .map_err(rv_err)?;
+        let envelope =
+            unsafe { message_parameter_roundtrip_spec(c_mech.pParameter, c_mech.ulParameterLen) }
+                .map_err(rv_err)?;
+        return Ok((Some(mechanism), None, Some(envelope), Some(MessageParameterShape::Classic)));
+    }
     // Issue #37: only byte-buffer shapes (or empty inits for
     // registry-declared parameterless mechanisms) may take the
     // message-opaque path — a materialized struct image embeds client
@@ -85,7 +100,7 @@ unsafe fn read_message_init_mechanism(
         && !pkcs11_proxy_ng_types::shape_descriptors::message_opaque_admits_mechanism(
             &registry,
             c_mech.mechanism as u64,
-            !c_mech.pParameter.is_null() && c_mech.ulParameterLen != 0,
+            materialized,
         )
     {
         return Err(rv_err(CkRv::MECHANISM_PARAM_INVALID));

@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CKM_RC5_CBC_PAD`, `CKM_KEA_DERIVE`, `CKM_KIP_*`, `CKM_GOST28147`, `CKM_WTLS_PRF` and
   `CKM_SHA512_T_HMAC`. With `mechanism_discovery = "filtered"`, clients now also see the
   HSS and XMSS mechanisms and the Blowfish and Twofish key generation.
+- `C_MessageEncryptInit` and `C_MessageDecryptInit` take the parameter structures of the
+  classic calls, for example for `CKM_AES_CTR` and `CKM_RSA_PKCS_OAEP`. The same structure
+  as the parameter of a single message is still refused with
+  `CKR_MECHANISM_PARAM_INVALID`. (#89)
 
 ## [0.4.0] - 2026-12-25
 

@@ -147,6 +147,41 @@ fn native_message_parameter_len(parameter: &MessageParameter) -> u64 {
     }
 }
 
+/// Issue #89: an init with the parameter structure of the classic call. The
+/// typed mechanism carries it; the normal transport validation, handle
+/// translation and sanitizing follow. Only for shapes that have neither a
+/// message structure nor a plain byte form.
+fn validate_classic_init_contract(
+    registry: &MechanismRegistry,
+    mechanism_type: CkMechanismType,
+    wire_shape: Option<i32>,
+    wire_spec: Option<&pkcs11_proxy_ng_proto::ParameterRoundtripSpec>,
+    init_param: Option<&MessageParameter>,
+) -> CkResult<MessageInitContract> {
+    let shape_name = registry.param_shape(mechanism_type.0);
+    let unmodeled = MessageParameterShape::Unmodeled;
+    let (Some(wire_shape), Some(spec), None) = (wire_shape, wire_spec, init_param) else {
+        return Err(CkRv::MECHANISM_PARAM_INVALID);
+    };
+    if MessageParameterShape::try_from_proto_i32(wire_shape)? != unmodeled
+        || MessageParameterShape::from_registry_name(shape_name) != unmodeled
+        || shape_name.is_none()
+        || pkcs11_proxy_ng_types::shape_descriptors::message_opaque_admits_shape(shape_name)
+        || spec.value.is_some()
+        || !spec.buffer_present
+        || spec.buffer_len == 0
+    {
+        return Err(CkRv::MECHANISM_PARAM_INVALID);
+    }
+    let caller_spec =
+        CkParameterRoundtripSpec { buffer_present: true, buffer_len: spec.buffer_len, value: None };
+    Ok(MessageInitContract {
+        shape: MessageParameterShape::Classic,
+        provider_spec: caller_spec.clone(),
+        caller_spec,
+    })
+}
+
 fn validate_message_init_contract(
     ctx: &HandlerContext,
     registry: &MechanismRegistry,
@@ -157,7 +192,14 @@ fn validate_message_init_contract(
     init_param: Option<&MessageParameter>,
 ) -> CkResult<Option<MessageInitContract>> {
     if mechanism_had_params {
-        return Err(CkRv::MECHANISM_PARAM_INVALID);
+        return validate_classic_init_contract(
+            registry,
+            mechanism_type,
+            wire_shape,
+            wire_spec,
+            init_param,
+        )
+        .map(Some);
     }
     let uses_contract = wire_shape.is_some() || wire_spec.is_some() || init_param.is_some();
     if !uses_contract {
@@ -661,6 +703,12 @@ async fn message_encrypt_init_with_timeout(
             let provider_spec = contract.provider_spec.clone();
             spawn_backend_with_optional_timeout(timeout_override, move || {
                 transition.mark_started();
+                if installed_shape == MessageParameterShape::Classic {
+                    let outcome =
+                        backend.message_encrypt_init(session, Some(&validated), None, key);
+                    transition.settle(&outcome, Some(installed_shape));
+                    return outcome;
+                }
                 let provider_result = backend.message_encrypt_init_contract(
                     session,
                     &validated,
@@ -1076,6 +1124,12 @@ async fn message_decrypt_init_with_timeout(
             let provider_spec = contract.provider_spec.clone();
             spawn_backend_with_optional_timeout(timeout_override, move || {
                 transition.mark_started();
+                if installed_shape == MessageParameterShape::Classic {
+                    let outcome =
+                        backend.message_decrypt_init(session, Some(&validated), None, key);
+                    transition.settle(&outcome, Some(installed_shape));
+                    return outcome;
+                }
                 let provider_result = backend.message_decrypt_init_contract(
                     session,
                     &validated,
@@ -5286,6 +5340,103 @@ mod r4_v1_opaque_tests {
                 assert_eq!(acknowledgement.returned_len, 16);
                 assert_eq!(acknowledgement.value, Some(Vec::new()));
             }
+        }
+    }
+
+    /// Issue #89: the structure of the classic call reaches the provider as a
+    /// typed mechanism. A later per-message parameter must not: the bytes of
+    /// such a structure may hold client addresses (issue #37).
+    #[tokio::test]
+    async fn classic_structure_init_is_typed_and_admits_no_message_parameter() {
+        use pkcs11_proxy_ng_types::{AesCtrParams, CkMechanism, CkMechanismParams};
+        let typed = pkcs11_proxy_ng_proto::Mechanism::try_from(&CkMechanism {
+            mechanism_type: CkMechanismType::AES_CTR,
+            params: Some(CkMechanismParams::AesCtr(AesCtrParams {
+                counter_bits: 64,
+                cb: vec![0x11; 16],
+            })),
+        })
+        .unwrap();
+        let unmodeled = Some(MessageParameterShape::Unmodeled.to_proto_i32());
+        for direction in [Direction::Encrypt, Direction::Decrypt] {
+            let (ctx, mock, context_id, session) = setup(direction, None).await;
+            let init = |mechanism, spec, shape| {
+                let (ctx, context_id) = (&ctx, context_id.0.clone());
+                async move {
+                    match direction {
+                        Direction::Encrypt => {
+                            let request = pkcs11_proxy_ng_proto::MessageEncryptInitRequest {
+                                client_context_id: context_id,
+                                session_handle: session,
+                                mechanism: Some(mechanism),
+                                key_handle: 0,
+                                init_message_parameter: None,
+                                parameter_out_spec: spec,
+                                parameter_shape: shape,
+                            };
+                            let r = message_encrypt_init(ctx, Request::new(request)).await;
+                            let r = r.unwrap().into_inner();
+                            (r.ck_rv, r.parameter_shape, r.parameter_result)
+                        }
+                        Direction::Decrypt => {
+                            let request = pkcs11_proxy_ng_proto::MessageDecryptInitRequest {
+                                client_context_id: context_id,
+                                session_handle: session,
+                                mechanism: Some(mechanism),
+                                key_handle: 0,
+                                init_message_parameter: None,
+                                parameter_out_spec: spec,
+                                parameter_shape: shape,
+                            };
+                            let r = message_decrypt_init(ctx, Request::new(request)).await;
+                            let r = r.unwrap().into_inner();
+                            (r.ck_rv, r.parameter_shape, r.parameter_result)
+                        }
+                    }
+                }
+            };
+            // Without the envelope, and for a mechanism with a message
+            // structure or a byte form, the typed form stays refused.
+            let mut cbc = typed.clone();
+            cbc.mechanism_type = CkMechanismType::AES_CBC.0;
+            let mut gcm = typed.clone();
+            gcm.mechanism_type = CkMechanismType::AES_GCM.0;
+            for (mechanism, spec) in
+                [(typed.clone(), None), (cbc, Some(caller_spec(24))), (gcm, Some(caller_spec(24)))]
+            {
+                let (ck_rv, ..) = init(mechanism, spec, unmodeled).await;
+                assert_eq!(ck_rv, CkRv::MECHANISM_PARAM_INVALID.0, "{direction:?}");
+            }
+
+            mock.set_next_message_lifecycle_action(MockMessageLifecycleAction::Return(CkRv::OK));
+            let (ck_rv, shape, ack) = init(typed.clone(), Some(caller_spec(24)), unmodeled).await;
+            assert_eq!(ck_rv, CkRv::OK.0, "{direction:?}");
+            assert_eq!(shape, unmodeled);
+            assert_eq!(ack.expect("ack").returned_len, 24);
+            let installed = ctx
+                .context_manager
+                .message_operation_lock(
+                    &context_id,
+                    VirtualHandle(session),
+                    operation_kind(direction),
+                )
+                .await
+                .unwrap()
+                .lock()
+                .await
+                .shape;
+            assert_eq!(installed, Some(MessageParameterShape::Classic), "{direction:?}");
+            assert_eq!(
+                validate_message_begin_contract(
+                    false,
+                    MessageParameterShape::Classic,
+                    &[],
+                    Some(&caller_spec(16)),
+                    Some(&v1_opaque_wire(vec![0xA5; 16])),
+                )
+                .err(),
+                Some(CkRv::MECHANISM_PARAM_INVALID)
+            );
         }
     }
 

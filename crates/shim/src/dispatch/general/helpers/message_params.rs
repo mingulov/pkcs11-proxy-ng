@@ -395,6 +395,7 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
     }
 
     let (parameter, writeback) = match shape {
+        MessageParameterShape::Classic => return Err(CkRv::MECHANISM_PARAM_INVALID),
         MessageParameterShape::Unmodeled => {
             // R5/F1: under transport capability ≥ 1 the Unmodeled shape
             // (e.g. a CBC IV) travels as v1-opaque — the exact caller

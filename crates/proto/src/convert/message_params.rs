@@ -374,6 +374,11 @@ impl MessageParameter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageParameterShape {
     Unmodeled,
+    /// The init took the structure of the classic call (issue #89), for example
+    /// `CK_AES_CTR_PARAMS`; it travels as a typed mechanism. On the wire this is
+    /// `Unmodeled`. It matches no per-message parameter: such a structure may
+    /// hold pointers, so its bytes must never reach the provider.
+    Classic,
     Gcm,
     Ccm,
     SalsaChacha,
@@ -391,7 +396,7 @@ impl MessageParameterShape {
 
     pub fn to_proto_i32(self) -> i32 {
         match self {
-            Self::Unmodeled => v1_proto::MessageParameterShape::Unmodeled as i32,
+            Self::Unmodeled | Self::Classic => v1_proto::MessageParameterShape::Unmodeled as i32,
             Self::Gcm => v1_proto::MessageParameterShape::Gcm as i32,
             Self::Ccm => v1_proto::MessageParameterShape::Ccm as i32,
             Self::SalsaChacha => v1_proto::MessageParameterShape::SalsaChacha as i32,

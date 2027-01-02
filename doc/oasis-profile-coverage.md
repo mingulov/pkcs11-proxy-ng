@@ -384,9 +384,11 @@ can write parameters back; Decrypt is input-only. Sign/Verify accept empty
 parameters only. An unmodeled non-NULL, nonempty message parameter travels as
 versioned opaque bytes once the daemon advertises transport capability 1 or
 later (exact caller bytes with the declared length; the daemon owns
-reconstruction) — restricted to byte-buffer registry shapes; struct,
-scalar-struct, mixed-layout, and unknown shapes are refused with
-`CKR_MECHANISM_PARAM_INVALID` (issue #37); without the advertisement
+reconstruction) — restricted to byte-buffer registry shapes. At init, the
+structure that the classic call takes (for example `CK_AES_CTR_PARAMS`) is
+sent as a typed mechanism, as in the classic call (issue #89). As the
+parameter of a single message, struct, scalar-struct, mixed-layout, and
+unknown shapes are refused with `CKR_MECHANISM_PARAM_INVALID` (issue #37); without the advertisement
 the legacy encoding is still rejected, and classic-path unmodeled
 parameters are unchanged.
 

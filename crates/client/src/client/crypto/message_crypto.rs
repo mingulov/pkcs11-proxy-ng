@@ -42,7 +42,7 @@ fn decode_message_init_contract_response(
             MessageParameterShape::try_from_proto_i32(value)
                 .map_err(|_| MessageCallError::protocol())
         })?;
-    if response_shape != expected_shape {
+    if response_shape.to_proto_i32() != expected_shape.to_proto_i32() {
         return Err(MessageCallError::protocol());
     }
 
