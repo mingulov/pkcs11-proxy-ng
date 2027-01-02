@@ -44,6 +44,13 @@ impl CkMechanismType {
     pub const HKDF_DATA: Self = Self(0x0000402B);
     pub const HKDF_KEY_GEN: Self = Self(0x0000402C);
     pub const IKE2_PRF_PLUS_DERIVE: Self = Self(0x0000402E);
+    // Values of the OASIS PKCS#11 3.3 working draft. They can still change.
+    pub const KMAC128: Self = Self(0x0000001E);
+    pub const KMAC256: Self = Self(0x00000022);
+    pub const IKE2_PRF_MULTI_KEY_DERIVE: Self = Self(0x00000054);
+    pub const IKE2_PRF_RESUME_DERIVE: Self = Self(0x00000055);
+    pub const ML_DSA_EXTERNAL_MU_GEN: Self = Self(0x0000403B);
+    pub const ML_DSA_EXTERNAL_MU: Self = Self(0x0000403C);
     pub const IKE_PRF_DERIVE: Self = Self(0x0000402F);
     pub const IKE1_PRF_DERIVE: Self = Self(0x00004030);
     pub const IKE1_EXTENDED_DERIVE: Self = Self(0x00004031);
@@ -1163,6 +1170,25 @@ pub struct Ike2PrfPlusDeriveParams {
     pub seed_data_presence: PointerBytes,
 }
 
+/// CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS (PKCS#11 3.3 draft)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ike2PrfMultiKeyDeriveParams {
+    pub prf_mechanism: CkMechanismType,
+    pub prf_plus: bool,
+    pub ni_presence: PointerBytes,
+    pub nr_presence: PointerBytes,
+    /// The further keys (`phSK`); every one is an input handle.
+    pub key_handles_presence: PointerArray<CkObjectHandle>,
+}
+
+/// CK_IKE2_PRF_RESUME_DERIVE_PARAMS (PKCS#11 3.3 draft)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ike2PrfResumeDeriveParams {
+    pub prf_mechanism: CkMechanismType,
+    pub ni_presence: PointerBytes,
+    pub nr_presence: PointerBytes,
+}
+
 // ---------------------------------------------------------------------------
 // SP800-108 KDF parameter structs
 // ---------------------------------------------------------------------------
@@ -1884,6 +1910,8 @@ impl CkMechanismParams {
             P::Ike1PrfDerive(_) => Some("ike1_prf_derive"),
             P::Ike1ExtendedDerive(_) => Some("ike1_extended_derive"),
             P::Ike2PrfPlusDerive(_) => Some("ike2_prf_plus_derive"),
+            P::Ike2PrfMultiKeyDerive(_) => Some("ike2_prf_multi_key_derive"),
+            P::Ike2PrfResumeDerive(_) => Some("ike2_prf_resume_derive"),
             P::Sp800108Kdf(_) => Some("sp800_108_kdf"),
             P::Sp800108FeedbackKdf(_) => Some("sp800_108_feedback_kdf"),
             P::X3dhInitiate(_) => Some("x3dh_initiate"),
@@ -2238,6 +2266,8 @@ impl ValidatedMechanismParams {
                 | P::Ike1PrfDerive(_)
                 | P::Ike1ExtendedDerive(_)
                 | P::Ike2PrfPlusDerive(_)
+                | P::Ike2PrfMultiKeyDerive(_)
+                | P::Ike2PrfResumeDerive(_)
                 | P::Sp800108Kdf(_)
                 | P::Sp800108FeedbackKdf(_)
                 | P::X3dhInitiate(_)
@@ -2512,6 +2542,14 @@ fn typed_has_nonzero_embedded_null(
         }
         P::Ike1ExtendedDerive(p) => is_nonzero_null(&p.extra_data_presence),
         P::Ike2PrfPlusDerive(p) => is_nonzero_null(&p.seed_data_presence),
+        P::Ike2PrfMultiKeyDerive(p) => {
+            is_nonzero_null(&p.ni_presence)
+                || is_nonzero_null(&p.nr_presence)
+                || is_nonzero_null_array(&p.key_handles_presence)
+        }
+        P::Ike2PrfResumeDerive(p) => {
+            is_nonzero_null(&p.ni_presence) || is_nonzero_null(&p.nr_presence)
+        }
         P::Sp800108Kdf(p) => {
             sp800_108_data_has_nonzero_null(&p.data_params_presence)
                 || sp800_108_keys_has_nonzero_null(&p.additional_derived_keys_presence)
@@ -2714,6 +2752,8 @@ fn check_typed_presence(params: &CkMechanismParams) -> Result<(), CkRv> {
         | CkMechanismParams::Ike1PrfDerive(_)
         | CkMechanismParams::Ike1ExtendedDerive(_)
         | CkMechanismParams::Ike2PrfPlusDerive(_)
+        | CkMechanismParams::Ike2PrfMultiKeyDerive(_)
+        | CkMechanismParams::Ike2PrfResumeDerive(_)
         | CkMechanismParams::KeyDerivationString(_)
         | CkMechanismParams::Kmac(_)
         | CkMechanismParams::Pbe(_)
@@ -2821,6 +2861,11 @@ fn zero_embedded_handles(params: &mut CkMechanismParams) {
         }
         P::Ike1ExtendedDerive(p) => p.keygxy_handle.0 = 0,
         P::Ike2PrfPlusDerive(p) => p.seed_key_handle.0 = 0,
+        P::Ike2PrfMultiKeyDerive(p) => {
+            if let PointerArray::Present(keys) = &mut p.key_handles_presence {
+                keys.iter_mut().for_each(|key| key.0 = 0);
+            }
+        }
         P::X3dhInitiate(p) => {
             p.peer_identity_handle.0 = 0;
             p.peer_prekey_handle.0 = 0;
@@ -2914,6 +2959,7 @@ fn zero_embedded_handles(params: &mut CkMechanismParams) {
         | P::Ccm(_)
         | P::ChaCha20(_)
         | P::Salsa20(_)
+        | P::Ike2PrfResumeDerive(_)
         | P::Salsa20ChaCha20Poly1305(_)
         | P::GcmWrap(_)
         | P::CcmWrap(_)
@@ -3088,6 +3134,8 @@ pub enum CkMechanismParams {
     Ike1PrfDerive(Ike1PrfDeriveParams),
     Ike1ExtendedDerive(Ike1ExtendedDeriveParams),
     Ike2PrfPlusDerive(Ike2PrfPlusDeriveParams),
+    Ike2PrfMultiKeyDerive(Ike2PrfMultiKeyDeriveParams),
+    Ike2PrfResumeDerive(Ike2PrfResumeDeriveParams),
     // SP800-108 KDF
     Sp800108Kdf(Sp800108KdfParams),
     Sp800108FeedbackKdf(Sp800108FeedbackKdfParams),

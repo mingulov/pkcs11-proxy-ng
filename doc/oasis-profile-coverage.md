@@ -33,7 +33,7 @@ invent missing values or extend standard function-list layouts.
 | CK_FUNCTION_LIST / 3.0 / 3.2 function fields represented by `cryptoki-sys` | 104 |
 | Represented functions with local test citations | 104 |
 | Standard `PKCS 11` interface catalog entries tracked | 3 |
-| Modeled mechanism parameter shapes | 79 |
+| Modeled mechanism parameter shapes | 81 |
 | Spec mechanism parameter structs tracked | 64 |
 | Message parameter shapes | 3 |
 | Intentional MockBackend inherited trait defaults | 2 (`C_GetFunctionStatus`, `C_CancelFunction`) |
@@ -270,7 +270,7 @@ structured GCM, CCM, and Salsa/ChaCha Encrypt writeback without implying
 structured Sign/Verify or Decrypt writeback.
 
 The working Markdown also names six mechanism tokens that do not have numeric
-`CKM_*` values in the external OASIS published v2.40, v3.0, v3.1, or v3.2
+`CKM_*` values in the OASIS published v2.40, v3.0, v3.1, or v3.2
 headers: `CKM_KMAC128`, `CKM_KMAC256`, `CKM_ML_DSA_EXTERNAL_MU`,
 `CKM_ML_DSA_EXTERNAL_MU_GEN`, `CKM_SHAKE_128`, and `CKM_SHAKE_256`. These are
 tracked as explicit mechanism gaps with the generated reason
@@ -279,9 +279,26 @@ only advertise mechanisms that have a concrete `CK_MECHANISM_TYPE` value. Their
 matrix rows also carry `local_numeric_decision.policy =
 do_not_assign_project_local_ckm_values_for_working_spec_names`, so future
 readers can see that the project is deliberately waiting for published OASIS
-values instead of assigning local numbers that could collide later. These
-rows are intentional `mechanism_params_default.toml` omissions under the
-AGENTS.md §12 exception.
+values instead of assigning local numbers that could collide later.
+
+The OASIS PKCS#11 3.3 working draft gives numbers to some of these names, and
+to two more IKEv2 mechanisms. The default registry uses the draft's numbers.
+They are OASIS's numbers, not the project's, but they can change until 3.3 is
+published:
+
+| Mechanism | Draft value | Parameter |
+|---|---|---|
+| `CKM_KMAC128` | `0x1E` | `CK_KMAC_PARAMS` |
+| `CKM_KMAC256` | `0x22` | `CK_KMAC_PARAMS` |
+| `CKM_IKE2_PRF_MULTI_KEY_DERIVE` | `0x54` | `CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS` |
+| `CKM_IKE2_PRF_RESUME_DERIVE` | `0x55` | `CK_IKE2_PRF_RESUME_DERIVE_PARAMS` |
+| `CKM_ML_DSA_EXTERNAL_MU_GEN` | `0x403B` | `CK_MU_GEN_PARAMS` |
+| `CKM_ML_DSA_EXTERNAL_MU` | `0x403C` | none, or `CK_SIGN_ADDITIONAL_CONTEXT` |
+
+If a provider uses one of these numbers for something else, exclude or rebind
+it in the daemon's registry file. `CKM_SHAKE_128` and `CKM_SHAKE_256` have no
+number and stay intentional `mechanism_params_default.toml` omissions under
+the AGENTS.md §12 exception.
 
 The inverse discrepancy is also explicit: 119 mechanism names or aliases have
 published OASIS header values but are not named by the external working
@@ -349,9 +366,8 @@ parallel execution.
 The following are intentional omissions from the default mechanism registry
 under [the contributor rules](../AGENTS.md#12-mechanism-parameter-rules):
 
-- Working-spec names without published numeric values:
-  `CKM_KMAC128`, `CKM_KMAC256`, `CKM_ML_DSA_EXTERNAL_MU`,
-  `CKM_ML_DSA_EXTERNAL_MU_GEN`, `CKM_SHAKE_128`, and `CKM_SHAKE_256`.
+- Working-spec names to which OASIS has given no number, published or draft:
+  `CKM_SHAKE_128` and `CKM_SHAKE_256`.
   They receive no project-local mechanism numbers.
 - `CK_CMS_SIG_PARAMS`, `CK_X3DH_*`, and `CK_X2RATCHET_*` parameter
   shapes whose caller pointers have no usable length bounds. Their typed
@@ -465,7 +481,7 @@ including nonblocking-only native slot waits, are in the
 
 Mechanism parameter modeling is maintained in:
 
-- `crates/types/src/mechanism.rs` (`CkMechanismParams`, currently 79 variants);
+- `crates/types/src/mechanism.rs` (`CkMechanismParams`, currently 81 variants);
 - `crates/proto/src/convert/message_params.rs` (three message-operation
   parameter shapes);
 - `crates/proto/proto/pkcs11-proxy-ng/v1/mechanism_params.proto`;

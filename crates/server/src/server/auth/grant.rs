@@ -150,6 +150,13 @@ pub fn parse_mechanism(s: &str) -> Result<CkMechanismType, String> {
         "CKM_HKDF_DATA" => Some(CkMechanismType::HKDF_DATA),
         "CKM_HKDF_KEY_GEN" => Some(CkMechanismType::HKDF_KEY_GEN),
         "CKM_IKE2_PRF_PLUS_DERIVE" => Some(CkMechanismType::IKE2_PRF_PLUS_DERIVE),
+        // PKCS#11 3.3 working draft.
+        "CKM_KMAC128" => Some(CkMechanismType::KMAC128),
+        "CKM_KMAC256" => Some(CkMechanismType::KMAC256),
+        "CKM_IKE2_PRF_MULTI_KEY_DERIVE" => Some(CkMechanismType::IKE2_PRF_MULTI_KEY_DERIVE),
+        "CKM_IKE2_PRF_RESUME_DERIVE" => Some(CkMechanismType::IKE2_PRF_RESUME_DERIVE),
+        "CKM_ML_DSA_EXTERNAL_MU_GEN" => Some(CkMechanismType::ML_DSA_EXTERNAL_MU_GEN),
+        "CKM_ML_DSA_EXTERNAL_MU" => Some(CkMechanismType::ML_DSA_EXTERNAL_MU),
         "CKM_IKE_PRF_DERIVE" => Some(CkMechanismType::IKE_PRF_DERIVE),
         "CKM_IKE1_PRF_DERIVE" => Some(CkMechanismType::IKE1_PRF_DERIVE),
         "CKM_IKE1_EXTENDED_DERIVE" => Some(CkMechanismType::IKE1_EXTENDED_DERIVE),

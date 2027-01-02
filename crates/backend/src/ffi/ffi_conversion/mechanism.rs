@@ -1592,6 +1592,17 @@ enum FfiParamBacking {
         NativeAllocation<cryptoki_sys::CK_IKE1_EXTENDED_DERIVE_PARAMS>,
         Zeroizing<Vec<u8>>,
     ),
+    Ike2PrfMultiKeyDerive(
+        NativeAllocation<FfiIke2PrfMultiKeyDeriveParams>,
+        Zeroizing<Vec<u8>>,
+        Zeroizing<Vec<u8>>,
+        Vec<cryptoki_sys::CK_OBJECT_HANDLE>,
+    ),
+    Ike2PrfResumeDerive(
+        NativeAllocation<FfiIke2PrfResumeDeriveParams>,
+        Zeroizing<Vec<u8>>,
+        Zeroizing<Vec<u8>>,
+    ),
     Ike2PrfPlusDerive(
         NativeAllocation<cryptoki_sys::CK_IKE2_PRF_PLUS_DERIVE_PARAMS>,
         Zeroizing<Vec<u8>>,
@@ -1759,6 +1770,31 @@ pub(in crate::ffi) struct FfiMuGenParams {
     pub(in crate::ffi) ul_tr_len: cryptoki_sys::CK_ULONG,
     pub(in crate::ffi) p_ctx: cryptoki_sys::CK_BYTE_PTR,
     pub(in crate::ffi) ul_ctx_len: cryptoki_sys::CK_ULONG,
+}
+
+/// CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS — PKCS#11 3.3 draft, not in cryptoki-sys.
+#[repr(C)]
+#[cfg_attr(windows, repr(packed))] // LLP64: match `#pragma pack(1)` (ADR-0011 Bucket 2)
+pub(in crate::ffi) struct FfiIke2PrfMultiKeyDeriveParams {
+    pub(in crate::ffi) prf_mechanism: cryptoki_sys::CK_MECHANISM_TYPE,
+    pub(in crate::ffi) b_prf_plus: cryptoki_sys::CK_BBOOL,
+    pub(in crate::ffi) p_ni: cryptoki_sys::CK_BYTE_PTR,
+    pub(in crate::ffi) ul_ni_len: cryptoki_sys::CK_ULONG,
+    pub(in crate::ffi) p_nr: cryptoki_sys::CK_BYTE_PTR,
+    pub(in crate::ffi) ul_nr_len: cryptoki_sys::CK_ULONG,
+    pub(in crate::ffi) ph_sk: *mut cryptoki_sys::CK_OBJECT_HANDLE,
+    pub(in crate::ffi) ul_num_keys: cryptoki_sys::CK_ULONG,
+}
+
+/// CK_IKE2_PRF_RESUME_DERIVE_PARAMS — PKCS#11 3.3 draft, not in cryptoki-sys.
+#[repr(C)]
+#[cfg_attr(windows, repr(packed))] // LLP64: match `#pragma pack(1)` (ADR-0011 Bucket 2)
+pub(in crate::ffi) struct FfiIke2PrfResumeDeriveParams {
+    pub(in crate::ffi) prf_mechanism: cryptoki_sys::CK_MECHANISM_TYPE,
+    pub(in crate::ffi) p_ni: cryptoki_sys::CK_BYTE_PTR,
+    pub(in crate::ffi) ul_ni_len: cryptoki_sys::CK_ULONG,
+    pub(in crate::ffi) p_nr: cryptoki_sys::CK_BYTE_PTR,
+    pub(in crate::ffi) ul_nr_len: cryptoki_sys::CK_ULONG,
 }
 
 /// Convert a validated mechanism to an `FfiMechanism` for FFI calls.
@@ -3165,6 +3201,49 @@ fn mechanism_to_ffi_at_depth(
             });
             Ok(FfiMechanism::from_box(mech_type, ike, |b| {
                 FfiParamBacking::Ike2PrfPlusDerive(b, seed.backing)
+            }))
+        }
+
+        // -- IKE2 multi key (3.3 draft): two nonces + an array of key handles ----
+        CkMechanismParams::Ike2PrfMultiKeyDerive(p) => {
+            let ni = input_leg(&p.ni_presence)?;
+            let nr = input_leg(&p.nr_presence)?;
+            let (is_null, count) = array_header(&p.key_handles_presence)?;
+            let mut keys = p
+                .key_handles_presence
+                .as_present()
+                .into_iter()
+                .flatten()
+                .map(|key| narrow_wire_ulong(key.0))
+                .collect::<CkResult<Vec<cryptoki_sys::CK_OBJECT_HANDLE>>>()?;
+            let ike = Box::new(FfiIke2PrfMultiKeyDeriveParams {
+                prf_mechanism: narrow_wire_ulong(p.prf_mechanism.0)?,
+                b_prf_plus: if p.prf_plus { cryptoki_sys::CK_TRUE } else { cryptoki_sys::CK_FALSE },
+                p_ni: ni.ptr,
+                ul_ni_len: ni.len,
+                p_nr: nr.ptr,
+                ul_nr_len: nr.len,
+                ph_sk: if is_null { std::ptr::null_mut() } else { keys.as_mut_ptr() },
+                ul_num_keys: count,
+            });
+            Ok(FfiMechanism::from_box(mech_type, ike, |b| {
+                FfiParamBacking::Ike2PrfMultiKeyDerive(b, ni.backing, nr.backing, keys)
+            }))
+        }
+
+        // -- IKE2 resume (3.3 draft): two nonces ---------------------------------
+        CkMechanismParams::Ike2PrfResumeDerive(p) => {
+            let ni = input_leg(&p.ni_presence)?;
+            let nr = input_leg(&p.nr_presence)?;
+            let ike = Box::new(FfiIke2PrfResumeDeriveParams {
+                prf_mechanism: narrow_wire_ulong(p.prf_mechanism.0)?,
+                p_ni: ni.ptr,
+                ul_ni_len: ni.len,
+                p_nr: nr.ptr,
+                ul_nr_len: nr.len,
+            });
+            Ok(FfiMechanism::from_box(mech_type, ike, |b| {
+                FfiParamBacking::Ike2PrfResumeDerive(b, ni.backing, nr.backing)
             }))
         }
 

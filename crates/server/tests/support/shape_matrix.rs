@@ -30,8 +30,8 @@ pub struct ShapeCase {
 }
 
 /// Number of [`CkMechanismParams`] variants (tracks the OASIS inventory
-/// `mechanism_parameter_shape_count`, currently 79).
-pub const EXPECTED_SHAPE_COUNT: usize = 79;
+/// `mechanism_parameter_shape_count`, currently 81).
+pub const EXPECTED_SHAPE_COUNT: usize = 81;
 
 pub fn all_shape_cases() -> Vec<ShapeCase> {
     vec![
@@ -940,6 +940,35 @@ pub fn all_shape_cases() -> Vec<ShapeCase> {
             },
             key: ShapeKeyHint::EcPrivate,
         },
+        // PKCS#11 3.3 draft; provider support decides.
+        ShapeCase {
+            variant: "Ike2PrfMultiKeyDerive",
+            mechanism: CkMechanism {
+                mechanism_type: CkMechanismType::IKE2_PRF_MULTI_KEY_DERIVE,
+                params: Some(CkMechanismParams::Ike2PrfMultiKeyDerive(
+                    Ike2PrfMultiKeyDeriveParams {
+                        prf_mechanism: CkMechanismType(0x0251),
+                        prf_plus: true,
+                        ni_presence: PointerBytes::present_copy(&[0x01; 16]),
+                        nr_presence: PointerBytes::present_copy(&[0x02; 16]),
+                        key_handles_presence: PointerArray::present(vec![CkObjectHandle(0xCAFE)]),
+                    },
+                )),
+            },
+            key: ShapeKeyHint::GenericSecret,
+        },
+        ShapeCase {
+            variant: "Ike2PrfResumeDerive",
+            mechanism: CkMechanism {
+                mechanism_type: CkMechanismType::IKE2_PRF_RESUME_DERIVE,
+                params: Some(CkMechanismParams::Ike2PrfResumeDerive(Ike2PrfResumeDeriveParams {
+                    prf_mechanism: CkMechanismType(0x0251),
+                    ni_presence: PointerBytes::present_copy(&[0x01; 16]),
+                    nr_presence: PointerBytes::present_copy(&[0x02; 16]),
+                })),
+            },
+            key: ShapeKeyHint::GenericSecret,
+        },
         // Otp.
         ShapeCase {
             variant: "Otp",
@@ -1074,11 +1103,11 @@ pub fn all_shape_cases() -> Vec<ShapeCase> {
             },
             key: ShapeKeyHint::GenericSecret,
         },
-        // Kmac: representative CKM_KMAC128 id; provider support decides.
+        // Kmac: provider support decides.
         ShapeCase {
             variant: "Kmac",
             mechanism: CkMechanism {
-                mechanism_type: CkMechanismType(0x02E1),
+                mechanism_type: CkMechanismType::KMAC128,
                 params: Some(CkMechanismParams::Kmac(KmacParams {
                     key_handle: CkObjectHandle(0xCAFE),
                     mac_length: 64,
@@ -1087,11 +1116,11 @@ pub fn all_shape_cases() -> Vec<ShapeCase> {
             },
             key: ShapeKeyHint::GenericSecret,
         },
-        // MuGen: CKM_ML_DSA external-mu; provider support decides.
+        // MuGen: provider support decides.
         ShapeCase {
             variant: "MuGen",
             mechanism: CkMechanism {
-                mechanism_type: CkMechanismType(0x001D),
+                mechanism_type: CkMechanismType::ML_DSA_EXTERNAL_MU_GEN,
                 params: Some(CkMechanismParams::MuGen(MuGenParams {
                     key_handle: CkObjectHandle(0xA11CE),
                     tr_presence: PointerBytes::present_copy(b"precomputed-tr"),
@@ -1285,6 +1314,8 @@ pub fn variant_name(params: &CkMechanismParams) -> &'static str {
         CkMechanismParams::X3dhRespond(_) => "X3dhRespond",
         CkMechanismParams::X2RatchetInitialize(_) => "X2RatchetInitialize",
         CkMechanismParams::X2RatchetRespond(_) => "X2RatchetRespond",
+        CkMechanismParams::Ike2PrfMultiKeyDerive(_) => "Ike2PrfMultiKeyDerive",
+        CkMechanismParams::Ike2PrfResumeDerive(_) => "Ike2PrfResumeDerive",
         CkMechanismParams::Otp(_) => "Otp",
         CkMechanismParams::Kip(_) => "Kip",
         CkMechanismParams::CmsSig(_) => "CmsSig",

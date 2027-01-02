@@ -275,6 +275,7 @@ parameterless = [
     # (the hash is implied by the mechanism). Listed here for the no-context call
     # and under the sign_additional_context shape below for the with-context call,
     # mirroring pure CKM_ML_DSA. OASIS PKCS#11 v3.2 ml_dsa.md / slh_dsa.md.
+    0x403C,  # CKM_ML_DSA_EXTERNAL_MU (3.3 draft)
     0x0023,  # CKM_HASH_ML_DSA_SHA224
     0x0024,  # CKM_HASH_ML_DSA_SHA256
     0x0025,  # CKM_HASH_ML_DSA_SHA384
@@ -757,6 +758,7 @@ shape = "sign_additional_context"
 mechanisms = [
     0x001D,  # CKM_ML_DSA (optional — hedge mode)
     0x002E,  # CKM_SLH_DSA (optional — hedge mode)
+    0x403C,  # CKM_ML_DSA_EXTERNAL_MU (3.3 draft)
     0x0023,  # CKM_HASH_ML_DSA_SHA224
     0x0024,  # CKM_HASH_ML_DSA_SHA256
     0x0025,  # CKM_HASH_ML_DSA_SHA384
@@ -1036,4 +1038,36 @@ mechanisms = [
 shape = "skipjack_relayx"
 mechanisms = [
     0x100A,  # CKM_SKIPJACK_RELAYX
+]
+
+# PKCS#11 3.3 working draft. The numbers are the draft's and can still change;
+# `exclude` or a binding in the daemon's registry file overrides them.
+
+# KMAC: CK_KMAC_PARAMS (key handle, MAC length, customization string)
+[[params]]
+shape = "kmac"
+mechanisms = [
+    0x001E,  # CKM_KMAC128
+    0x0022,  # CKM_KMAC256
+]
+
+# External mu: CK_MU_GEN_PARAMS (key handle, tr, context)
+[[params]]
+shape = "mu_gen"
+mechanisms = [
+    0x403B,  # CKM_ML_DSA_EXTERNAL_MU_GEN
+]
+
+# CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS
+[[params]]
+shape = "ike2_prf_multi_key_derive"
+mechanisms = [
+    0x0054,  # CKM_IKE2_PRF_MULTI_KEY_DERIVE
+]
+
+# CK_IKE2_PRF_RESUME_DERIVE_PARAMS
+[[params]]
+shape = "ike2_prf_resume_derive"
+mechanisms = [
+    0x0055,  # CKM_IKE2_PRF_RESUME_DERIVE
 ]

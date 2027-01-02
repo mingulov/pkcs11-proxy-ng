@@ -40,19 +40,7 @@ fn local_shape_issues(
 ) -> Vec<String> {
     // These reader arms are deliberate runtime-only or operator-configured
     // shapes. They do not belong in the embedded default registry.
-    const NON_DEFAULT_ARMS: &[&str] = &[
-        "ccm_wrap",
-        "ecdh2_derive",
-        "gcm_wrap",
-        "kip",
-        "kmac",
-        "mu_gen",
-        "otp",
-        "skipjack_private_wrap",
-        "skipjack_relayx",
-        "wtls_prf",
-        "x942_mqv_derive",
-    ];
+    const NON_DEFAULT_ARMS: &[&str] = &["ccm_wrap", "ecdh2_derive", "gcm_wrap", "otp"];
     // R9: v1 transport envelopes, unwired until R12 (FFI reconstruction) /
     // R13 (handler wiring) with E2E in R15 — exempt from the real-backend
     // driver until then. (Null is a struct variant, invisible to the

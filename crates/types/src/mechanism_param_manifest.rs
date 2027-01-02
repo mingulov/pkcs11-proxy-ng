@@ -149,7 +149,9 @@ pub const SHAPE_BINDINGS: &[ShapeBinding] = &[
     // S2 §8 "IKE v1/v2".
     bind("ike1_extended_derive", &["Ike1ExtendedDeriveParams"], Complete, &[], V1),
     bind("ike1_prf_derive", &["Ike1PrfDeriveParams"], Complete, &[], V1),
+    bind("ike2_prf_multi_key_derive", &["Ike2PrfMultiKeyDeriveParams"], Complete, &[], V1),
     bind("ike2_prf_plus_derive", &["Ike2PrfPlusDeriveParams"], Complete, &[], V1),
+    bind("ike2_prf_resume_derive", &["Ike2PrfResumeDeriveParams"], Complete, &[], V1),
     bind("ike_prf_derive", &["IkePrfDeriveParams"], Complete, &[], V1),
     bind("iv", &["IvParams"], Complete, &[], V1),
     // S2 §8 "KEA" (tail: RandomA/RandomB role-dependent in/out).
@@ -723,7 +725,14 @@ mod manifest_tests {
         ("PBKDF2", &["pkcs5_pbkd2"]),
         (
             "IKE v1/v2",
-            &["ike1_extended_derive", "ike1_prf_derive", "ike2_prf_plus_derive", "ike_prf_derive"],
+            &[
+                "ike1_extended_derive",
+                "ike1_prf_derive",
+                "ike2_prf_multi_key_derive",
+                "ike2_prf_plus_derive",
+                "ike2_prf_resume_derive",
+                "ike_prf_derive",
+            ],
         ),
         ("KDF string-data", &["key_derivation_string"]),
         ("KMAC", &["kmac"]),
@@ -875,6 +884,7 @@ mod manifest_tests {
         assert_eq!(
             tail,
             BTreeSet::from([
+                "ike2_prf_multi_key_derive",
                 "kea_derive",
                 "kip",
                 "otp",
@@ -948,7 +958,9 @@ mod manifest_tests {
         assert_eq!(outputs("wtls_key_mat"), vec![7]);
         assert_eq!(outputs("sp800_108_kdf"), vec![4]);
         assert_eq!(outputs("sp800_108_feedback_kdf"), vec![6]);
-        for shape in ["kip", "otp", "skipjack_private_wrap", "skipjack_relayx"] {
+        for shape in
+            ["ike2_prf_multi_key_derive", "kip", "otp", "skipjack_private_wrap", "skipjack_relayx"]
+        {
             assert!(outputs(shape).is_empty(), "{shape} is nested/count-only tail");
         }
     }
@@ -1204,6 +1216,13 @@ mod manifest_tests {
             "Ike2PrfPlusDeriveParams",
             4,
             &[("seed_data", "seed_data_null_len", 5)],
+        ),
+        (
+            "IKE v1/v2",
+            "ike2_prf_resume_derive",
+            "Ike2PrfResumeDeriveParams",
+            3,
+            &[("ni", "ni_null_len", 4), ("nr", "nr_null_len", 5)],
         ),
         // S2 §8 "KDF string-data".
         (
@@ -1464,6 +1483,19 @@ mod manifest_tests {
             &[
                 ("mechanism_null", 4, R18FieldKind::NullBit),
                 ("seed_null_len", 5, R18FieldKind::NullLen { companion: "seed" }),
+            ],
+        ),
+        // S2 §8 "IKE v1/v2", PKCS#11 3.3 draft (array of key handles).
+        (
+            "IKE v1/v2",
+            "ike2_prf_multi_key_derive",
+            "Ike2PrfMultiKeyDeriveParams",
+            5,
+            false,
+            &[
+                ("ni_null_len", 6, R18FieldKind::NullLen { companion: "ni" }),
+                ("nr_null_len", 7, R18FieldKind::NullLen { companion: "nr" }),
+                ("key_handles_null_count", 8, R18FieldKind::NullCount { companion: "key_handles" }),
             ],
         ),
         // S2 §8 "OTP/SP800-108" (array presence).
@@ -1820,6 +1852,7 @@ mod manifest_tests {
         assert_eq!(
             expected,
             BTreeSet::from([
+                "ike2_prf_multi_key_derive",
                 "kea_derive",
                 "kip",
                 "otp",
@@ -2164,7 +2197,7 @@ mod manifest_tests {
         union.insert("parameterless");
         let in_manifest: BTreeSet<&str> =
             super::manifest().shape.iter().map(|entry| entry.name.as_str()).collect();
-        assert_eq!(in_manifest.len(), 68, "manifest shape count pin");
+        assert_eq!(in_manifest.len(), 70, "manifest shape count pin");
         assert_eq!(union, in_manifest, "envelope union must equal the manifest exactly");
         // Every S2 §8 family is fully classified (MGF keeps its vacuous pin).
         for (family, shapes) in S2_SECTION_8_FAMILIES {
@@ -2270,7 +2303,7 @@ mod manifest_tests {
                 );
             }
         }
-        assert_eq!(messages, 68, "per-row wire-message count pin (66 distinct + gcm_compat dual)");
+        assert_eq!(messages, 70, "per-row wire-message count pin (68 distinct + gcm_compat dual)");
         // Override map exact in both directions: each override is
         // necessary (default name absent both halves) and sufficient
         // (override present both halves — already asserted above); every
@@ -2327,7 +2360,7 @@ mod manifest_tests {
         assert_eq!(
             quoted_snake_tokens(&pred18),
             r18,
-            "is_r18_tail_shape (R18) must list exactly the 17 tail shapes"
+            "is_r18_tail_shape (R18) must list exactly the 18 tail shapes"
         );
         assert_eq!(
             some_shape_tokens(&typed),
@@ -2337,7 +2370,7 @@ mod manifest_tests {
         assert_eq!(
             some_shape_tokens(&tail),
             r18,
-            "read_v1_tail_params (R18) must arm exactly the 17 tail shapes"
+            "read_v1_tail_params (R18) must arm exactly the 18 tail shapes"
         );
         assert!(
             typed_shapes.intersection(&r18).next().is_none(),
@@ -2420,7 +2453,7 @@ mod manifest_tests {
                 );
             }
         }
-        assert_eq!(variants, 68, "per-row variant count pin (66 distinct + gcm_compat dual)");
+        assert_eq!(variants, 70, "per-row variant count pin (68 distinct + gcm_compat dual)");
         // parameterless rides None (current arm form via the R12
         // mechanism_to_ffi rework; origin pre-campaign).
         assert!(
@@ -2465,7 +2498,13 @@ mod manifest_tests {
     /// require. The wire addition (enum value 4) is additive under the
     /// S2 §3 monotonic-capability rule: old peers fail closed on unknown
     /// enum values, so `min_transport_version` stays 1 everywhere.
-    const MANIFEST_DIGEST: u64 = 0x7b04b0942b404910;
+    ///
+    /// Re-frozen for issue #94: the delta is two added shapes of the PKCS#11
+    /// 3.3 draft (`ike2_prf_multi_key_derive`, `ike2_prf_resume_derive`). No
+    /// existing entry changed, so the transport version stays 1. Older peers
+    /// do not have the shapes in their registry and refuse the mechanisms
+    /// before anything is sent.
+    const MANIFEST_DIGEST: u64 = 0x883155d86262fc3;
 
     #[test]
     fn manifest_digest_freeze() {

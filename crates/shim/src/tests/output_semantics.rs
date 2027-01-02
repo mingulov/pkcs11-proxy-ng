@@ -1527,11 +1527,11 @@ fn malformed_post_provider_ack_returns_device_error_and_clears_shim_shape() {
     assert_eq!(tag, [0; 16], "malformed response must not write embedded tag");
 }
 
-/// Issue #37: a struct-carrying message init (CK_CHACHA20_PARAMS image)
-/// is refused locally with MPI — the image must never travel
-/// message-opaque (stale client pointers segfault the daemon).
+/// Issues #37 and #89: a struct-carrying message init (CK_CHACHA20_PARAMS)
+/// is sent field by field, and the provider answers it. The image must never
+/// travel message-opaque (stale client pointers segfault the daemon).
 #[test]
-fn message_encrypt_init_refuses_pointer_struct_image_locally() {
+fn message_encrypt_init_sends_pointer_struct_typed_never_as_an_image() {
     let _guard = shim_state_test_guard();
     let shim = ShimSession::new();
     let daemon = TestDaemon::shared();
@@ -1553,12 +1553,12 @@ fn message_encrypt_init_refuses_pointer_struct_image_locally() {
     };
     assert_eq!(
         unsafe { dispatch::general::c_message_encrypt_init(shim.session, &mut mechanism, key) },
-        CKR_MECHANISM_PARAM_INVALID as CK_RV,
+        CKR_MECHANISM_INVALID as CK_RV,
+        "the provider's own answer: it has no message encryption for this mechanism",
     );
     assert_eq!(test_message_shape(shim.session, state::MessageOperation::Encrypt), None);
-    // Local refusal: nothing was emitted — the daemon observed zero
-    // message calls for this init.
-    assert_eq!(daemon.backend.message_lifecycle_call_count(), lifecycle_before);
+    assert_eq!(daemon.backend.message_lifecycle_call_count(), lifecycle_before + 1);
+    // The opaque path is the contract call. It was not used.
     assert_eq!(daemon.backend.message_init_contract_call_count(), contract_before);
 }
 

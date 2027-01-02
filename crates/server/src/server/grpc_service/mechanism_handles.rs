@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 
+use pkcs11_proxy_ng_types::PointerArray;
 use pkcs11_proxy_ng_types::{
     CkMechanismParams, CkObjectHandle, CkRv, CkSessionHandle, ValidatedMechanismParams,
 };
@@ -321,6 +322,11 @@ fn push_param_handles(params: &CkMechanismParams, out: &mut Vec<u64>) {
         }
         P::Ike1ExtendedDerive(p) => push(p.keygxy_handle.0, out),
         P::Ike2PrfPlusDerive(p) => push(p.seed_key_handle.0, out),
+        P::Ike2PrfMultiKeyDerive(p) => {
+            for key in p.key_handles_presence.as_present().into_iter().flatten() {
+                push(key.0, out);
+            }
+        }
         P::X3dhInitiate(p) => {
             push(p.peer_identity_handle.0, out);
             push(p.peer_prekey_handle.0, out);
@@ -422,6 +428,7 @@ fn push_param_handles(params: &CkMechanismParams, out: &mut Vec<u64>) {
         | P::WtlsMasterKeyDerive(_)
         | P::WtlsPrf(_)
         | P::Otp(_)
+        | P::Ike2PrfResumeDerive(_)
         | P::SkipjackPrivateWrap(_)
         | P::SkipjackRelayx(_)
         | P::MacGeneral(_)
@@ -517,6 +524,13 @@ pub(super) fn remap_param_handles(
         }
         P::Ike1ExtendedDerive(p) => remap_handle(&mut p.keygxy_handle, resolve)?,
         P::Ike2PrfPlusDerive(p) => remap_handle(&mut p.seed_key_handle, resolve)?,
+        P::Ike2PrfMultiKeyDerive(p) => {
+            if let PointerArray::Present(keys) = &mut p.key_handles_presence {
+                for key in keys {
+                    remap_handle(key, resolve)?;
+                }
+            }
+        }
         P::X3dhInitiate(p) => {
             remap_handle(&mut p.peer_identity_handle, resolve)?;
             remap_handle(&mut p.peer_prekey_handle, resolve)?;
@@ -625,6 +639,7 @@ pub(super) fn remap_param_handles(
         | P::WtlsMasterKeyDerive(_)
         | P::WtlsPrf(_)
         | P::Otp(_)
+        | P::Ike2PrfResumeDerive(_)
         | P::SkipjackPrivateWrap(_)
         | P::SkipjackRelayx(_)
         | P::MacGeneral(_)
@@ -822,6 +837,32 @@ mod tests {
             panic!()
         };
         assert_eq!(inner.salt_key_handle.0, 900);
+    }
+
+    /// Issue #94: every key of the array is the caller's, or nothing is sent.
+    #[test]
+    fn ike2_multi_key_array_is_remapped_completely() {
+        let params = |keys: &[u64]| {
+            CkMechanismParams::Ike2PrfMultiKeyDerive(
+                pkcs11_proxy_ng_types::Ike2PrfMultiKeyDeriveParams {
+                    prf_mechanism: pkcs11_proxy_ng_types::CkMechanismType(0x251),
+                    prf_plus: false,
+                    ni_presence: PointerBytes::present_copy(&[1]),
+                    nr_presence: PointerBytes::present_copy(&[2]),
+                    key_handles_presence: PointerArray::present(
+                        keys.iter().map(|key| CkObjectHandle(*key)).collect(),
+                    ),
+                },
+            )
+        };
+        let mut p = params(&[7, 9, 7]);
+        let mut pushed = Vec::new();
+        push_param_handles(&p, &mut pushed);
+        assert_eq!(pushed, [7, 9, 7]);
+        remap_param_handles(&mut p, &resolver(&[(7, 700), (9, 900)])).unwrap();
+        assert_eq!(p, params(&[700, 900, 700]));
+        let err = remap_param_handles(&mut params(&[7, 8]), &resolver(&[(7, 700)])).unwrap_err();
+        assert_eq!(err, CkRv::KEY_HANDLE_INVALID);
     }
 
     /// Issue #93: a field that names a key reports a key error, the

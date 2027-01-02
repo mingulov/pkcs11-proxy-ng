@@ -52,6 +52,33 @@ pub(crate) struct CkMuGenParams {
     pub(crate) ul_ctx_len: CK_ULONG,
 }
 
+/// CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS (PKCS#11 3.3 draft).
+#[repr(C)]
+#[cfg_attr(windows, repr(packed))] // LLP64: match `#pragma pack(1)` (ADR-0011 Bucket 2)
+#[derive(Clone, Copy)]
+pub(crate) struct CkIke2PrfMultiKeyDeriveParams {
+    pub(crate) prf_mechanism: CK_MECHANISM_TYPE,
+    pub(crate) b_prf_plus: CK_BBOOL,
+    pub(crate) p_ni: CK_BYTE_PTR,
+    pub(crate) ul_ni_len: CK_ULONG,
+    pub(crate) p_nr: CK_BYTE_PTR,
+    pub(crate) ul_nr_len: CK_ULONG,
+    pub(crate) ph_sk: *mut CK_OBJECT_HANDLE,
+    pub(crate) ul_num_keys: CK_ULONG,
+}
+
+/// CK_IKE2_PRF_RESUME_DERIVE_PARAMS (PKCS#11 3.3 draft).
+#[repr(C)]
+#[cfg_attr(windows, repr(packed))] // LLP64: match `#pragma pack(1)` (ADR-0011 Bucket 2)
+#[derive(Clone, Copy)]
+pub(crate) struct CkIke2PrfResumeDeriveParams {
+    pub(crate) prf_mechanism: CK_MECHANISM_TYPE,
+    pub(crate) p_ni: CK_BYTE_PTR,
+    pub(crate) ul_ni_len: CK_ULONG,
+    pub(crate) p_nr: CK_BYTE_PTR,
+    pub(crate) ul_nr_len: CK_ULONG,
+}
+
 /// Maximum nested (non-top-level) mechanism nodes a single
 /// `read_mechanism_for_transport` traversal will descend into (T03/RV-N2). The 17th
 /// nested node — and any repeated active caller address (a reference
@@ -866,12 +893,13 @@ pub(crate) fn is_r17_v1_shape(shape: Option<&str>) -> bool {
                 | "ike_prf_derive"
                 | "ike1_prf_derive"
                 | "ike1_extended_derive"
-                | "ike2_prf_plus_derive",
+                | "ike2_prf_plus_derive"
+                | "ike2_prf_resume_derive",
         )
     )
 }
 
-/// R18 tail-shape dispatch: the 17 S2 §8 exotic-tail shapes take the
+/// R18 tail-shape dispatch: the 18 S2 §8 exotic-tail shapes take the
 /// tail step-1 readers ([`read_v1_tail_params`] — presence/count/output
 /// envelopes, never `Raw`). Disjoint from [`is_r17_v1_shape`].
 /// Reviewer-checked against `R18_TAIL_TABLE` (the 17-shape R18 scope).
@@ -891,6 +919,7 @@ pub(crate) fn is_r18_tail_shape(shape: Option<&str>) -> bool {
                 | "wtls_key_mat"
                 | "kea_derive"
                 | "kip"
+                | "ike2_prf_multi_key_derive"
                 | "otp"
                 | "skipjack_private_wrap"
                 | "skipjack_relayx"
@@ -1664,6 +1693,19 @@ unsafe fn read_v1_typed_params(
             }))
         }
 
+        Some("ike2_prf_resume_derive") => {
+            if param_len < std::mem::size_of::<CkIke2PrfResumeDeriveParams>() {
+                return Err(CkRv::MECHANISM_PARAM_INVALID);
+            }
+            // Safety: pParameter points to a valid CkIke2PrfResumeDeriveParams.
+            let p = unsafe { read_param_struct(param_ptr as *const CkIke2PrfResumeDeriveParams)? };
+            Ok(CkMechanismParams::Ike2PrfResumeDerive(Ike2PrfResumeDeriveParams {
+                prf_mechanism: CkMechanismType(p.prf_mechanism as u64),
+                ni_presence: unsafe { read_pointer_field_v1(p.p_ni, p.ul_ni_len)? },
+                nr_presence: unsafe { read_pointer_field_v1(p.p_nr, p.ul_nr_len)? },
+            }))
+        }
+
         Some("ike2_prf_plus_derive") => {
             if param_len < std::mem::size_of::<CK_IKE2_PRF_PLUS_DERIVE_PARAMS>() {
                 return Err(CkRv::MECHANISM_PARAM_INVALID);
@@ -1742,6 +1784,30 @@ unsafe fn read_otp_array_v1(
         converted.push(OtpParam { type_: param.type_ as u64, value_presence });
     }
     Ok(PointerArray::present(converted))
+}
+
+/// Read an array of object handles (v1 rules: NULL keeps its count).
+///
+/// # Safety
+///
+/// A non-null `handles` must designate `count` readable handles.
+unsafe fn read_handle_array_v1(
+    handles: *const CK_OBJECT_HANDLE,
+    count: CK_ULONG,
+) -> CkResult<PointerArray<CkObjectHandle>> {
+    if handles.is_null() {
+        return Ok(PointerArray::null_count(count as u64));
+    }
+    checked_extent(
+        handles as usize,
+        count as u64,
+        std::mem::size_of::<CK_OBJECT_HANDLE>(),
+        MAX_TEMPLATE_COUNT.saturating_mul(std::mem::size_of::<CK_OBJECT_HANDLE>()),
+    )
+    .map_err(|_| CkRv::MECHANISM_PARAM_INVALID)?;
+    // Safety: every index is inside the checked extent.
+    let read = |index| CkObjectHandle(unsafe { handles.add(index).read_unaligned() } as u64);
+    Ok(PointerArray::present((0..count as usize).map(read).collect()))
 }
 
 /// v1 edition of [`read_sp800_108_data_params`] (R18 tail step-1):
@@ -2310,6 +2376,22 @@ unsafe fn read_v1_tail_params(
                 mechanism,
                 key_handle: CkObjectHandle(p.hKey as u64),
                 seed_presence,
+            }))
+        }
+
+        Some("ike2_prf_multi_key_derive") => {
+            if param_len < std::mem::size_of::<CkIke2PrfMultiKeyDeriveParams>() {
+                return Err(CkRv::MECHANISM_PARAM_INVALID);
+            }
+            // Safety: pParameter points to a valid CkIke2PrfMultiKeyDeriveParams.
+            let p =
+                unsafe { read_param_struct(param_ptr as *const CkIke2PrfMultiKeyDeriveParams)? };
+            Ok(CkMechanismParams::Ike2PrfMultiKeyDerive(Ike2PrfMultiKeyDeriveParams {
+                prf_mechanism: CkMechanismType(p.prf_mechanism as u64),
+                prf_plus: p.b_prf_plus != 0,
+                ni_presence: unsafe { read_pointer_field_v1(p.p_ni, p.ul_ni_len)? },
+                nr_presence: unsafe { read_pointer_field_v1(p.p_nr, p.ul_nr_len)? },
+                key_handles_presence: unsafe { read_handle_array_v1(p.ph_sk, p.ul_num_keys)? },
             }))
         }
 
@@ -4602,6 +4684,15 @@ pub(crate) unsafe fn read_mechanism_with_shape_budgeted(
                     }))
                 }
             }
+        }
+
+        // Newer than every daemon without the version-1 encoding.
+        Some("ike2_prf_multi_key_derive") => {
+            return Err(CkRv::MECHANISM_PARAM_INVALID);
+        }
+
+        Some("ike2_prf_resume_derive") => {
+            return Err(CkRv::MECHANISM_PARAM_INVALID);
         }
 
         Some("ike2_prf_plus_derive") => {

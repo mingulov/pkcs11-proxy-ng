@@ -1702,6 +1702,57 @@ fn ike1_extended_derive_round_trip() {
     }
 }
 
+/// Issue #94: the two IKEv2 shapes of the PKCS#11 3.3 draft keep every field
+/// and the NULL/length states in both directions.
+#[test]
+fn ike2_draft_shapes_round_trip_and_keep_null_states() {
+    use pkcs11_proxy_ng_types::{Ike2PrfMultiKeyDeriveParams, Ike2PrfResumeDeriveParams};
+    let legs = [
+        PointerBytes::null_len(0),
+        PointerBytes::null_len(20),
+        PointerBytes::present_copy(&[]),
+        PointerBytes::present_copy(&[0xA1, 0xA2]),
+    ];
+    let keys = [
+        PointerArray::null_count(0),
+        PointerArray::null_count(3),
+        PointerArray::present(vec![]),
+        PointerArray::present(vec![CkObjectHandle(7), CkObjectHandle(9)]),
+    ];
+    for (index, leg) in legs.iter().enumerate() {
+        let multi = CkMechanismParams::Ike2PrfMultiKeyDerive(Ike2PrfMultiKeyDeriveParams {
+            prf_mechanism: CkMechanismType(0x251),
+            prf_plus: index % 2 == 0,
+            ni_presence: leg.clone(),
+            nr_presence: legs[3 - index].clone(),
+            key_handles_presence: keys[index].clone(),
+        });
+        let resume = CkMechanismParams::Ike2PrfResumeDerive(Ike2PrfResumeDeriveParams {
+            prf_mechanism: CkMechanismType(0x251),
+            ni_presence: leg.clone(),
+            nr_presence: legs[3 - index].clone(),
+        });
+        for params in [multi, resume] {
+            let mechanism = make_mechanism(Some(params));
+            let wire = to_wire_with_transport_version(&mechanism, 1).unwrap();
+            assert_eq!(wire.parameter_encoding_version, 1);
+            assert_eq!(CkMechanism::try_from(&wire).unwrap(), mechanism);
+        }
+    }
+    let present = make_mechanism(Some(CkMechanismParams::Ike2PrfMultiKeyDerive(
+        Ike2PrfMultiKeyDeriveParams {
+            prf_mechanism: CkMechanismType(0x251),
+            prf_plus: true,
+            ni_presence: legs[3].clone(),
+            nr_presence: legs[2].clone(),
+            key_handles_presence: keys[3].clone(),
+        },
+    )));
+    let legacy = v1_proto::Mechanism::try_from(&present).unwrap();
+    assert_eq!(legacy.parameter_encoding_version, 0);
+    assert_eq!(CkMechanism::try_from(&legacy).unwrap(), present);
+}
+
 #[test]
 fn ike2_prf_plus_derive_round_trip() {
     let p = round_trip(CkMechanismParams::Ike2PrfPlusDerive(Ike2PrfPlusDeriveParams {

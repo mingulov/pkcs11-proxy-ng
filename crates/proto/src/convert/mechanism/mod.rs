@@ -15,18 +15,19 @@ use pkcs11_proxy_ng_types::{
     CkOaepSource, CkObjectHandle, CkRv, DesCbcEncryptDataParams, Ecdh1DeriveParams,
     Ecdh2DeriveParams, EcdhAesKeyWrapParams, EcmqvDeriveParams, EddsaParams, ExtractParams,
     FlatParams, GcmParams, GcmWrapParams, Gostr3410DeriveParams, Gostr3410KeyWrapParams,
-    HkdfParams, Ike1ExtendedDeriveParams, Ike1PrfDeriveParams, Ike2PrfPlusDeriveParams,
-    IkePrfDeriveParams, IvParams, KeaDeriveParams, KeyDerivationStringData, KeyWrapSetOaepParams,
-    KipParams, KmacParams, MECHANISM_PARAMETER_TRANSPORT_VERSION, MacGeneralParams, MuGenParams,
-    ObjectHandleParam, OtpParam, OtpParams, PbeParams, Pkcs5Pbkd2Params, PointerArray,
-    PointerBytes, PrfDataParam, RawMechanismParams, Rc2CbcParams, Rc2MacGeneralParams,
-    Rc5CbcParams, Rc5MacGeneralParams, Rc5Params, RsaAesKeyWrapParams, RsaPkcsOaepParams,
-    RsaPkcsPssParams, Salsa20ChaCha20Poly1305Params, Salsa20Params, SecretBytes,
-    SeedCbcEncryptDataParams, SignAdditionalContext, SkipjackPrivateWrapParams,
-    SkipjackRelayxParams, Sp800108FeedbackKdfParams, Sp800108KdfParams, Ssl3KeyMatParams,
-    Ssl3MasterKeyDeriveParams, Tls12ExtendedMasterKeyDeriveParams, Tls12MasterKeyDeriveParams,
-    TlsKdfParams, TlsMacParams, TlsPrfParams, WtlsKeyMatParams, WtlsMasterKeyDeriveParams,
-    WtlsPrfParams, X942Dh1DeriveParams, X942Dh2DeriveParams, X942MqvDeriveParams, XeddsaParams,
+    HkdfParams, Ike1ExtendedDeriveParams, Ike1PrfDeriveParams, Ike2PrfMultiKeyDeriveParams,
+    Ike2PrfPlusDeriveParams, Ike2PrfResumeDeriveParams, IkePrfDeriveParams, IvParams,
+    KeaDeriveParams, KeyDerivationStringData, KeyWrapSetOaepParams, KipParams, KmacParams,
+    MECHANISM_PARAMETER_TRANSPORT_VERSION, MacGeneralParams, MuGenParams, ObjectHandleParam,
+    OtpParam, OtpParams, PbeParams, Pkcs5Pbkd2Params, PointerArray, PointerBytes, PrfDataParam,
+    RawMechanismParams, Rc2CbcParams, Rc2MacGeneralParams, Rc5CbcParams, Rc5MacGeneralParams,
+    Rc5Params, RsaAesKeyWrapParams, RsaPkcsOaepParams, RsaPkcsPssParams,
+    Salsa20ChaCha20Poly1305Params, Salsa20Params, SecretBytes, SeedCbcEncryptDataParams,
+    SignAdditionalContext, SkipjackPrivateWrapParams, SkipjackRelayxParams,
+    Sp800108FeedbackKdfParams, Sp800108KdfParams, Ssl3KeyMatParams, Ssl3MasterKeyDeriveParams,
+    Tls12ExtendedMasterKeyDeriveParams, Tls12MasterKeyDeriveParams, TlsKdfParams, TlsMacParams,
+    TlsPrfParams, WtlsKeyMatParams, WtlsMasterKeyDeriveParams, WtlsPrfParams, X942Dh1DeriveParams,
+    X942Dh2DeriveParams, X942MqvDeriveParams, XeddsaParams,
 };
 
 /// Decode one bool-less (bytes, `*_null_len`) wire pair under `version`
@@ -554,6 +555,12 @@ impl TryFrom<&CkMechanism> for v1_proto::Mechanism {
             Some(CkMechanismParams::Ike2PrfPlusDerive(p)) => {
                 Some(v1_proto::mechanism::Params::Ike2PrfPlusDeriveParams(p.into()))
             }
+            Some(CkMechanismParams::Ike2PrfMultiKeyDerive(p)) => {
+                Some(v1_proto::mechanism::Params::Ike2PrfMultiKeyDeriveParams(p.into()))
+            }
+            Some(CkMechanismParams::Ike2PrfResumeDerive(p)) => {
+                Some(v1_proto::mechanism::Params::Ike2PrfResumeDeriveParams(p.into()))
+            }
             // SP800-108 KDF
             Some(CkMechanismParams::Sp800108Kdf(p)) => {
                 Some(v1_proto::mechanism::Params::Sp800108KdfParams(p.try_into()?))
@@ -960,6 +967,9 @@ fn encode_r17_v1_params(params: Option<&CkMechanismParams>) -> Option<v1_proto::
         Some(CkMechanismParams::Ike2PrfPlusDerive(p)) => {
             Some(v1_proto::mechanism::Params::Ike2PrfPlusDeriveParams(p.to_wire_v1()))
         }
+        Some(CkMechanismParams::Ike2PrfResumeDerive(p)) => {
+            Some(v1_proto::mechanism::Params::Ike2PrfResumeDeriveParams(p.to_wire_v1()))
+        }
         Some(CkMechanismParams::SignAdditionalContext(p)) => {
             let (context, context_null_len) = pointer_to_wire(&p.context_presence);
             Some(v1_proto::mechanism::Params::SignAdditionalContext(
@@ -1052,6 +1062,9 @@ fn encode_r18_tail_v1_params(
         }
         Some(CkMechanismParams::WtlsKeyMat(p)) => {
             Ok(Some(v1_proto::mechanism::Params::WtlsKeyMatParams(p.to_wire_v1())))
+        }
+        Some(CkMechanismParams::Ike2PrfMultiKeyDerive(p)) => {
+            Ok(Some(v1_proto::mechanism::Params::Ike2PrfMultiKeyDeriveParams(p.to_wire_v1())))
         }
         // Fallible tail families keep inline arms (see `ToWireV1` docs).
         Some(CkMechanismParams::Otp(p)) => {
@@ -1563,6 +1576,16 @@ impl TryFrom<&v1_proto::Mechanism> for CkMechanism {
             }
             Some(v1_proto::mechanism::Params::Ike2PrfPlusDeriveParams(p)) => {
                 Some(CkMechanismParams::Ike2PrfPlusDerive(Ike2PrfPlusDeriveParams::from_wire(
+                    p, version,
+                )?))
+            }
+            Some(v1_proto::mechanism::Params::Ike2PrfMultiKeyDeriveParams(p)) => {
+                Some(CkMechanismParams::Ike2PrfMultiKeyDerive(
+                    Ike2PrfMultiKeyDeriveParams::from_wire(p, version)?,
+                ))
+            }
+            Some(v1_proto::mechanism::Params::Ike2PrfResumeDeriveParams(p)) => {
+                Some(CkMechanismParams::Ike2PrfResumeDerive(Ike2PrfResumeDeriveParams::from_wire(
                     p, version,
                 )?))
             }

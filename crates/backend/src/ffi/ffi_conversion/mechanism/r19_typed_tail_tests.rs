@@ -1757,6 +1757,55 @@ fn reconstruct_ike1_extended_derive() {
 // IKE2 PRF+ derive (S2 §8 "IKE")
 // ---------------------------------------------------------------------------
 
+/// Issue #94: PKCS#11 3.3 draft shapes, including the array of key handles.
+#[test]
+fn reconstruct_ike2_draft_shapes() {
+    use pkcs11_proxy_ng_types::{Ike2PrfMultiKeyDeriveParams, Ike2PrfResumeDeriveParams};
+    let multi = |keys| {
+        CkMechanismParams::Ike2PrfMultiKeyDerive(Ike2PrfMultiKeyDeriveParams {
+            prf_mechanism: CkMechanismType(0x251),
+            prf_plus: true,
+            ni_presence: PointerBytes::present_copy(&[1, 2, 3]),
+            nr_presence: PointerBytes::null_len(4),
+            key_handles_presence: keys,
+        })
+    };
+    let convert_multi = |keys| {
+        mechanism_to_ffi(&validated_mechanism_for_tests(&CkMechanism {
+            mechanism_type: CkMechanismType::IKE2_PRF_MULTI_KEY_DERIVE,
+            params: Some(multi(keys)),
+        }))
+        .unwrap()
+    };
+    let ffi = convert_multi(PointerArray::present(vec![CkObjectHandle(7), CkObjectHandle(9)]));
+    let p = unsafe {
+        ffi.ck_mechanism().pParameter.cast::<super::FfiIke2PrfMultiKeyDeriveParams>().read()
+    };
+    assert_eq!((p.prf_mechanism as u64, p.b_prf_plus), (0x251, cryptoki_sys::CK_TRUE));
+    assert_field("ike2-multi/ni", p.p_ni, p.ul_ni_len, false, 3);
+    assert_field("ike2-multi/nr", p.p_nr, p.ul_nr_len, true, 4);
+    let keys = unsafe { std::slice::from_raw_parts(p.ph_sk, p.ul_num_keys as usize) };
+    assert_eq!(keys, [7, 9]);
+    let ffi = convert_multi(PointerArray::null_count(2));
+    let p = unsafe {
+        ffi.ck_mechanism().pParameter.cast::<super::FfiIke2PrfMultiKeyDeriveParams>().read()
+    };
+    let (ph_sk, count) = (p.ph_sk, p.ul_num_keys);
+    assert!(ph_sk.is_null() && count == 2);
+
+    let ffi = convert(
+        CkMechanismParams::Ike2PrfResumeDerive(Ike2PrfResumeDeriveParams {
+            prf_mechanism: CkMechanismType(0x251),
+            ni_presence: PointerBytes::present_copy(&[1, 2, 3]),
+            nr_presence: PointerBytes::present_copy(&[]),
+        }),
+        CkMechanismType::IKE2_PRF_RESUME_DERIVE,
+    );
+    let p: super::FfiIke2PrfResumeDeriveParams = param_struct(ffi);
+    assert_field("ike2-resume/ni", p.p_ni, p.ul_ni_len, false, 3);
+    assert_field("ike2-resume/nr", p.p_nr, p.ul_nr_len, false, 0);
+}
+
 fn ike2_prf_plus(seed: PointerBytes) -> CkMechanismParams {
     CkMechanismParams::Ike2PrfPlusDerive(Ike2PrfPlusDeriveParams {
         prf_mechanism: CkMechanismType::SHA_1_HMAC,

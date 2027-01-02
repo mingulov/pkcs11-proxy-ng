@@ -1957,7 +1957,7 @@ mod tests {
         let mut names: Vec<&str> = reg.param_shapes_view().values().map(|s| s.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 62, "embedded registry shape count pin");
+        assert_eq!(names.len(), 66, "embedded registry shape count pin");
         for name in names {
             assert!(
                 ShapeResolver::descriptor(name).is_some(),
@@ -1991,8 +1991,6 @@ mod tests {
                 "ccm_wrap",      // operation-selected
                 "ecdh2_derive",  // reader-only
                 "gcm_wrap",      // operation-selected
-                "kmac",          // reader-only
-                "mu_gen",        // reader-only
                 "parameterless", // synthetic marker
             ]
         );

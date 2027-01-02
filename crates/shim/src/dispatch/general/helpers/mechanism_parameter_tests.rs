@@ -5337,6 +5337,7 @@ const R17_SYN_BASE: u64 = 0x0000_A000;
 /// selection bypasses the binding) = all 37 R16 input-pointer shapes).
 const R17_SYN_SHAPES: &[&str] = &[
     "gcm_compat",
+    "ike2_prf_resume_derive",
     "rsa_oaep",
     "ecdh1_derive",
     "hkdf",
@@ -5380,7 +5381,7 @@ fn pointer_shape_matrix_registry() -> MechanismRegistry {
     bindings.extend(
         R17_SYN_SHAPES.iter().enumerate().map(|(i, shape)| (*shape, R17_SYN_BASE + i as u64)),
     );
-    assert_eq!(R17_SYN_SHAPES.len(), 34, "r17 registry binds 33 R16 rows + gcm_compat");
+    assert_eq!(R17_SYN_SHAPES.len(), 35, "r17 registry binds 34 R16 rows + gcm_compat");
     custom_registry(&bindings, &[], &[])
 }
 
@@ -6576,6 +6577,83 @@ fn salsa20_chacha20_poly1305_nonce_length_in_bits_reads_only_the_nonce() {
             }
         }
     }
+}
+
+/// Issue #94: readers of the IKEv2 shapes of the PKCS#11 3.3 draft.
+#[test]
+fn ike2_draft_shapes_read_nonces_and_key_handles() {
+    let registry = tail_shape_matrix_registry();
+    let (mut ni, mut nr) = ([0x11u8; 3], [0x22u8; 4]);
+    // Odd start address: the array is read without assuming alignment.
+    let mut handles = [0u8; 2 * std::mem::size_of::<CK_OBJECT_HANDLE>() + 1];
+    let size = std::mem::size_of::<CK_OBJECT_HANDLE>();
+    handles[1..=size].copy_from_slice(&(7 as CK_OBJECT_HANDLE).to_ne_bytes());
+    handles[1 + size..].copy_from_slice(&(9 as CK_OBJECT_HANDLE).to_ne_bytes());
+    let read = |ph_sk: *mut CK_OBJECT_HANDLE, count: CK_ULONG, p_ni, p_nr| {
+        let mut multi = super::CkIke2PrfMultiKeyDeriveParams {
+            prf_mechanism: 0x251,
+            b_prf_plus: 1,
+            p_ni,
+            ul_ni_len: 3,
+            p_nr,
+            ul_nr_len: 4,
+            ph_sk,
+            ul_num_keys: count,
+        };
+        let length = std::mem::size_of_val(&multi) as CK_ULONG;
+        unsafe {
+            read_v1_tail_shape(
+                &registry,
+                "ike2_prf_multi_key_derive",
+                &mut multi as *mut _ as CK_VOID_PTR,
+                length,
+            )
+        }
+        .map(|mechanism| mechanism.params)
+    };
+    let array = unsafe { handles.as_mut_ptr().add(1) }.cast();
+    let Ok(Some(CkMechanismParams::Ike2PrfMultiKeyDerive(p))) =
+        read(array, 2, ni.as_mut_ptr(), nr.as_mut_ptr())
+    else {
+        panic!("multi key shape must stay typed")
+    };
+    assert!(p.prf_plus);
+    assert_present(&p.ni_presence, &ni);
+    assert_present(&p.nr_presence, &nr);
+    assert_eq!(
+        p.key_handles_presence,
+        PointerArray::present(vec![CkObjectHandle(7), CkObjectHandle(9)])
+    );
+    let Ok(Some(CkMechanismParams::Ike2PrfMultiKeyDerive(p))) =
+        read(std::ptr::null_mut(), 2, std::ptr::null_mut(), nr.as_mut_ptr())
+    else {
+        panic!("NULL fields must stay typed")
+    };
+    assert_null_peer(&p.ni_presence, 3);
+    assert_eq!(p.key_handles_presence, PointerArray::null_count(2));
+    // A count that no array can have is refused before it is read.
+    assert_eq!(
+        read(array, CK_ULONG::MAX, ni.as_mut_ptr(), nr.as_mut_ptr()),
+        Err(CkRv::MECHANISM_PARAM_INVALID)
+    );
+
+    let mut resume = super::CkIke2PrfResumeDeriveParams {
+        prf_mechanism: 0x251,
+        p_ni: ni.as_mut_ptr(),
+        ul_ni_len: 3,
+        p_nr: std::ptr::null_mut(),
+        ul_nr_len: 4,
+    };
+    let length = std::mem::size_of_val(&resume) as CK_ULONG;
+    let parameter = &mut resume as *mut _ as CK_VOID_PTR;
+    let registry = pointer_shape_matrix_registry();
+    let read =
+        unsafe { read_v1_pointer_shape(&registry, "ike2_prf_resume_derive", parameter, length) };
+    let Ok(Some(CkMechanismParams::Ike2PrfResumeDerive(p))) = read.map(|m| m.params) else {
+        panic!("resume shape must stay typed")
+    };
+    assert_present(&p.ni_presence, &ni);
+    assert_null_peer(&p.nr_presence, 4);
 }
 
 /// R17 embedded-field matrix for `mu_gen`.
@@ -7998,7 +8076,7 @@ fn shared_length_exception_vacuous_for_v1_input_shapes() {
     v1_shapes.extend(["gcm", "ccm", "gcm_wrap", "ccm_wrap", "gcm_compat"]);
     v1_shapes.sort_unstable();
     v1_shapes.dedup();
-    assert_eq!(v1_shapes.len(), 38, "37 R16 rows + gcm_compat");
+    assert_eq!(v1_shapes.len(), 39, "38 R16 rows + gcm_compat");
     for shape in v1_shapes {
         let d = pkcs11_proxy_ng_types::shape_descriptors::ShapeResolver::descriptor(shape)
             .unwrap_or_else(|| panic!("v1 shape resolves: {shape}"));
@@ -8253,8 +8331,9 @@ const R18_SYN_BASE: u64 = 0x0000_B000;
 
 /// R18 tail shapes bound to synthetic mechanisms (single source for the
 /// registry builder + the mech lookup; reviewer-checked against
-/// `R18_TAIL_TABLE` — the 17-shape R18 scope).
+/// `R18_TAIL_TABLE` — the 18-shape R18 scope).
 const R18_SYN_SHAPES: &[&str] = &[
+    "ike2_prf_multi_key_derive",
     "tls_mac",
     "tls_prf",
     "tls_kdf",
@@ -8282,7 +8361,7 @@ fn tail_shape_matrix_registry() -> MechanismRegistry {
         .enumerate()
         .map(|(i, shape)| (*shape, R18_SYN_BASE + i as u64))
         .collect();
-    assert_eq!(R18_SYN_SHAPES.len(), 17, "r18 registry binds the 17-shape R18 scope");
+    assert_eq!(R18_SYN_SHAPES.len(), 18, "r18 registry binds the 18-shape R18 scope");
     custom_registry(&bindings, &[], &[])
 }
 
@@ -8324,7 +8403,7 @@ fn assert_present_empty_array<T: PartialEq + std::fmt::Debug>(peer: &PointerArra
     assert_eq!(peer, &PointerArray::present(Vec::new()), "peer is Present(empty)");
 }
 
-/// R18 dispatch: the predicate covers exactly the 17-shape tail scope
+/// R18 dispatch: the predicate covers exactly the 18-shape tail scope
 /// and stays disjoint from the R17 input-pointer shapes.
 #[test]
 fn dispatch_predicate_covers_tail_scope() {

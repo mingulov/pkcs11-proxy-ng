@@ -107,6 +107,9 @@ message Mechanism {
     // PARAM_INVALID at every version.
     FlatMechanismParams flat_mechanism_params = 81;
     NullMechanismParams null_mechanism_params = 82;
+    // 83 is parameter_encoding_version, below. PKCS#11 3.3 draft:
+    Ike2PrfMultiKeyDeriveParams ike2_prf_multi_key_derive_params = 84;
+    Ike2PrfResumeDeriveParams ike2_prf_resume_derive_params = 85;
   }
   // Classic mechanism-parameter transport version (S2 §3; outside the oneof
   // so it coexists with Flat/Null). Absent/zero = legacy encoding, legacy
