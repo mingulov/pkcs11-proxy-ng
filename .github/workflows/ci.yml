@@ -450,7 +450,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install system dependencies (32-bit toolchain for ring)
+      - name: Install system dependencies (32-bit toolchain for aws-lc)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y gcc-multilib libc6-dev-i386
@@ -505,7 +505,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           # llvm: cc-rs needs llvm-lib (MSVC librarian) to cross-build
-          # ring for windows-msvc (T2run: xwin red without it).
+          # aws-lc for windows-msvc (T2run: xwin red without it).
           sudo apt-get install -y clang lld llvm nasm
 
       - name: Install protoc (pinned, matches mise.toml)
@@ -870,7 +870,7 @@ jobs:
       - name: Install LLVM (clang/lld/llvm-lib) + nasm
         run: |
           sudo apt-get update -qq
-          # llvm-lib (MSVC librarian) lets cc-rs cross-build ring for
+          # llvm-lib (MSVC librarian) lets cc-rs cross-build aws-lc for
           # windows-msvc (same prerequisite as windows-client-llp64).
           sudo apt-get install -y clang lld llvm nasm
 

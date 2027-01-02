@@ -372,6 +372,13 @@ jobs:
           restore-keys: |
             ${{ matrix.os }}-X86-cargo-win32-
 
+      # aws-lc-sys carries assembled objects for 64-bit Windows only.
+      - name: Install NASM
+        run: |
+          choco install nasm --yes --no-progress
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+        shell: bash
+
       - name: Build release daemon + shim (win32)
         run: cargo build --locked --release --target i686-pc-windows-msvc -p pkcs11-proxy-ng -p pkcs11-proxy-ng-shim
         shell: bash
