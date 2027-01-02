@@ -359,6 +359,33 @@ pub(crate) fn signs_one_time_password(h_session: CK_SESSION_HANDLE) -> bool {
     lock_recovering(&ONE_TIME_PASSWORD_SESSIONS).contains(&h_session)
 }
 
+/// The output buffer of a call that answered `CKR_PENDING`: its address and
+/// size. The application keeps it alive until the call is completed, as for a
+/// provider. `C_AsyncComplete` puts the result there.
+type AsyncOutputs = Mutex<HashMap<(CK_SESSION_HANDLE, &'static str), (usize, usize)>>;
+static ASYNC_OUTPUTS: PerProcess<AsyncOutputs> = PerProcess::new();
+
+pub(crate) fn remember_async_output(
+    h_session: CK_SESSION_HANDLE,
+    function: &'static str,
+    output: *mut u8,
+    capacity: usize,
+) {
+    let buffer = (output.expose_provenance(), capacity);
+    lock_recovering(&ASYNC_OUTPUTS).insert((h_session, function), buffer);
+}
+
+/// Take the buffer: a completed call no longer uses it.
+pub(crate) fn take_async_output(
+    h_session: CK_SESSION_HANDLE,
+    function: &str,
+) -> Option<(*mut u8, usize)> {
+    let mut outputs = lock_recovering(&ASYNC_OUTPUTS);
+    let key = outputs.keys().find(|key| key.0 == h_session && key.1 == function).copied()?;
+    let (address, capacity) = outputs.remove(&key)?;
+    Some((std::ptr::with_exposed_provenance_mut(address), capacity))
+}
+
 pub(crate) fn remember_session_slot(h_session: CK_SESSION_HANDLE, slot_id: CK_SLOT_ID) {
     lock_recovering(&SESSION_SLOTS).insert(h_session, slot_id);
 }
@@ -377,6 +404,7 @@ pub(crate) fn is_session_known(h_session: CK_SESSION_HANDLE) -> bool {
 
 fn forget_session_slot(h_session: CK_SESSION_HANDLE) {
     set_signs_one_time_password(h_session, false);
+    lock_recovering(&ASYNC_OUTPUTS).retain(|(session, _), _| *session != h_session);
     // F4 round-2: remove the membership and its suspect mark under the
     // canonical order, so a concurrent mark cannot recreate this
     // session's mark after the clear.
@@ -481,6 +509,7 @@ pub(crate) fn clear_all_caches() {
     }
     lock_recovering(&MESSAGE_OPERATION_STATES).clear();
     lock_recovering(&ONE_TIME_PASSWORD_SESSIONS).clear();
+    lock_recovering(&ASYNC_OUTPUTS).clear();
 }
 
 /// Forget session ownership and all message-operation discriminators without

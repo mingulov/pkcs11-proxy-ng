@@ -382,11 +382,14 @@ impl FfiBackend {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
-        Self::call_bytes_exact(
+        self.call_session_bytes_exact(
             &admission,
+            session,
+            ByteOutputFunction::GetOperationState,
             unsafe { (*self.func_list).C_GetOperationState },
             spec,
-            |function, state, state_len| unsafe { function(h_session, state, state_len) },
+            CkInBuf::Bytes(&[]),
+            |function, _, state, state_len| unsafe { function(h_session, state, state_len) },
         )
     }
 
@@ -478,11 +481,14 @@ impl FfiBackend {
     ) -> CkResult<CkOutputBufferResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
-        Self::call_bytes_exact(
+        self.call_session_bytes_exact(
             &admission,
+            session,
+            ByteOutputFunction::DigestEncryptUpdate,
             unsafe { (*self.func_list).C_DigestEncryptUpdate },
             spec,
-            |function, output, output_len| {
+            part,
+            |function, part, output, output_len| {
                 session_bytes_input!(session, part, function, output, output_len)
             },
         )
@@ -515,11 +521,14 @@ impl FfiBackend {
     ) -> CkResult<CkOutputBufferResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
-        Self::call_bytes_exact(
+        self.call_session_bytes_exact(
             &admission,
+            session,
+            ByteOutputFunction::DecryptDigestUpdate,
             unsafe { (*self.func_list).C_DecryptDigestUpdate },
             spec,
-            |function, output, output_len| {
+            encrypted_part,
+            |function, encrypted_part, output, output_len| {
                 session_bytes_input!(session, encrypted_part, function, output, output_len)
             },
         )
@@ -552,11 +561,14 @@ impl FfiBackend {
     ) -> CkResult<CkOutputBufferResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
-        Self::call_bytes_exact(
+        self.call_session_bytes_exact(
             &admission,
+            session,
+            ByteOutputFunction::SignEncryptUpdate,
             unsafe { (*self.func_list).C_SignEncryptUpdate },
             spec,
-            |function, output, output_len| {
+            part,
+            |function, part, output, output_len| {
                 session_bytes_input!(session, part, function, output, output_len)
             },
         )
@@ -589,11 +601,14 @@ impl FfiBackend {
     ) -> CkResult<CkOutputBufferResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
-        Self::call_bytes_exact(
+        self.call_session_bytes_exact(
             &admission,
+            session,
+            ByteOutputFunction::DecryptVerifyUpdate,
             unsafe { (*self.func_list).C_DecryptVerifyUpdate },
             spec,
-            |function, output, output_len| {
+            encrypted_part,
+            |function, encrypted_part, output, output_len| {
                 session_bytes_input!(session, encrypted_part, function, output, output_len)
             },
         )

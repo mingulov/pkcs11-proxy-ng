@@ -4790,105 +4790,59 @@ fn generate_random_wrong_length_daemon_response_returns_general_error() {
     drop(shim);
 }
 
+/// Issue #92: the value goes into the output buffer of the call that answered
+/// `CKR_PENDING`. What the caller left in `CK_ASYNC_DATA` is not read, as by a
+/// provider. The mock backend returns 8 bytes of 0xA5 for any function name.
 #[test]
-fn shim_async_complete_oversized_result_returns_buffer_too_small() {
-    // W1-C6-02: an async result larger than the caller's CK_ASYNC_DATA buffer
-    // must return CKR_BUFFER_TOO_SMALL with the required length in ulValue
-    // (standard two-call semantics) — never silently truncate with CKR_OK.
-    // The mock backend returns 8 bytes of 0xA5 for any function name.
+fn shim_async_complete_writes_to_the_buffer_of_the_original_call() {
     let _guard = shim_state_test_guard();
     let _daemon = TestDaemon::shared();
     let shim = ShimSession::new();
-
-    let mut buf = [0xAA_u8; 4];
-    let mut async_data = CK_ASYNC_DATA {
-        ulVersion: 0,
-        pValue: buf.as_mut_ptr(),
-        ulValue: buf.len() as CK_ULONG,
-        hObject: CK_INVALID_HANDLE,
-        hAdditionalObject: CK_INVALID_HANDLE,
-    };
-    let name = std::ffi::CString::new("C_Encrypt").expect("function name");
-    let rv = unsafe {
+    let complete = |async_data: &mut CK_ASYNC_DATA| unsafe {
         dispatch::general::c_async_complete(
             shim.session,
-            name.as_ptr() as *mut CK_UTF8CHAR,
-            &mut async_data,
+            c"C_Encrypt".as_ptr() as *mut CK_UTF8CHAR,
+            async_data,
         )
     };
-    assert_eq!(rv, CKR_BUFFER_TOO_SMALL as CK_RV, "C_AsyncComplete(oversized)");
-    // By-value copy: CK_ASYNC_DATA is packed on Windows MSVC, where borrowing
-    // the field inside assert_eq! is E0793.
-    let ul_value = async_data.ulValue;
-    assert_eq!(ul_value, 8, "required length must be reported");
-    assert_eq!(buf, [0xAA_u8; 4], "no bytes may be copied on BUFFER_TOO_SMALL");
+    let mut unrelated = [0xAA_u8; 8];
+    let fresh = |p_value| CK_ASYNC_DATA {
+        ulVersion: 77,
+        pValue: p_value,
+        ulValue: 8,
+        hObject: 5,
+        hAdditionalObject: 6,
+    };
 
+    let mut original = [0xEE_u8; 9];
+    let buffer = original.as_mut_ptr();
+    state::remember_async_output(shim.session, "C_Encrypt", buffer, 9);
+    let mut async_data = fresh(unrelated.as_mut_ptr());
+    assert_eq!(complete(&mut async_data), CKR_OK as CK_RV);
+    // By-value copies: CK_ASYNC_DATA is packed on Windows MSVC.
+    let (version, p_value, length) = (async_data.ulVersion, async_data.pValue, async_data.ulValue);
+    assert_eq!((version, p_value, length), (1, buffer, 8));
+    let (object, additional) = (async_data.hObject, async_data.hAdditionalObject);
+    assert_eq!((object, additional), (0, 0));
+    assert_eq!(original, [0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xEE]);
+    assert_eq!(unrelated, [0xAA; 8]);
+
+    // A value for which there is no buffer, or that does not fit, is not
+    // written anywhere. The buffer above is used up.
+    original = [0xEE; 9];
+    let mut async_data = fresh(unrelated.as_mut_ptr());
+    assert_eq!(complete(&mut async_data), CKR_DEVICE_ERROR as CK_RV);
+    state::remember_async_output(shim.session, "C_Encrypt", original.as_mut_ptr(), 7);
+    assert_eq!(complete(&mut async_data), CKR_DEVICE_ERROR as CK_RV);
+    let (version, p_value) = (async_data.ulVersion, async_data.pValue);
+    assert_eq!((version, p_value), (77, unrelated.as_mut_ptr()));
+    assert_eq!((original, unrelated), ([0xEE; 9], [0xAA; 8]));
+
+    // A closed session forgets its buffers.
+    let session = shim.session;
+    state::remember_async_output(session, "C_Encrypt", original.as_mut_ptr(), 9);
     drop(shim);
-}
-
-#[test]
-fn shim_async_complete_fitting_result_copies_bytes() {
-    // W1-C6-02: fitting async results stay byte-identical (CKR_OK + full copy).
-    let _guard = shim_state_test_guard();
-    let _daemon = TestDaemon::shared();
-    let shim = ShimSession::new();
-
-    let mut buf = [0xAA_u8; 8];
-    let mut async_data = CK_ASYNC_DATA {
-        ulVersion: 0,
-        pValue: buf.as_mut_ptr(),
-        ulValue: buf.len() as CK_ULONG,
-        hObject: CK_INVALID_HANDLE,
-        hAdditionalObject: CK_INVALID_HANDLE,
-    };
-    let name = std::ffi::CString::new("C_Encrypt").expect("function name");
-    let rv = unsafe {
-        dispatch::general::c_async_complete(
-            shim.session,
-            name.as_ptr() as *mut CK_UTF8CHAR,
-            &mut async_data,
-        )
-    };
-    assert_eq!(rv, CKR_OK as CK_RV, "C_AsyncComplete(fitting)");
-    // By-value copy: CK_ASYNC_DATA is packed on Windows MSVC, where borrowing
-    // the field inside assert_eq! is E0793.
-    let ul_value = async_data.ulValue;
-    assert_eq!(ul_value, 8);
-    assert_eq!(buf, [0xA5_u8; 8], "fitting value must be copied verbatim");
-
-    drop(shim);
-}
-
-#[test]
-fn shim_async_complete_null_buffer_returns_required_length() {
-    // W1-C6-02: length-query call (null pValue) still returns the required
-    // length with CKR_OK.
-    let _guard = shim_state_test_guard();
-    let _daemon = TestDaemon::shared();
-    let shim = ShimSession::new();
-
-    let mut async_data = CK_ASYNC_DATA {
-        ulVersion: 0,
-        pValue: std::ptr::null_mut(),
-        ulValue: 0,
-        hObject: CK_INVALID_HANDLE,
-        hAdditionalObject: CK_INVALID_HANDLE,
-    };
-    let name = std::ffi::CString::new("C_Encrypt").expect("function name");
-    let rv = unsafe {
-        dispatch::general::c_async_complete(
-            shim.session,
-            name.as_ptr() as *mut CK_UTF8CHAR,
-            &mut async_data,
-        )
-    };
-    assert_eq!(rv, CKR_OK as CK_RV, "C_AsyncComplete(length query)");
-    // By-value copy: CK_ASYNC_DATA is packed on Windows MSVC, where borrowing
-    // the field inside assert_eq! is E0793.
-    let ul_value = async_data.ulValue;
-    assert_eq!(ul_value, 8, "required length must be reported");
-
-    drop(shim);
+    assert!(state::take_async_output(session, "C_Encrypt").is_none());
 }
 
 #[test]

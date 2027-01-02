@@ -11,6 +11,8 @@ use super::Pkcs11Client;
 impl Pkcs11Client {
     // --- C_AsyncComplete — real RPC, may return CKR_PENDING ---
 
+    /// The value (third item: its length) belongs into the output buffer that
+    /// was passed to the call that answered `CKR_PENDING`.
     pub async fn async_complete(
         &mut self,
         session: CkSessionHandle,
@@ -21,6 +23,7 @@ impl Pkcs11Client {
             client_context_id: ctx,
             session_handle: session.0,
             function_name: function_name.to_string(),
+            value_goes_to_original_buffer: true,
         };
         // Use manual call pattern to pass through CKR_PENDING
         let response = self

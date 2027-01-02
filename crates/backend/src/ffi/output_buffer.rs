@@ -113,10 +113,19 @@ impl OutputBuffer {
         self.bytes.as_mut_ptr()
     }
 
+    pub(super) fn as_ptr(&self) -> *const u8 {
+        self.bytes.as_ptr()
+    }
+
+    /// A copy of the first `len` bytes, at most the declared size.
+    pub(super) fn copy(&self, len: usize) -> Vec<u8> {
+        self.bytes[..len.min(self.size)].to_vec()
+    }
+
     /// The first `len` bytes, at most the declared size.
     pub(super) fn into_vec(self, len: usize) -> Vec<u8> {
         // A copy, so that the result does not keep the whole buffer.
-        self.bytes[..len.min(self.size)].to_vec()
+        self.copy(len)
     }
 
     fn overrun(&self) -> bool {

@@ -461,6 +461,14 @@ unsafe fn byte_output_exact_with_input(
         0,
         0,
     ));
+    if let Ok(r) = &result
+        && r.ck_rv == CkRv::PENDING
+        && spec.buffer_present
+        && !spec.length_pointer_null
+    {
+        let capacity = spec.buffer_len as usize;
+        state::remember_async_output(h_session, function.name(), p_output, capacity);
+    }
     match result.and_then(|r| address_otp_signature(h_session, function, r, p_output)) {
         Ok(r) => unsafe { write_exact_output(&spec, &r, p_output, pul_output_len) },
         Err(e) => rv_err(e),
@@ -480,11 +488,18 @@ fn address_otp_signature(
         && state::signs_one_time_password(h_session)
         && let Some(signature) = &mut result.value
     {
-        let abi = ParamAbi::native().ok_or(CkRv::DEVICE_ERROR)?;
-        let address = p_output.addr() as u64;
-        signature.expose_mut(|bytes| rebase_otp_signature(bytes, abi, 0, address))?;
+        otp_offsets_to_pointers(signature, p_output)?;
     }
     Ok(result)
+}
+
+pub(crate) fn otp_offsets_to_pointers(
+    signature: &mut SecretBytes,
+    p_output: CK_BYTE_PTR,
+) -> CkResult<()> {
+    let abi = ParamAbi::native().ok_or(CkRv::DEVICE_ERROR)?;
+    let address = p_output.addr() as u64;
+    signature.expose_mut(|bytes| rebase_otp_signature(bytes, abi, 0, address))
 }
 
 #[cfg(test)]

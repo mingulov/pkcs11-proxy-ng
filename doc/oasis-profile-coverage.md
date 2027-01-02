@@ -471,7 +471,7 @@ including nonblocking-only native slot waits, are in the
 | KEM | C_DecapsulateKey | Full | Proxied, no output buffer semantics (returns key handle only). |
 | Authenticated Wrap | C_WrapKeyAuthenticated | Full (exact output) | output_semantics tests. Uses ParameterOutputExact RPC. |
 | Authenticated Wrap | C_UnwrapKeyAuthenticated | Full | Proxied, no output buffer semantics (returns key handle). |
-| Async | C_AsyncComplete, C_AsyncGetID, C_AsyncJoin | Full proxy path; deterministic MockBackend coverage | 3.2 interface; provider behavior depends on backend support |
+| Async | C_AsyncComplete, C_AsyncGetID, C_AsyncJoin | C_AsyncComplete for calls that return bytes; the other two are refused | 3.2 interface; needs a provider with asynchronous sessions |
 | Validation | C_GetSessionValidationFlags | Full proxy path; deterministic MockBackend coverage | 3.2 interface; provider behavior depends on backend support |
 | Signature Verify | C_VerifySignatureInit, C_VerifySignature, C_VerifySignatureUpdate, C_VerifySignatureFinal | Full | 3.2 interface, proxied. No output buffer semantics. |
 

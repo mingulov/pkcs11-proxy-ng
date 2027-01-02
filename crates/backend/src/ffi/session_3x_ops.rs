@@ -52,7 +52,9 @@ impl FfiBackend {
             C_SessionCancel,
             Self::session_handle(session)?,
             flags
-        )
+        )?;
+        self.retire_cancelled_async(session, flags as u64);
+        Ok(())
     }
 
     pub(super) fn ffi_get_session_validation_flags(

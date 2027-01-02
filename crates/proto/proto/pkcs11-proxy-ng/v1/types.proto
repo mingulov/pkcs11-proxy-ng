@@ -1604,6 +1604,10 @@ message AsyncCompleteRequest {
   string client_context_id = 1;
   uint64 session_handle = 2;
   string function_name = 3;
+  // The client puts the value into the output buffer of the original call, as
+  // a provider does. Clients without this field would lose the value or write
+  // it to the wrong address, so the daemon does not complete for them.
+  bool value_goes_to_original_buffer = 4;
 }
 message AsyncCompleteResponse {
   uint64 ck_rv = 1;  // may be CKR_PENDING

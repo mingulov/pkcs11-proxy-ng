@@ -169,7 +169,8 @@ impl FfiBackend {
         // Q05: checked narrowing — an unrepresentable flags word fails
         // loudly here, never truncates into `C_OpenSession` on a narrow
         // host (same doctrine as `ffi_session_cancel`).
-        let flags = narrow_wire_ulong(flags.0)?;
+        let wire_flags = flags.0;
+        let flags = narrow_wire_ulong(wire_flags)?;
         let handle = Self::call_session_output(
             &admission,
             unsafe { (*self.func_list).C_OpenSession },
@@ -182,6 +183,7 @@ impl FfiBackend {
         self.session_fences.begin_session(handle, || {
             self.forget_session(handle);
             self.remember_session_slot(handle, slot_id);
+            self.remember_async_session(handle, wire_flags);
         });
         self.lifecycle.note_session_opened();
         Ok(handle)

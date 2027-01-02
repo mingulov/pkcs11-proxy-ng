@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `C_Sign` generates one-time passwords with `CKM_HOTP`, `CKM_SECURID` and `CKM_ACTI`. Shim
   and daemon must both have this version and the same platform sizes. (#87)
+- `C_AsyncComplete` finishes calls that return bytes, such as `C_Digest` and `C_Sign`, in a
+  session with `CKF_ASYNC_SESSION`. Until then the daemon keeps the buffers of the call.
+  Before, it freed them while the provider could still write to them. Shim and daemon must
+  both have this version. (#92)
 - `CKM_SALSA20_POLY1305` and `CKM_CHACHA20_POLY1305`: with the nonce length in bits, as
   the specification has it, the shim read eight times too many bytes. The program could
   crash, and up to 168 bytes of its memory after the nonce went to the daemon and the
