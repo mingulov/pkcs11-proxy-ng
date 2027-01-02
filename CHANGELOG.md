@@ -76,7 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   daemons of older versions still connect, with the key exchange they know. For this the
   TLS library is now `aws-lc-rs` instead of `ring`. The shim file grows from 6.4 to
   8.8 MB. (#75)
-- Updated dependencies: `tokio` 1.55.1, `thiserror` 2.0.28 and `base64` 0.23.1.
+- Updated dependencies, among them `tokio` 1.55.1, `thiserror` 2.0.32, `hyper-util` 0.1.23,
+  `uuid` 1.30.1 and `base64` 0.23.1. Building from source is tested with `protoc` 37.1.
 
 ## [0.4.0] - 2026-12-25
 
