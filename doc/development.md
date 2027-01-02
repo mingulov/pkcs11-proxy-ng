@@ -260,7 +260,7 @@ edges — `fuzz_width` (cross-ABI `CK_ULONG` translation),
 `fuzz_registry` (registry TOML load + queries),
 `fuzz_attribute` (attribute proto edge incl. the D8 nesting refusal),
 `fuzz_mechanism` (hostile-wire `Mechanism` decode + `CkMechanism`
-round-trip over all 79 param shapes), `fuzz_protected_decode`
+round-trip over all 82 param shapes), `fuzz_protected_decode`
 (pre-decode wire scanner), `fuzz_mechanism_ffi` (decoded mechanism to native
 memory, read and written as a provider would), `fuzz_daemon_config` (daemon
 TOML load + validation), and `fuzz_shim_response` (daemon replies as the

@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 
+use pkcs11_proxy_ng_types::PointerArray;
 use pkcs11_proxy_ng_types::{
     CkMechanismParams, CkObjectHandle, CkRv, CkSessionHandle, ValidatedMechanismParams,
 };
@@ -44,7 +45,7 @@ use super::super::handle_map::{BackendHandle, VirtualHandle};
 ///    fail-closed) embedded handle is NOT forwarded to the backend as 0 —
 ///    for an embedded handle a backend value of 0 means "no key / not
 ///    applicable" (a different, potentially insecure operation), so Phase 4
-///    instead rejects the whole operation with `CKR_OBJECT_HANDLE_INVALID`
+///    instead rejects the whole operation with `CKR_KEY_HANDLE_INVALID`
 ///    BEFORE the backend call. This yields the SAME RV a genuinely nonexistent
 ///    embedded handle produces (Phase 3 `None`), preserving the
 ///    denied==nonexistent invisible-denial property at the RV/audit/metric axes
@@ -64,7 +65,7 @@ use super::super::handle_map::{BackendHandle, VirtualHandle};
 ///
 /// Returns `CKR_CRYPTOKI_NOT_INITIALIZED` if the context no longer exists,
 /// `CKR_USER_NOT_LOGGED_IN` if a private embedded key is used while the
-/// caller is logically logged out, `CKR_OBJECT_HANDLE_INVALID` if any
+/// caller is logically logged out, `CKR_KEY_HANDLE_INVALID` if any
 /// embedded handle is not owned by the caller or is denied by object/class
 /// policy. A mechanism with no parameters is returned unchanged.
 ///
@@ -161,7 +162,11 @@ pub(super) async fn remap_mechanism_handles(
     let backend_session = BackendHandle(backend_session_handle);
     for (virtual_h, backend_h_opt) in resolved {
         match backend_h_opt {
-            None => return Err(CkRv::OBJECT_HANDLE_INVALID), // not in caller's map
+            // Not in the caller's map: refuse now, with the error that the
+            // field holding this handle gives.
+            None => {
+                return substitute_validated_handles(validated, &|h| (h != virtual_h).then_some(h));
+            }
             Some(0) => {
                 gated.insert(virtual_h, 0); // CK_INVALID_HANDLE passes through
             }
@@ -200,7 +205,7 @@ pub(super) async fn remap_mechanism_handles(
     // · None (absent in map)  → indicates a collect/resolve bug → fail-closed.
     // · Some(0) after gating  → denied or fail-closed by per-object authz.
     //   Returning None here (rather than Some(0)) causes remap_param_handles
-    //   to yield CKR_OBJECT_HANDLE_INVALID, blocking the operation before the
+    //   to yield CKR_KEY_HANDLE_INVALID, blocking the operation before the
     //   backend call. This is necessary because for embedded/secondary handles
     //   (e.g. HKDF salt_key_handle) a backend value of 0 means "no key /
     //   not applicable" — a semantically different (and potentially insecure)
@@ -317,6 +322,11 @@ fn push_param_handles(params: &CkMechanismParams, out: &mut Vec<u64>) {
         }
         P::Ike1ExtendedDerive(p) => push(p.keygxy_handle.0, out),
         P::Ike2PrfPlusDerive(p) => push(p.seed_key_handle.0, out),
+        P::Ike2PrfMultiKeyDerive(p) => {
+            for key in p.key_handles_presence.as_present().into_iter().flatten() {
+                push(key.0, out);
+            }
+        }
         P::X3dhInitiate(p) => {
             push(p.peer_identity_handle.0, out);
             push(p.peer_prekey_handle.0, out);
@@ -418,6 +428,8 @@ fn push_param_handles(params: &CkMechanismParams, out: &mut Vec<u64>) {
         | P::WtlsMasterKeyDerive(_)
         | P::WtlsPrf(_)
         | P::Otp(_)
+        | P::Ike2PrfResumeDerive(_)
+        | P::DsaParameterGen(_)
         | P::SkipjackPrivateWrap(_)
         | P::SkipjackRelayx(_)
         | P::MacGeneral(_)
@@ -442,11 +454,20 @@ fn push_param_handles(params: &CkMechanismParams, out: &mut Vec<u64>) {
 /// A zero value is `CK_INVALID_HANDLE` ("no handle"): optional handle fields
 /// legitimately carry it, so it passes through untouched. Any other value is a
 /// client virtual handle that must resolve to a backend handle; an unresolvable
-/// handle rejects the whole call with `CKR_OBJECT_HANDLE_INVALID` (matching how
-/// the proxy already reports cross-context/unknown object handles).
+/// handle rejects the whole call with `CKR_KEY_HANDLE_INVALID`, the code the
+/// specification gives for a key handle that names no usable key.
 fn remap_handle(
     field: &mut CkObjectHandle,
     resolve: &impl Fn(u64) -> Option<u64>,
+) -> Result<(), CkRv> {
+    remap_handle_or(field, resolve, CkRv::KEY_HANDLE_INVALID)
+}
+
+/// [`remap_handle`] for a field that names an object other than a key.
+fn remap_handle_or(
+    field: &mut CkObjectHandle,
+    resolve: &impl Fn(u64) -> Option<u64>,
+    invalid: CkRv,
 ) -> Result<(), CkRv> {
     if field.0 == 0 {
         return Ok(());
@@ -456,7 +477,7 @@ fn remap_handle(
             field.0 = backend;
             Ok(())
         }
-        None => Err(CkRv::OBJECT_HANDLE_INVALID),
+        None => Err(invalid),
     }
 }
 
@@ -504,6 +525,13 @@ pub(super) fn remap_param_handles(
         }
         P::Ike1ExtendedDerive(p) => remap_handle(&mut p.keygxy_handle, resolve)?,
         P::Ike2PrfPlusDerive(p) => remap_handle(&mut p.seed_key_handle, resolve)?,
+        P::Ike2PrfMultiKeyDerive(p) => {
+            if let PointerArray::Present(keys) = &mut p.key_handles_presence {
+                for key in keys {
+                    remap_handle(key, resolve)?;
+                }
+            }
+        }
         P::X3dhInitiate(p) => {
             remap_handle(&mut p.peer_identity_handle, resolve)?;
             remap_handle(&mut p.peer_prekey_handle, resolve)?;
@@ -553,7 +581,7 @@ pub(super) fn remap_param_handles(
         P::MuGen(p) => remap_handle(&mut p.key_handle, resolve)?,
         P::Kyber(p) => remap_handle(&mut p.secret_handle, resolve)?,
         P::CmsSig(p) => {
-            remap_handle(&mut p.certificate_handle, resolve)?;
+            remap_handle_or(&mut p.certificate_handle, resolve, CkRv::OBJECT_HANDLE_INVALID)?;
             // The signing/digest sub-mechanisms may themselves carry params
             // with embedded handles, so recurse into each.
             if let Some(inner) = p.signing_mechanism.params.as_mut() {
@@ -612,6 +640,8 @@ pub(super) fn remap_param_handles(
         | P::WtlsMasterKeyDerive(_)
         | P::WtlsPrf(_)
         | P::Otp(_)
+        | P::Ike2PrfResumeDerive(_)
+        | P::DsaParameterGen(_)
         | P::SkipjackPrivateWrap(_)
         | P::SkipjackRelayx(_)
         | P::MacGeneral(_)
@@ -708,7 +738,7 @@ mod tests {
     fn unknown_handle_is_rejected() {
         let mut p = hkdf(9);
         let err = remap_param_handles(&mut p, &resolver(&[(7, 4242)])).unwrap_err();
-        assert_eq!(err, CkRv::OBJECT_HANDLE_INVALID);
+        assert_eq!(err, CkRv::KEY_HANDLE_INVALID);
     }
 
     #[test]
@@ -739,7 +769,7 @@ mod tests {
     fn one_unresolvable_field_rejects_the_whole_param() {
         let mut p = x3dh([1, 2, 0, 3, 999]); // 999 not owned
         let err = remap_param_handles(&mut p, &resolver(&[(1, 11), (2, 22), (3, 33)])).unwrap_err();
-        assert_eq!(err, CkRv::OBJECT_HANDLE_INVALID);
+        assert_eq!(err, CkRv::KEY_HANDLE_INVALID);
     }
 
     #[test]
@@ -794,7 +824,7 @@ mod tests {
         // top-level unmapped handle, before any backend call.
         let mut p = kip(0, hkdf(9));
         let err = remap_param_handles(&mut p, &resolver(&[])).unwrap_err();
-        assert_eq!(err, CkRv::OBJECT_HANDLE_INVALID);
+        assert_eq!(err, CkRv::KEY_HANDLE_INVALID);
     }
 
     #[test]
@@ -811,11 +841,53 @@ mod tests {
         assert_eq!(inner.salt_key_handle.0, 900);
     }
 
+    /// Issue #94: every key of the array is the caller's, or nothing is sent.
+    #[test]
+    fn ike2_multi_key_array_is_remapped_completely() {
+        let params = |keys: &[u64]| {
+            CkMechanismParams::Ike2PrfMultiKeyDerive(
+                pkcs11_proxy_ng_types::Ike2PrfMultiKeyDeriveParams {
+                    prf_mechanism: pkcs11_proxy_ng_types::CkMechanismType(0x251),
+                    prf_plus: false,
+                    ni_presence: PointerBytes::present_copy(&[1]),
+                    nr_presence: PointerBytes::present_copy(&[2]),
+                    key_handles_presence: PointerArray::present(
+                        keys.iter().map(|key| CkObjectHandle(*key)).collect(),
+                    ),
+                },
+            )
+        };
+        let mut p = params(&[7, 9, 7]);
+        let mut pushed = Vec::new();
+        push_param_handles(&p, &mut pushed);
+        assert_eq!(pushed, [7, 9, 7]);
+        remap_param_handles(&mut p, &resolver(&[(7, 700), (9, 900)])).unwrap();
+        assert_eq!(p, params(&[700, 900, 700]));
+        let err = remap_param_handles(&mut params(&[7, 8]), &resolver(&[(7, 700)])).unwrap_err();
+        assert_eq!(err, CkRv::KEY_HANDLE_INVALID);
+    }
+
+    /// Issue #93: a field that names a key reports a key error, the
+    /// certificate of a CMS signature is an object.
+    #[test]
+    fn unmapped_certificate_handle_is_an_object_error() {
+        let mut p = CkMechanismParams::CmsSig(pkcs11_proxy_ng_types::CmsSigParams {
+            certificate_handle: CkObjectHandle(9),
+            signing_mechanism: Box::new(paramless()),
+            digest_mechanism: Box::new(paramless()),
+            content_type: String::new(),
+            requested_attributes: Vec::new().into(),
+            required_attributes: Vec::new().into(),
+        });
+        let err = remap_param_handles(&mut p, &resolver(&[])).unwrap_err();
+        assert_eq!(err, CkRv::OBJECT_HANDLE_INVALID);
+    }
+
     #[test]
     fn ecies_nested_unmapped_handle_is_rejected() {
         let mut p = ecies(with_params(hkdf(9)), paramless(), paramless());
         let err = remap_param_handles(&mut p, &resolver(&[])).unwrap_err();
-        assert_eq!(err, CkRv::OBJECT_HANDLE_INVALID);
+        assert_eq!(err, CkRv::KEY_HANDLE_INVALID);
     }
 
     #[test]
@@ -1077,7 +1149,7 @@ mod tests {
     /// When per-object authz is active and the embedded HKDF salt key handle
     /// refers to an object with a DIFFERENT uid (denied), the gate produces
     /// CkObjectHandle(0), which causes remap_mechanism_handles to return
-    /// CKR_OBJECT_HANDLE_INVALID (C1 bypass-closure check).
+    /// CKR_KEY_HANDLE_INVALID (C1 bypass-closure check).
     #[tokio::test]
     async fn c1_hkdf_salt_denied_handle_returns_invalid() {
         use pkcs11_proxy_ng_types::{CkMechanism, HkdfParams};
@@ -1111,8 +1183,8 @@ mod tests {
                 .await;
         assert_eq!(
             result.map(|_| ()),
-            Err(CkRv::OBJECT_HANDLE_INVALID),
-            "denied embedded handle must produce OBJECT_HANDLE_INVALID (C1)"
+            Err(CkRv::KEY_HANDLE_INVALID),
+            "denied embedded handle must produce KEY_HANDLE_INVALID (C1)"
         );
     }
 

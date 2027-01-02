@@ -66,7 +66,13 @@ impl AuthenticatedCall {
                 iv_target: std::ptr::null_mut(),
             });
         }
-        validate_message_caller_ranges(memory, outer.pParameter, outer.ulParameterLen as u64, &[])?;
+        // The provider may change a raw IV, which is the parameter itself.
+        let parameter = EmbeddedRange {
+            pointer: outer.pParameter.cast(),
+            len: outer.ulParameterLen as u64,
+            written: true,
+        };
+        validate_message_caller_ranges(memory, std::ptr::null(), 0, &[parameter])?;
         let mechanism = unsafe { read_mechanism_for_transport(mechanism, Operation::General) }?;
         validate_input(&mechanism, None)?;
         let iv_target = if matches!(mechanism.params, Some(CkMechanismParams::Iv(_))) {

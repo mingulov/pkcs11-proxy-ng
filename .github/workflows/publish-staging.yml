@@ -94,14 +94,14 @@ jobs:
           python-version: '3.12'
 
       - name: Install pinned Cargo for staging upload
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Isolate Cargo build and target directories

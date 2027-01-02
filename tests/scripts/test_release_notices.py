@@ -87,6 +87,16 @@ class MaterialTests(unittest.TestCase):
             with self.assertRaises(ReleaseError):
                 verified_dependency_archive("example", "1.0.0", manifest, home, locked, scopes)
 
+    def test_dependency_archive_may_have_as_many_files_as_aws_lc_sys(self):
+        # aws-lc-sys 0.48.0 has 2099 files.
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = Path(temporary) / "big-1.0.0.crate"
+            with tarfile.open(archive, "w:gz") as package:
+                for index in range(2099):
+                    package.addfile(tarfile.TarInfo(f"big-1.0.0/src/{index}.c"))
+            entries = package_notices.dependency_archive_entries(archive, "big", "1.0.0")
+            self.assertEqual(len(entries), 2099)
+
     def test_missing_and_empty_upstream_material_fail(self):
         for entries in ({"src/lib.rs": b"code"}, {"LICENSE": b" \n"}):
             with self.subTest(entries=entries), self.assertRaises(ReleaseError):
@@ -130,20 +140,19 @@ class MaterialTests(unittest.TestCase):
         with self.assertRaises(ReleaseError):
             collect_material("rustls-webpki", "0.103.17", entries)
 
-    def test_ring_requires_subcomponent_material_and_full_source_supplement(self):
-        entries = {"LICENSE": b"ring root\n", "LICENSE-other-bits": b"ISC\n",
-                   "LICENSE-BoringSSL": b"Apache\n", "third_party/fiat/LICENSE": b"MIT\n",
-                   "src/polyfill/once_cell/LICENSE-MIT": b"MIT\n",
-                   "src/polyfill/once_cell/LICENSE-APACHE": b"Apache\n",
-                   "src/foo.rs": b"// Copyright example\nfn foo() {}\n"}
-        material = collect_material("ring", "0.17.14", entries)
-        self.assertEqual(material["source-supplement/src/foo.rs"], entries["src/foo.rs"])
-        for missing in ("LICENSE-other-bits", "LICENSE-BoringSSL", "third_party/fiat/LICENSE",
-                        "src/polyfill/once_cell/LICENSE-MIT", "src/polyfill/once_cell/LICENSE-APACHE"):
-            incomplete = dict(entries)
-            del incomplete[missing]
+    def test_aws_lc_requires_the_licenses_of_its_subcomponents(self):
+        entries = {"LICENSE": b"AWS-LC\n", "aws-lc/LICENSE": b"AWS-LC\n",
+                   "aws-lc/third_party/fiat/LICENSE": b"MIT\n",
+                   "aws-lc/crypto/foo.c": b"// Copyright example\nint foo;\n"}
+        material = collect_material("aws-lc-sys", "0.48.0", entries)
+        self.assertEqual(material["licenses/aws-lc/LICENSE"], b"AWS-LC\n")
+        self.assertEqual(material["headers/aws-lc/crypto/foo.c.txt"], b"// Copyright example\n")
+        for missing in ("LICENSE", "aws-lc/LICENSE", "aws-lc/third_party/fiat/LICENSE"):
+            incomplete = {path: data for path, data in entries.items() if path != missing}
             with self.subTest(missing=missing), self.assertRaises(ReleaseError):
-                collect_material("ring", "0.17.14", incomplete)
+                collect_material("aws-lc-sys", "0.48.0", incomplete)
+        with self.assertRaises(ReleaseError):
+            collect_material("aws-lc-sys", "0.49.0", entries)
 
 
 class BundleTests(unittest.TestCase):
@@ -311,10 +320,10 @@ class PackageCarriageTests(unittest.TestCase):
             for name in ("LICENSE-APACHE", "LICENSE-MIT"):
                 (base / name).write_text(name + "\n")
             notices = base / "target/package-notices"
-            (notices / "license-material/ring-0.17.14/licenses").mkdir(parents=True)
-            (notices / "THIRD_PARTY_NOTICES").write_text("ring 0.17.14\n")
+            (notices / "license-material/aws-lc-sys-0.48.0/licenses/aws-lc").mkdir(parents=True)
+            (notices / "THIRD_PARTY_NOTICES").write_text("aws-lc-sys 0.48.0\n")
             (notices / "notice-inventory.json").write_text('{"format_version":1}\n')
-            (notices / "license-material/ring-0.17.14/licenses/LICENSE").write_text("ISC\n")
+            (notices / "license-material/aws-lc-sys-0.48.0/licenses/aws-lc/LICENSE").write_text("ISC\n")
             inputs = base / "target/package-notice-inputs"
             inputs.mkdir()
             (inputs / "build-provenance.json").write_text('{"source_mode":"workspace"}\n')
@@ -333,7 +342,7 @@ class PackageCarriageTests(unittest.TestCase):
                 folder = base / "out" / part / "usr/share/licenses" / f"pkcs11-proxy-ng-{part}"
                 for relative in ("LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES",
                                  "notice-inventory.json", "build-provenance.json",
-                                 "license-material/ring-0.17.14/licenses/LICENSE"):
+                                 "license-material/aws-lc-sys-0.48.0/licenses/aws-lc/LICENSE"):
                     with self.subTest(part=part, relative=relative):
                         self.assertTrue((folder / relative).is_file(), str(folder / relative))
                         self.assertTrue((folder / relative).read_bytes().strip())
@@ -357,7 +366,7 @@ class PackageCarriageTests(unittest.TestCase):
         smoke = docker.split("FROM ${AMAZON_BUILD_IMAGE} AS buildtest", 1)[1]
         for name in ("LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES",
                      "notice-inventory.json", "build-provenance.json",
-                     "license-material/ring-0.17.14/licenses/LICENSE",
+                     "license-material/aws-lc-sys-0.48.0/licenses/aws-lc/LICENSE",
                      "license-material/rust-std/COPYRIGHT-library.html"):
             self.assertIn(name, smoke)
         self.assertIn('for pkg in pkcs11-proxy-ng-shim pkcs11-proxy-ng-daemon pkcs11-proxy-ng-cli;', smoke)

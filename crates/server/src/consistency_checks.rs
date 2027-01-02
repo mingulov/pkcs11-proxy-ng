@@ -1128,6 +1128,10 @@ fn backend_methods_have_proto_rpcs() {
             "transactional helper carried by the VerifyMessageBegin RPC",
         ),
         ("verify_message_next_exact", "transactional helper carried by the VerifyMessageNext RPC"),
+        (
+            "message_call_classic",
+            "issue #89: the message RPCs with the structure of the classic call as parameter",
+        ),
         // Drop-path destroy (F-01 Drop-may-never-admit): destructor cleanup
         // rides the enclosing op's exclusion and RPC; never itself on the
         // wire, so no proto method exists for it.

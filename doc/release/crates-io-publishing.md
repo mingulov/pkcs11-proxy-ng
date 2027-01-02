@@ -46,10 +46,10 @@ patch release — docs failures never block the crates upload itself.
 - Rust **1.101.0** for release builds and packaging; **1.89.0** is the
   MSRV and the registry-consumer gate. `rust-toolchain.toml` pins the
   default channel; CI and publication workflows pin both explicitly.
-- `protoc` **36.2** (`mise.toml` is canonical). No vendored protoc and
+- `protoc` **37.1** (`mise.toml` is canonical). No vendored protoc and
   no alternate code-generation path.
 - Native dependencies per lane: SoftHSM2/OpenSC for provider smokes;
-  clang/lld/nasm plus `cargo-xwin 0.23.1` for the Windows MSVC
+  clang/lld/nasm plus `cargo-xwin 0.25.0` for the Windows MSVC
   cross-build. See `doc/development.md` for the full local setup.
 - Release profile (enforced on release binaries): thin LTO, symbols
   stripped, one codegen unit, unwinding panic, no incremental. Debug
@@ -100,9 +100,9 @@ workspace binaries):
   provider-backed session. Cross-compiled LLP64 coverage is not a
   substitute for this native lane.
 
-Limits: the broader cross-platform lane stays a KAT-only
-direct/proxied differential (pinned `pkcs11-check`), not general
-equality; no full provider-matrix sweep runs here. Smokes prove the
+Limits: the broader cross-platform lane runs a pinned `pkcs11-check`
+directly and proxied with SoftHSM2 only, and fails for a test that fails
+proxied and not directly; no full provider-matrix sweep runs here. Smokes prove the
 packaged artifacts work; they are not provider qualification.
 
 ### Release orchestrator (`cut-release.yml`)

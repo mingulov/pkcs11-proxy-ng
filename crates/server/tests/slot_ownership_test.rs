@@ -164,6 +164,7 @@ async fn mechanism_grants_follow_session_backend_slot_with_warm_and_cold_cache()
                         params: None,
                         parameter_encoding_version: 0,
                     }),
+                    otp_signature_abi: 0,
                 })
                 .await
                 .unwrap()
@@ -187,6 +188,7 @@ async fn mechanism_grants_follow_session_backend_slot_with_warm_and_cold_cache()
                         session_handle: client.sessions[index],
                         key_handle: keys[index],
                         mechanism: None,
+                        otp_signature_abi: 0,
                     })
                     .await
                     .unwrap()

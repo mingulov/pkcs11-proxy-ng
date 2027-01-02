@@ -70,7 +70,7 @@ command -v readelf >/dev/null 2>&1 || {
     echo "musl-dynamic-link-flags.sh: readelf not found (need binutils for the SONAME check)" >&2
     exit 2
 }
-readelf -d "$LIBGCC_S_SO1" | grep -q "SONAME.*libgcc_s.so.1" || {
+grep -q "SONAME.*libgcc_s.so.1" < <(readelf -d "$LIBGCC_S_SO1") || {
     echo "musl-dynamic-link-flags.sh: not a libgcc_s: $LIBGCC_S_SO1" >&2
     exit 2
 }

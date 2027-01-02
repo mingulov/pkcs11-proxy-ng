@@ -165,9 +165,26 @@ requires proof that native retention ended.
 The five existing retained classic families (Encrypt, Decrypt, Digest, Sign,
 Verify) keep separate owners. Dual operations retain both. Message, recovery,
 VerifySignature and one-shot migration does not claim new arbitrary post-Init
-retention support. A `CKR_PENDING` result, unknown entry or unwind after entry
+retention support. The parameter of a single message call (`pParameter`), also if
+it is the structure of a classic call, is a copy for that call. The daemon frees it
+after the provider returned. A `CKR_PENDING` result, unknown entry or unwind after entry
 keeps the complete frame and affected owners; zero running counters or empty
-maps are insufficient. Native AsyncComplete support remains unimplemented.
+maps are insufficient.
+
+`C_AsyncComplete` is implemented for the session calls that return bytes in one
+output buffer: `C_Digest`, `C_Sign`, `C_Encrypt`, `C_Decrypt`, their `Final` and
+`Update` calls, the recover and the dual calls. In a
+session opened with `CKF_ASYNC_SESSION` the daemon gives the provider its own copy
+of the input, an output buffer and a length cell that do not depend on the call.
+On `CKR_PENDING` it keeps them until the provider completes the operation,
+cancels it, starts the next operation of that kind, or closes the session.
+
+No other call has this: creating or deriving keys, wrapping, message and random
+calls, `C_GetOperationState`, and calls that only take input, such as
+`C_DigestUpdate` and `C_Verify`. If a provider answers `CKR_PENDING` there,
+`C_AsyncComplete` gives `CKR_FUNCTION_NOT_SUPPORTED`, and the buffers of the call
+are gone. Do not use asynchronous sessions through the proxy with a provider that
+finishes such calls later.
 
 Normal teardown issues a private epoch-qualified destruction proof only for a
 safe never-initialized/unentered loading state under the loading contract, or

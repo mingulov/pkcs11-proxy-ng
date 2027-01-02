@@ -53,9 +53,10 @@ checksum-bound crate archives, binary hashes, and Rust sysroot. It writes
 `THIRD_PARTY_NOTICES`, `license-material/`, and `notice-inventory.json`.
 The notice inventory records the input and portable provenance hashes, target,
 toolchain, package source checksums, scopes, and every copied material hash.
-Runtime, build, and Windows example/development edges are separate; ring's
-full pinned-source supplement is marked conservative. An engineering graph
-does not prove every source object was linked and is not legal clearance.
+Runtime, build, and Windows example/development edges are separate. For
+`aws-lc-sys`, which bundles C and assembly code of several projects, the license
+files of AWS-LC and fiat and the header of every source file are included. The
+generator stops at a version that was not reviewed. An engineering graph does not prove every source object was linked and is not legal clearance.
 
 Three pinned published crates lack license files in their own archives:
 `asn1-rs-impl 0.2.0`, `tonic-prost 0.14.11`, and
@@ -66,7 +67,9 @@ target graph. Other missing or empty upstream license material stops the
 build. The selected Rust 1.101.0 sysroot must contain
 `share/doc/rust/COPYRIGHT-library.html`; its exact hash is recorded.
 
-The dependency notice review was refreshed on 2026-12-25 against the exact
+`aws-lc-sys 0.48.0` was reviewed on 2027-01-02, when it replaced `ring`.
+
+The other dependency notices were reviewed on 2026-12-25 against the exact
 published `.crate` bytes and their `Cargo.lock` SHA-256 checksums:
 
 - `asn1-rs-impl 0.2.0` still records revision

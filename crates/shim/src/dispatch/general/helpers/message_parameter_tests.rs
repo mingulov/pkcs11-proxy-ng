@@ -3,8 +3,7 @@
 #![allow(clippy::unnecessary_cast)]
 use super::{
     MessageCallMemory, MessageParameterCall, MessageParameterDirection, MessageParameterStage,
-    empty_message_parameter_roundtrip_spec, message_parameter_roundtrip_spec,
-    read_message_parameter_call_for_shape_with_memory,
+    message_parameter_roundtrip_spec, read_message_parameter_call_for_shape_with_memory,
     write_exact_message_output as commit_exact_effects,
 };
 use cryptoki_sys::*;
@@ -213,27 +212,35 @@ unsafe fn read_message_parameter_for_shape(
 }
 
 #[test]
-fn empty_sign_verify_parameter_classes_are_preserved_and_positive_is_rejected_without_read() {
-    let null_zero =
-        unsafe { empty_message_parameter_roundtrip_spec(std::ptr::null_mut(), 0) }.unwrap();
-    assert!(!null_zero.buffer_present);
-    assert_eq!(null_zero.buffer_len, 0);
+fn a_parameter_without_bytes_keeps_its_pointer_class_and_is_never_read() {
+    let poison = std::ptr::without_provenance_mut::<std::ffi::c_void>(1);
+    for (pointer, len) in [(std::ptr::null_mut(), 0), (poison, 0), (std::ptr::null_mut(), 1)] {
+        let spec = unsafe { message_parameter_roundtrip_spec(pointer, len) }.unwrap();
+        assert_eq!(spec.buffer_present, !pointer.is_null());
+        assert_eq!(spec.buffer_len, len as u64);
+        let call = read_classic(pointer, len, 1).unwrap();
+        assert!(call.mechanism().is_none() && call.parameter().is_none());
+    }
+    // A daemon that does not know the field for the structure: refused unread.
+    assert_eq!(read_classic(poison, 8, 0).err(), Some(CkRv::MECHANISM_PARAM_INVALID));
+}
 
-    let nonnull_zero = unsafe {
-        empty_message_parameter_roundtrip_spec(
-            std::ptr::NonNull::<u8>::dangling().as_ptr().cast(),
-            0,
+fn read_classic(
+    parameter: *const std::ffi::c_void,
+    len: CK_ULONG,
+    transport_version: u32,
+) -> CkResult<MessageParameterCall> {
+    unsafe {
+        read_message_parameter_call_for_shape_with_memory(
+            parameter,
+            len,
+            MessageParameterShape::Classic { mechanism: CKM_AES_CTR as u64 },
+            MessageParameterDirection::Encrypt,
+            MessageParameterStage::OneShot,
+            MessageCallMemory::none(),
+            transport_version,
         )
     }
-    .unwrap();
-    assert!(nonnull_zero.buffer_present);
-    assert_eq!(nonnull_zero.buffer_len, 0);
-
-    let poison = std::ptr::without_provenance_mut::<std::ffi::c_void>(1);
-    assert_eq!(
-        unsafe { empty_message_parameter_roundtrip_spec(poison, 1) },
-        Err(CkRv::MECHANISM_PARAM_INVALID),
-    );
 }
 
 #[test]
@@ -970,29 +977,150 @@ fn shape_bound_reader_covers_all_shapes_directions_and_stages() {
     );
 }
 
-#[test]
-fn shape_bound_reader_rejects_overlapping_embedded_buffers() {
-    let mut shared = [0x5Au8; 16];
-    let outer = CK_GCM_MESSAGE_PARAMS {
-        pIv: shared.as_mut_ptr(),
-        ulIvLen: shared.len() as CK_ULONG,
-        ulIvFixedBits: 128,
-        ivGenerator: CKG_NO_GENERATE,
-        pTag: shared.as_mut_ptr(),
-        ulTagBits: 128,
-    };
-
-    let result = unsafe {
-        read_message_parameter_for_shape(
-            (&outer as *const CK_GCM_MESSAGE_PARAMS).cast(),
-            std::mem::size_of_val(&outer) as CK_ULONG,
+/// Read a one-shot GCM parameter together with the other buffers of the call.
+fn read_gcm_with_memory(
+    outer: &CK_GCM_MESSAGE_PARAMS,
+    direction: MessageParameterDirection,
+    memory: MessageCallMemory,
+) -> CkResult<MessageParameterCall> {
+    unsafe {
+        read_message_parameter_call_for_shape_with_memory(
+            std::ptr::from_ref(outer).cast(),
+            std::mem::size_of_val(outer) as CK_ULONG,
             MessageParameterShape::Gcm,
-            MessageParameterDirection::Decrypt,
+            direction,
             MessageParameterStage::OneShot,
+            memory,
+            0,
+        )
+    }
+}
+
+fn gcm_outer(iv: *mut u8, generator: CK_GENERATOR_FUNCTION, tag: *mut u8) -> CK_GCM_MESSAGE_PARAMS {
+    CK_GCM_MESSAGE_PARAMS {
+        pIv: iv,
+        ulIvLen: 12,
+        ulIvFixedBits: 0,
+        ivGenerator: generator,
+        pTag: tag,
+        ulTagBits: 128,
+    }
+}
+
+/// An overlap matters only if the call writes to one of the two buffers.
+#[test]
+fn shape_bound_reader_rejects_only_overlaps_with_a_written_buffer() {
+    use MessageParameterDirection::{Decrypt, Encrypt};
+    let mut shared = [0x5A_u8; 32];
+    let base = shared.as_mut_ptr();
+    let header = MessageCallMemory::begin(base, 16);
+    let none = MessageCallMemory::none();
+    let tag = unsafe { base.add(16) };
+    for (name, iv, generator, tag, memory, direction, allowed) in [
+        ("IV is tag", base, CKG_NO_GENERATE, base, none, Decrypt, true),
+        ("IV is tag", base, CKG_NO_GENERATE, base, none, Encrypt, false),
+        ("IV in AAD", base, CKG_NO_GENERATE, tag, header, Encrypt, true),
+        ("IV in AAD", base, CKG_GENERATE_RANDOM, tag, header, Decrypt, true),
+        ("IV in AAD", base, CKG_GENERATE_RANDOM, tag, header, Encrypt, false),
+        ("tag in AAD", tag, CKG_NO_GENERATE, base, header, Decrypt, true),
+        ("tag in AAD", tag, CKG_NO_GENERATE, base, header, Encrypt, false),
+    ] {
+        let result = read_gcm_with_memory(&gcm_outer(iv, generator, tag), direction, memory);
+        let rv = result.map_or_else(|rv| rv, |_| CkRv::OK);
+        let expected = if allowed { CkRv::OK } else { CkRv::MECHANISM_PARAM_INVALID };
+        assert_eq!(rv, expected, "{name}, {generator}, {direction:?}");
+    }
+}
+
+/// The ciphertext and the tag in one buffer, whose whole size is the capacity.
+#[test]
+fn a_tag_behind_the_output_may_be_inside_the_declared_capacity() {
+    use MessageParameterDirection::{Decrypt, Encrypt};
+    let mut iv = [0x11_u8; 12];
+    let input = [0x22_u8; 8];
+    let mut length: CK_ULONG = 24;
+    for direction in [Encrypt, Decrypt] {
+        for in_place in [false, true] {
+            for (tag_offset, allowed) in [(8, true), (7, false)] {
+                let mut buffer = [0_u8; 32];
+                let output = buffer.as_mut_ptr();
+                let memory = MessageCallMemory::output(
+                    std::ptr::null(),
+                    0,
+                    if in_place { output.cast_const() } else { input.as_ptr() },
+                    8,
+                    output,
+                    24,
+                    &mut length,
+                );
+                let tag = unsafe { output.add(tag_offset) };
+                let outer = gcm_outer(iv.as_mut_ptr(), CKG_NO_GENERATE, tag);
+                let result = read_gcm_with_memory(&outer, direction, memory);
+                let rv = result.map_or_else(|rv| rv, |_| CkRv::OK);
+                let expected = if allowed { CkRv::OK } else { CkRv::MECHANISM_PARAM_INVALID };
+                assert_eq!(rv, expected, "{direction:?}, in place {in_place}, tag at {tag_offset}");
+            }
+        }
+    }
+}
+
+/// A provider may return more than the input has. Then the order of the writes counts.
+#[test]
+fn message_outputs_are_written_in_the_order_of_a_provider() {
+    use pkcs11_proxy_ng_types::{
+        CkOutputBufferResult, CkOutputBufferSpec, CkParameterRoundtripResult,
+        CkParameterRoundtripSpec,
+    };
+    #[repr(C)]
+    struct Buffer {
+        bytes: [u8; 24],
+        length: CK_ULONG,
+    }
+    let mut buffer = Buffer { bytes: [0; 24], length: 32 };
+    let base: *mut u8 = (&raw mut buffer).cast();
+    let length: CK_ULONG_PTR = (&raw mut buffer.length).cast();
+    let input = [0x22_u8; 4];
+    // The output begins at 0, the IV at 4 and the tag at 8. The length is at 24.
+    let outer = unsafe { gcm_outer(base.add(4), CKG_GENERATE_RANDOM, base.add(8)) };
+    let outer = CK_GCM_MESSAGE_PARAMS { ulIvLen: 4, ..outer };
+    let memory =
+        MessageCallMemory::output(std::ptr::null(), 0, input.as_ptr(), 4, base, 32, length);
+    let call = read_gcm_with_memory(&outer, MessageParameterDirection::Encrypt, memory).unwrap();
+    let output_len = 24 + std::mem::size_of::<CK_ULONG>() as u64;
+    let envelope = CkParameterRoundtripSpec {
+        buffer_present: true,
+        buffer_len: std::mem::size_of_val(&outer) as u64,
+        value: None,
+    };
+    let rv = unsafe {
+        commit_exact_effects(
+            &CkOutputBufferSpec {
+                buffer_present: true,
+                buffer_len: 32,
+                length_pointer_null: false,
+            },
+            &envelope,
+            &call,
+            &CkOutputBufferResult {
+                ck_rv: CkRv::OK,
+                returned_len: Some(output_len),
+                value: Some(vec![0xCC; output_len as usize].into()),
+            },
+            &CkParameterRoundtripResult {
+                ck_rv: CkRv::OK,
+                returned_len: envelope.buffer_len,
+                value: Some(Vec::new().into()),
+            },
+            Some(&MessageEffects::Gcm { iv: Some(vec![0x11; 4]), tag: Some(vec![0x77; 16]) }),
+            base,
+            length,
         )
     };
-
-    assert_eq!(result.unwrap_err(), CkRv::MECHANISM_PARAM_INVALID);
+    assert_eq!(rv, CKR_OK as CK_RV);
+    let written = unsafe { (&raw const buffer).read() };
+    assert_eq!(written.bytes[..8], [0xCC; 8], "the output is written after the IV");
+    assert_eq!(written.bytes[8..], [0x77; 16], "the tag is written after the output");
+    assert_eq!(written.length, output_len as CK_ULONG, "the length is written last");
 }
 
 #[test]
@@ -1021,29 +1149,20 @@ fn shape_bound_reader_rejects_embedded_range_end_overflow_before_reading() {
 }
 
 #[test]
-fn shape_bound_reader_rejects_outer_and_embedded_overlap() {
+fn shape_bound_reader_rejects_a_generated_iv_inside_the_outer_structure() {
     let mut tag = [0x5Au8; 16];
-    let mut outer = CK_GCM_MESSAGE_PARAMS {
-        pIv: std::ptr::null_mut(),
-        ulIvLen: 12,
-        ulIvFixedBits: 96,
-        ivGenerator: CKG_NO_GENERATE,
-        pTag: tag.as_mut_ptr(),
-        ulTagBits: 128,
-    };
-    outer.pIv = (&mut outer as *mut CK_GCM_MESSAGE_PARAMS).cast();
-
-    let result = unsafe {
-        read_message_parameter_for_shape(
-            (&outer as *const CK_GCM_MESSAGE_PARAMS).cast(),
-            std::mem::size_of_val(&outer) as CK_ULONG,
-            MessageParameterShape::Gcm,
+    for (generator, expected) in
+        [(CKG_GENERATE_RANDOM, CkRv::MECHANISM_PARAM_INVALID), (CKG_NO_GENERATE, CkRv::OK)]
+    {
+        let mut outer = gcm_outer(std::ptr::null_mut(), generator, tag.as_mut_ptr());
+        outer.pIv = (&raw mut outer).cast();
+        let result = read_gcm_with_memory(
+            &outer,
             MessageParameterDirection::Encrypt,
-            MessageParameterStage::OneShot,
-        )
-    };
-
-    assert_eq!(result.unwrap_err(), CkRv::MECHANISM_PARAM_INVALID);
+            MessageCallMemory::none(),
+        );
+        assert_eq!(result.map_or_else(|rv| rv, |_| CkRv::OK), expected);
+    }
 }
 
 #[test]
@@ -1238,6 +1357,57 @@ fn invalid_structured_scalars_reject_poison_pointers_before_reading() {
         .unwrap_err(),
         CkRv::MECHANISM_PARAM_INVALID,
     );
+}
+
+#[test]
+fn decrypt_forwards_the_generator_and_fixed_bits_that_it_ignores() {
+    use MessageParameterDirection::{Decrypt, Encrypt};
+    let (mut iv, mut tag) = ([0x11_u8; 12], [0x22_u8; 16]);
+    let (generator, fixed_bits) = (99 as CK_GENERATOR_FUNCTION, CK_ULONG::MAX);
+    let gcm = CK_GCM_MESSAGE_PARAMS {
+        pIv: iv.as_mut_ptr(),
+        ulIvLen: 12,
+        ulIvFixedBits: fixed_bits,
+        ivGenerator: generator,
+        pTag: tag.as_mut_ptr(),
+        ulTagBits: 128,
+    };
+    let ccm = CK_CCM_MESSAGE_PARAMS {
+        ulDataLen: 5,
+        pNonce: iv.as_mut_ptr(),
+        ulNonceLen: 12,
+        ulNonceFixedBits: fixed_bits,
+        nonceGenerator: generator,
+        pMAC: tag.as_mut_ptr(),
+        ulMACLen: 16,
+    };
+    let read = |shape, direction, stage| {
+        let (pointer, len): (*const std::ffi::c_void, _) = match shape {
+            MessageParameterShape::Gcm => ((&raw const gcm).cast(), std::mem::size_of_val(&gcm)),
+            _ => ((&raw const ccm).cast(), std::mem::size_of_val(&ccm)),
+        };
+        unsafe {
+            read_message_parameter_for_shape(pointer, len as CK_ULONG, shape, direction, stage)
+        }
+    };
+    for stage in [
+        MessageParameterStage::Init,
+        MessageParameterStage::OneShot,
+        MessageParameterStage::Begin,
+        MessageParameterStage::Next { final_part: false },
+        MessageParameterStage::Next { final_part: true },
+    ] {
+        for shape in [MessageParameterShape::Gcm, MessageParameterShape::Ccm] {
+            let refused = read(shape, Encrypt, stage);
+            assert_eq!(refused.unwrap_err(), CkRv::MECHANISM_PARAM_INVALID);
+            let (bytes, bits, function) = match read(shape, Decrypt, stage).unwrap().unwrap() {
+                MessageParameter::GcmMessage(p) => (p.iv, p.iv_fixed_bits, p.iv_generator),
+                MessageParameter::CcmMessage(p) => (p.nonce, p.nonce_fixed_bits, p.nonce_generator),
+                _ => unreachable!(),
+            };
+            assert_eq!((bytes, bits, function), (iv.to_vec(), fixed_bits as u64, 99));
+        }
+    }
 }
 
 #[test]

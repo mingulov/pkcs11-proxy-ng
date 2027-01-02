@@ -17,7 +17,7 @@ use pkcs11_proxy_ng_types::{
 use rcgen::{ExtendedKeyUsagePurpose, Issuer, KeyPair};
 use support::mtls_fixture::{self, LeafCert, MtlsFixture, new_ca, new_leaf, write_file};
 use tempfile::TempDir;
-use tokio_rustls::rustls::crypto::ring;
+use tokio_rustls::rustls::crypto::{CryptoProvider, aws_lc_rs};
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, SupportedProtocolVersion};
 
@@ -44,14 +44,21 @@ fn rustls_client(files: &ClientTlsFiles) -> Arc<ClientConfig> {
     rustls_client_with(files, tokio_rustls::rustls::DEFAULT_VERSIONS)
 }
 
-#[expect(deprecated, reason = "the daemon uses ring too")]
 fn rustls_client_with(
+    files: &ClientTlsFiles,
+    versions: &[&'static SupportedProtocolVersion],
+) -> Arc<ClientConfig> {
+    rustls_client_of(aws_lc_rs::default_provider(), files, versions)
+}
+
+fn rustls_client_of(
+    provider: CryptoProvider,
     files: &ClientTlsFiles,
     versions: &[&'static SupportedProtocolVersion],
 ) -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from_pem_file(&files.ca_cert).unwrap()).unwrap();
-    let mut config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)
         .unwrap()
         .with_root_certificates(roots)
@@ -251,6 +258,52 @@ async fn a_new_client_ca_applies_to_new_connections_and_resumed_sessions() {
     assert_eq!(resumable_connection(addr, &resuming).await, None);
 }
 
+/// Recorded traffic stays secret even from a later quantum computer (issue #75).
+#[tokio::test]
+async fn client_and_daemon_agree_on_a_post_quantum_key_exchange() {
+    use tokio_rustls::rustls::{NamedGroup, ServerConfig};
+    let fixture = mock_daemon().await;
+    let stream = handshake(address(&fixture), rustls_client(&fixture.client_a)).await.unwrap();
+    let group = stream.get_ref().1.negotiated_key_exchange_group().unwrap().name();
+    assert_eq!(group, NamedGroup::X25519MLKEM768, "the daemon");
+
+    // The real client, seen from a server that also accepts other groups.
+    let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from_pem_file(&fixture.server_cert).unwrap()],
+            PrivateKeyDer::from_pem_file(&fixture.server_key).unwrap(),
+        )
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("https://{}", listener.local_addr().unwrap());
+    let files = fixture.client_a.clone();
+    let client = tokio::spawn(async move {
+        // Nobody answers the calls, so the connection is all that matters.
+        let _ = Pkcs11Client::connect_with_tls_files(&endpoint, files).await;
+    });
+    let (tcp, _) = listener.accept().await.unwrap();
+    let stream = tokio_rustls::TlsAcceptor::from(Arc::new(config)).accept(tcp).await.unwrap();
+    let group = stream.get_ref().1.negotiated_key_exchange_group().unwrap().name();
+    assert_eq!(group, NamedGroup::X25519MLKEM768, "the client");
+    client.abort();
+}
+
+/// Shims and daemons before 0.4.1 know only the older groups.
+#[tokio::test]
+async fn a_client_without_post_quantum_algorithms_still_connects() {
+    use tokio_rustls::rustls::{NamedGroup, version::TLS13};
+    let fixture = mock_daemon().await;
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups.retain(|group| group.name() == NamedGroup::X25519);
+    let config = rustls_client_of(provider, &fixture.client_a, &[&TLS13]);
+    let stream = handshake(address(&fixture), config).await.unwrap();
+    let group = stream.get_ref().1.negotiated_key_exchange_group().unwrap().name();
+    assert_eq!(group, NamedGroup::X25519);
+}
+
 #[tokio::test]
 async fn only_tls_1_3_is_accepted() {
     use tokio_rustls::rustls::version::{TLS12, TLS13};
@@ -441,4 +494,37 @@ mod sighup {
         daemon.signal(libc::SIGTERM);
         daemon.wait_for_log("Daemon stopped", 1).await;
     }
+}
+
+#[tokio::test]
+async fn a_client_that_sends_nothing_is_dropped_after_the_handshake_timeout() {
+    use pkcs11_proxy_ng::config::{TcpAuthMode, TcpListenerConfig};
+    use pkcs11_proxy_ng::server::tls_listener::{ListenerTls, tls_incoming};
+    use tokio::io::AsyncReadExt as _;
+    use tokio_stream::{StreamExt as _, wrappers::TcpListenerStream};
+
+    let dir = TempDir::new().unwrap();
+    let (ca, issuer) = new_ca();
+    let leaf = server_leaf(&issuer);
+    let tls = ListenerTls::load(&TcpListenerConfig {
+        bind: "127.0.0.1:0".into(),
+        auth: TcpAuthMode::Mtls,
+        ca_cert: Some(write_file(&dir, "ca.pem", &ca.pem())),
+        server_cert: Some(write_file(&dir, "server.pem", &leaf.cert_pem)),
+        server_key: Some(write_file(&dir, "server-key.pem", &leaf.key_pem)),
+        allow_insecure_tcp: false,
+    })
+    .unwrap()
+    .unwrap()
+    .with_handshake_timeout(std::time::Duration::from_millis(300));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut incoming = Box::pin(tls_incoming(TcpListenerStream::new(listener), tls));
+    tokio::spawn(async move { while incoming.next().await.is_some() {} });
+
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let start = std::time::Instant::now();
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), client.read_u8()).await;
+    read.expect("still connected").unwrap_err();
+    assert!(start.elapsed() >= std::time::Duration::from_millis(250));
 }

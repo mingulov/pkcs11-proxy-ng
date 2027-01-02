@@ -9,14 +9,14 @@ connected to the token or HSM, preserving the backend's results within the
 app ──dlopen──▶ libpkcs11_proxy_ng_shim.so ──gRPC/TLS──▶ pkcs11-proxy-ng (daemon) ──FFI──▶ backend .so (HSM/token)
 ```
 
-> **Current source version: `v<!-- SYNC-VERSION -->0.4.0<!-- /SYNC-VERSION -->`.**
+> **Current source version: `v<!-- SYNC-VERSION -->0.4.1<!-- /SYNC-VERSION -->`.**
 >
 > [GitHub Releases](https://github.com/mingulov/pkcs11-proxy-ng/releases) lists
 > the published versions. If you run a daemon older than v0.3.4, upgrade it: clients
 > can [read and change its
 > memory](https://github.com/mingulov/pkcs11-proxy-ng/security/advisories/GHSA-vm63-9fwv-jcjf).
 > The [v0.3.4 notes](./doc/release/v0.3.4-release-notes.md) say what to check before
-> you do, and the [v0.4.0 notes](./doc/release/v0.4.0-release-notes.md) what is new.
+> you do, and the [v0.4.1 notes](./doc/release/v0.4.1-release-notes.md) what is new.
 > Support claims are unchanged from v0.3.0.
 See
 [GitHub Releases](https://github.com/mingulov/pkcs11-proxy-ng/releases) for
@@ -125,7 +125,7 @@ attestation/recovery tooling, and experimental platform legs. `v0.3.1`
 changes only the release process on top of that (see the
 [v0.3.1 notes](./doc/release/v0.3.1-release-notes.md) for scope and limits),
 and `v0.3.2` to `v0.3.4` fix the defects found in a full audit. `v0.4.0` adds a
-provider process for each client. The planned matrix
+provider process for each client, and `v0.4.1` fixes reported defects. The planned matrix
 qualification did not land, so support claims are unchanged from v0.3.0.
 
 ## Documentation
@@ -138,7 +138,7 @@ qualification did not land, so support claims are unchanged from v0.3.0.
   — deploy, configure, roll out, troubleshoot; daemon and shim env vars
 - [`doc/provider-support-tables.md`](./doc/provider-support-tables.md) /
   [`doc/oasis-profile-coverage.md`](./doc/oasis-profile-coverage.md) — provider
-  and PKCS#11 spec coverage
+  tables and a dated comparison of published and working materials
 - [`doc/release/`](./doc/release/) — beta support matrix, mTLS setup, parity
   validation methodology, and the `0.x` release checklist. Scope rule for
   every direct-vs-proxied mismatch: proxy bugs get fixed here,
@@ -204,6 +204,25 @@ retention, and docs.rs follow-up — is in the
 ## Contributor rules
 
 Read [AGENTS.md](./AGENTS.md) before contributing.
+
+## Standards
+
+The shim presents a PKCS #11 interface to applications. The daemon acts as
+a consumer of the backend module. Available operations depend on the
+selected interface, the parameter formats the proxy can carry and the
+backend. A direct and a proxied call can agree even if both results differ
+from a specification requirement. See the [support matrix](./doc/release/beta-support-matrix.md)
+for the combinations tested.
+
+OASIS Open approved
+[PKCS #11 Specification Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/os/pkcs11-spec-v3.2-os.html) and
+[PKCS #11 Profiles Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/os/pkcs11-profiles-v3.2-os.html)
+on 3 June 2026.
+
+The [OASIS trademark policy](https://www.oasis-open.org/policies-guidelines/trademark/)
+identifies “OASIS” and the names of its specifications as trademarks of OASIS Open.
+The cited standards are © 2026 OASIS Open. All rights reserved.
+This project is independent of OASIS Open.
 
 ## License
 

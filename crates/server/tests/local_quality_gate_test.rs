@@ -1151,74 +1151,29 @@ fn not_atoms(match_expr: &str) -> Vec<String> {
     atoms
 }
 
-// W1-L17-09: the cross-platform exclusion record. Every exclusion is
-// provider/framework-side only (proven red WITHOUT the proxy); proxy bugs
-// are never excluded. Changing the workflow list requires updating this
-// record + its justification together, so exclusion edits trip review.
+// W1-L17-09: the cross-platform exclusion record. The gate fails only for a
+// test that fails through the proxy and not directly, so a failure of the
+// provider needs no exclusion. Only a test whose result changes from run to
+// run without the proxy belongs here; proxy bugs are never excluded. Changing
+// the workflow list requires updating this record and its reason together.
 const XPLAT_PINNED_EXCLUSIONS: &[&str] = &[
-    "test_ckr_digest",
-    "test_ckr_keygen",
-    "test_ckr_sign",
-    "test_ckr_verify",
-    "test_arithmetic_overflow",
-    "test_cve_regression",
-    "test_ffi_length_boundary",
-    "test_padding_oracle",
-    "test_parameter_validation",
-    "test_scalar_attr_length_extended",
-    "test_tookan",
-    "test_mech_negative",
-    "test_operation_termination",
-    "test_set_attribute or test_set_attribute_after_destroy or test_set_attribute_token_object_in_ro_fails",
-    "test_verify_operability",
-    "(test_ckr_decrypt and test_key_type_inconsistent)",
-    "(test_ckr_encrypt and test_key_size_range)",
-    "test_bad_mechanism_with_bad_key_size",
-    "(test_null_template_nonzero_count and C_GenerateKey)",
-    "test_dh_rejects_tiny_prime",
-    "test_eddsa_context_mismatch_does_not_verify",
-    "test_eddsa_pure_and_ctx_modes_do_not_cross_verify",
-    "test_eddsa_ph_mode_does_not_cross_verify",
-    "test_edwards25519_ctx_null_pointer_roundtrip",
-    "test_edwards25519_ctx_empty_bytes_roundtrip",
-    // Provider-flaky on native SoftHSM 2.6.1 (CKR_OK + empty output for
-    // the RSA-PKCS decrypt-zero edge, ~1/50 lane-runs; reproduced in the
-    // direct lane without the proxy). Killed main xplat 40371481094.
+    // SoftHSM 2.6.1 returns CKR_OK with empty output for the RSA-PKCS decrypt
+    // edge in about 1 of 50 direct runs. Killed main xplat 40371481094.
     "test_decrypt_garbage",
-    // pkcs11-check 0.3.0 atoms 27-30 (qualified 2026-11-19 on SoftHSM
-    // 2.6.1: 10 red direct, identical 10 red proxied, 0 other
-    // divergences across 83,166 nodes). All four are provider-side:
-    // SoftHSM leaks refused C_CreateObject objects (malformed missing-*
-    // templates, HIGH/lifecycle; forbidden CKA_MODULUS_BITS,
-    // HIGH/metadata), defaults omitted CKA_EXTRACTABLE to False
-    // (MEDIUM/policy), and reports an impossible CKA_ECDSA_PARAMS length
-    // on generated Edwards keys (MEDIUM/metadata). The conjunctions keep
-    // every passing instance admitted (the malformed atom also matches a
-    // pqc instance that skips on SoftHSM).
-    "(test_create_malformed_template and missing)",
-    "test_omitted_extractable_defaults_true_and_wrappable",
-    "test_create_with_modulus_bits_rejected",
-    "(test_sealed_components_unavailable and edwards and gen)",
-    // pkcs11-check 0.3.0 atoms 31-34: macOS-only reds (Linux SoftHSM
-    // 2.6.1 skips every instance for unsupported mechanisms; brew
-    // SoftHSM runs them — 31 red direct, identical 31 red proxied).
-    // Corrected sensitivity verdicts catch brew SoftHSM contradicting
-    // derived histories / accepting downgrade (HIGH/metadata); unique-id
-    // override refusals leak the object (same shape as atom 29). The
-    // whole inheritance_base_and_key name goes (23/27 red, passing
-    // params inseparable via -k) with 4 passes as documented collateral.
-    "test_inheritance_base_and_key",
-    "(test_inheritance_single_source and downgrade)",
-    "test_unique_id_override_rejected_on_create",
-    "test_unique_id_override_rejected_on_generate_and_copy",
+    // SoftHSM 2.6.1 returns CKR_GENERAL_ERROR from time to time when 10
+    // processes work at once: 2 of 3 direct runs failed on 2027-01-02.
+    "test_several_processes",
+    // SoftHSM 2.6.1 returns CKR_GENERAL_ERROR from C_GenerateKey while another
+    // thread searches for token objects: 60 of 1600 direct calls with two
+    // threads on 2027-01-02. The haskoki job runs this test.
+    "test_objects_and_sessions_change_meanwhile[token-objects]",
 ];
 
 #[test]
 fn xplat_exclusion_list_matches_pinned_record() {
     // W1-L17-09: the exclusion list is gated — any add/remove fails here
-    // until the pinned record + justification move together. The KAT-only
-    // residual itself stays narrowed explicitly (gate-script docstring),
-    // never widened silently.
+    // until the pinned record + justification move together. What the gate
+    // does not see stays named in the docstring of the gate script.
     let root = workspace_root();
     let xplat = fs::read_to_string(root.join(".github/workflows/cross-platform.yml"))
         .expect(".github/workflows/cross-platform.yml should be readable");
@@ -1245,8 +1200,8 @@ fn xplat_exclusion_list_matches_pinned_record() {
     let gate = fs::read_to_string(root.join("scripts/ci-direct-vs-proxy.py"))
         .expect("scripts/ci-direct-vs-proxy.py should be readable");
     assert!(
-        gate.contains("Known residual"),
-        "gate script should keep documenting the KAT-only residual scope"
+        gate.contains("Known residual") && gate.contains("red proxied only"),
+        "gate script should keep naming what it does not see"
     );
 }
 
@@ -1778,14 +1733,14 @@ fn legacy_per_function_rpcs_have_documented_retention() {
 
 #[test]
 fn ci_runs_pinned_shellcheck_over_all_scripts() {
-    // W1-L17-12: a CI job runs the mise-pinned shellcheck (0.11.0) over
+    // W1-L17-12: a CI job runs the mise-pinned shellcheck (0.12.0) over
     // every scripts/**/*.sh; failures block CI. The step enumerates via
     // find so newly added scripts are covered without a workflow edit.
     let root = workspace_root();
     let mise = fs::read_to_string(root.join("mise.toml")).expect("mise.toml should be readable");
     assert!(
-        mise.contains("shellcheck = \"0.11.0\""),
-        "mise.toml should pin shellcheck 0.11.0 (single version everywhere)"
+        mise.contains("shellcheck = \"0.12.0\""),
+        "mise.toml should pin shellcheck 0.12.0 (single version everywhere)"
     );
     let ci_workflow = fs::read_to_string(root.join(".github/workflows/ci.yml"))
         .expect(".github/workflows/ci.yml should be readable");
@@ -1795,8 +1750,8 @@ fn ci_runs_pinned_shellcheck_over_all_scripts() {
     );
     let install = workflow_step_body(&ci_workflow, "Install shellcheck (pinned)");
     assert!(
-        install.contains("0.11.0") && install.contains("sha256sum"),
-        "shellcheck install step should pin 0.11.0 with hash verification"
+        install.contains("0.12.0") && install.contains("sha256sum"),
+        "shellcheck install step should pin 0.12.0 with hash verification"
     );
     let run = workflow_step_body(&ci_workflow, "shellcheck all scripts");
     assert!(
@@ -2285,7 +2240,7 @@ fn packaging_workflows_reject_test_mechanism_params_cfg() {
 /// The scan walks `crates/server/src/server/`, discovers every
 /// `parse_mechanism(` call site (excluding the definition, test sources,
 /// and `cfg(test)` tails), and asserts: (1) the `grpc_service/` sites
-/// equal the R13 21-site expectation exactly — a new handler calling
+/// equal the R13 22-site expectation exactly — a new handler calling
 /// `parse_mechanism` fails here until wired; (2) each wired site invokes
 /// `validate_mechanism_transport(` after the parse and before
 /// `remap_mechanism_handles(` — the validated-newtype handoff feeding
@@ -2302,10 +2257,11 @@ fn packaging_workflows_reject_test_mechanism_params_cfg() {
 /// consumed every R13 marker (direct insertions plus the wrap funnel).
 #[test]
 fn every_parse_mechanism_site_validates_transport_before_backend() {
-    // The R13 21-site expectation: (grpc_service/-relative file, anchor
+    // The R13 22-site expectation: (grpc_service/-relative file, anchor
     // count). A new parse_mechanism caller changes this map and fails
     // until wired + listed.
     const WIRE_SITES: &[(&str, usize)] = &[
+        ("message_crypto/classic.rs", 1),
         ("message_crypto/mod.rs", 4),
         ("digest_cipher/digest.rs", 1),
         ("digest_cipher/cipher.rs", 2),

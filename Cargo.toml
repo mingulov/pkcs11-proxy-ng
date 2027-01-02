@@ -15,7 +15,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 # The code needs Rust 1.88 (let-chains), and current dependencies need 1.89
 # (uuid 1.30). Raise this when a dependency update needs it, and say so in

@@ -13,8 +13,9 @@ use super::{
 use crate::secret_boundary::{secret_to_plain, secret_to_plain_string};
 use pkcs11_proxy_ng_types::{
     AesCmacKeyDerivationParams, CkAttribute, CkAttributeType, CkAttributeValue, CkKdf, CkMechanism,
-    CkMechanismType, CkObjectHandle, CkRv, CmsSigParams, DilithiumParams, EciesParams,
-    HdKeyDeriveParams, Ike1ExtendedDeriveParams, Ike1PrfDeriveParams, Ike2PrfPlusDeriveParams,
+    CkMechanismType, CkObjectHandle, CkRv, CmsSigParams, DilithiumParams, DsaParameterGenParams,
+    EciesParams, HdKeyDeriveParams, Ike1ExtendedDeriveParams, Ike1PrfDeriveParams,
+    Ike2PrfMultiKeyDeriveParams, Ike2PrfPlusDeriveParams, Ike2PrfResumeDeriveParams,
     IkePrfDeriveParams, KipParams, KyberParams, OtpParam, OtpParams, PointerArray, PointerBytes,
     PrfDataParam, SecretBytes, SkipjackPrivateWrapParams, SkipjackRelayxParams, Sp800108DerivedKey,
     Sp800108FeedbackKdfParams, Sp800108KdfParams, VendorObjectExtractParams,
@@ -215,6 +216,128 @@ impl FromWire<v1_proto::Ike2PrfPlusDeriveParams> for Ike2PrfPlusDeriveParams {
             has_seed_key: p.has_seed_key,
             seed_key_handle: CkObjectHandle(p.seed_key_handle),
             seed_data_presence: pointer_from_wire(&p.seed_data, p.seed_data_null_len, version)?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// IKE/IPSec, PKCS#11 3.3 draft: multi key and resume
+// ---------------------------------------------------------------------------
+
+impl From<&Ike2PrfMultiKeyDeriveParams> for v1_proto::Ike2PrfMultiKeyDeriveParams {
+    fn from(p: &Ike2PrfMultiKeyDeriveParams) -> Self {
+        // v0-shaped: no NULL envelopes.
+        let mut wire = p.to_wire_v1();
+        wire.ni_null_len = None;
+        wire.nr_null_len = None;
+        wire.key_handles_null_count = None;
+        wire
+    }
+}
+
+impl ToWireV1<v1_proto::Ike2PrfMultiKeyDeriveParams> for Ike2PrfMultiKeyDeriveParams {
+    fn to_wire_v1(&self) -> v1_proto::Ike2PrfMultiKeyDeriveParams {
+        let (ni, ni_null_len) = pointer_to_wire(&self.ni_presence);
+        let (nr, nr_null_len) = pointer_to_wire(&self.nr_presence);
+        let (key_handles, key_handles_null_count) = match &self.key_handles_presence {
+            PointerArray::Present(keys) => (keys.iter().map(|key| key.0).collect(), None),
+            PointerArray::Null { declared_count } => (Vec::new(), Some(*declared_count)),
+        };
+        v1_proto::Ike2PrfMultiKeyDeriveParams {
+            prf_mechanism: self.prf_mechanism.0,
+            prf_plus: self.prf_plus,
+            ni,
+            nr,
+            key_handles,
+            ni_null_len,
+            nr_null_len,
+            key_handles_null_count,
+        }
+    }
+}
+
+impl FromWire<v1_proto::Ike2PrfMultiKeyDeriveParams> for Ike2PrfMultiKeyDeriveParams {
+    fn from_wire(p: &v1_proto::Ike2PrfMultiKeyDeriveParams, version: u32) -> Result<Self, CkRv> {
+        Ok(Self {
+            prf_mechanism: CkMechanismType(p.prf_mechanism),
+            prf_plus: p.prf_plus,
+            ni_presence: pointer_from_wire(&p.ni, p.ni_null_len, version)?,
+            nr_presence: pointer_from_wire(&p.nr, p.nr_null_len, version)?,
+            key_handles_presence: pointer_array_from_wire(
+                &p.key_handles,
+                p.key_handles_null_count,
+                version,
+                |key| Ok(CkObjectHandle(*key)),
+            )?,
+        })
+    }
+}
+
+impl From<&Ike2PrfResumeDeriveParams> for v1_proto::Ike2PrfResumeDeriveParams {
+    fn from(p: &Ike2PrfResumeDeriveParams) -> Self {
+        // v0-shaped: no NULL envelopes.
+        let mut wire = p.to_wire_v1();
+        wire.ni_null_len = None;
+        wire.nr_null_len = None;
+        wire
+    }
+}
+
+impl ToWireV1<v1_proto::Ike2PrfResumeDeriveParams> for Ike2PrfResumeDeriveParams {
+    fn to_wire_v1(&self) -> v1_proto::Ike2PrfResumeDeriveParams {
+        let (ni, ni_null_len) = pointer_to_wire(&self.ni_presence);
+        let (nr, nr_null_len) = pointer_to_wire(&self.nr_presence);
+        v1_proto::Ike2PrfResumeDeriveParams {
+            prf_mechanism: self.prf_mechanism.0,
+            ni,
+            nr,
+            ni_null_len,
+            nr_null_len,
+        }
+    }
+}
+
+impl FromWire<v1_proto::Ike2PrfResumeDeriveParams> for Ike2PrfResumeDeriveParams {
+    fn from_wire(p: &v1_proto::Ike2PrfResumeDeriveParams, version: u32) -> Result<Self, CkRv> {
+        Ok(Self {
+            prf_mechanism: CkMechanismType(p.prf_mechanism),
+            ni_presence: pointer_from_wire(&p.ni, p.ni_null_len, version)?,
+            nr_presence: pointer_from_wire(&p.nr, p.nr_null_len, version)?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DSA domain parameter generation
+// ---------------------------------------------------------------------------
+
+impl From<&DsaParameterGenParams> for v1_proto::DsaParameterGenParams {
+    fn from(p: &DsaParameterGenParams) -> Self {
+        // v0-shaped: no NULL envelope.
+        let mut wire = p.to_wire_v1();
+        wire.seed_null_len = None;
+        wire
+    }
+}
+
+impl ToWireV1<v1_proto::DsaParameterGenParams> for DsaParameterGenParams {
+    fn to_wire_v1(&self) -> v1_proto::DsaParameterGenParams {
+        let (seed, seed_null_len) = pointer_to_wire(&self.seed_presence);
+        v1_proto::DsaParameterGenParams {
+            hash: self.hash.0,
+            seed,
+            index: self.index,
+            seed_null_len,
+        }
+    }
+}
+
+impl FromWire<v1_proto::DsaParameterGenParams> for DsaParameterGenParams {
+    fn from_wire(p: &v1_proto::DsaParameterGenParams, version: u32) -> Result<Self, CkRv> {
+        Ok(Self {
+            hash: CkMechanismType(p.hash),
+            seed_presence: pointer_from_wire(&p.seed, p.seed_null_len, version)?,
+            index: p.index,
         })
     }
 }

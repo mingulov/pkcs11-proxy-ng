@@ -5,7 +5,11 @@
 use std::ffi::CStr;
 
 use cryptoki_sys::*;
+use pkcs11_proxy_ng_types::otp_signature::rebase_otp_signature;
+use pkcs11_proxy_ng_types::shape_descriptors::ParamAbi;
 use pkcs11_proxy_ng_types::*;
+
+use crate::state;
 
 pub(crate) fn rv_ok() -> CK_RV {
     CkRv::OK.0 as CK_RV
@@ -457,9 +461,96 @@ unsafe fn byte_output_exact_with_input(
         0,
         0,
     ));
-    match result {
+    if let Ok(r) = &result
+        && r.ck_rv == CkRv::PENDING
+        && spec.buffer_present
+        && !spec.length_pointer_null
+    {
+        let capacity = spec.buffer_len as usize;
+        state::remember_async_output(h_session, function.name(), p_output, capacity);
+    }
+    match result.and_then(|r| address_otp_signature(h_session, function, r, p_output)) {
         Ok(r) => unsafe { write_exact_output(&spec, &r, p_output, pul_output_len) },
         Err(e) => rv_err(e),
+    }
+}
+
+/// The signature of a one-time password mechanism arrives with offsets for its
+/// pointers (issue #87). Make addresses in the caller's buffer of them. Every
+/// other result passes unchanged.
+fn address_otp_signature(
+    h_session: CK_SESSION_HANDLE,
+    function: ByteOutputFunction,
+    mut result: CkOutputBufferResult,
+    p_output: CK_BYTE_PTR,
+) -> CkResult<CkOutputBufferResult> {
+    if matches!(function, ByteOutputFunction::Sign | ByteOutputFunction::SignFinal)
+        && state::signs_one_time_password(h_session)
+        && let Some(signature) = &mut result.value
+    {
+        otp_offsets_to_pointers(signature, p_output)?;
+    }
+    Ok(result)
+}
+
+pub(crate) fn otp_offsets_to_pointers(
+    signature: &mut SecretBytes,
+    p_output: CK_BYTE_PTR,
+) -> CkResult<()> {
+    let abi = ParamAbi::native().ok_or(CkRv::DEVICE_ERROR)?;
+    let address = p_output.addr() as u64;
+    signature.expose_mut(|bytes| rebase_otp_signature(bytes, abi, 0, address))
+}
+
+#[cfg(test)]
+mod otp_signature_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_one_time_password_signature_gets_addresses() {
+        const SESSION: CK_SESSION_HANDLE = 0x0087_0087;
+        let (head, entry) = (size_of::<CK_OTP_SIGNATURE_INFO>(), size_of::<CK_OTP_PARAM>());
+        let mut caller = vec![0u8; head + entry + 6];
+        let native = |base: usize| {
+            let param = CK_OTP_PARAM {
+                type_: CK_OTP_VALUE,
+                pValue: std::ptr::without_provenance_mut(base + head + entry),
+                ulValueLen: 6,
+            };
+            let info = CK_OTP_SIGNATURE_INFO {
+                pParams: std::ptr::without_provenance_mut(base + head),
+                ulCount: 1,
+            };
+            let mut bytes = vec![0u8; head + entry];
+            // Safety: both structures fit; unaligned writes have no alignment rule.
+            unsafe {
+                bytes.as_mut_ptr().cast::<CK_OTP_SIGNATURE_INFO>().write_unaligned(info);
+                bytes.as_mut_ptr().add(head).cast::<CK_OTP_PARAM>().write_unaligned(param);
+            }
+            bytes.extend(b"755224");
+            bytes
+        };
+        let address = |function, bytes: &[u8], output: CK_BYTE_PTR| {
+            let result = CkOutputBufferResult {
+                ck_rv: CkRv::OK,
+                returned_len: Some(bytes.len() as u64),
+                value: Some(SecretBytes::copy_from_slice(bytes)),
+            };
+            address_otp_signature(SESSION, function, result, output)
+                .map(|result| result.value.unwrap().expose(<[u8]>::to_vec))
+        };
+        let (sent, output) = (native(0), caller.as_mut_ptr());
+        let expected = native(output.addr());
+
+        state::set_signs_one_time_password(SESSION, false);
+        assert_eq!(address(ByteOutputFunction::Sign, &sent, output).unwrap(), sent);
+        state::set_signs_one_time_password(SESSION, true);
+        assert_eq!(address(ByteOutputFunction::Sign, &sent, output).unwrap(), expected);
+        assert_eq!(address(ByteOutputFunction::SignFinal, &sent, output).unwrap(), expected);
+        assert_eq!(address(ByteOutputFunction::Encrypt, &sent, output).unwrap(), sent);
+        // An address instead of an offset must not reach the application.
+        assert_eq!(address(ByteOutputFunction::Sign, &expected, output), Err(CkRv::DEVICE_ERROR));
+        state::set_signs_one_time_password(SESSION, false);
     }
 }
 
@@ -624,24 +715,6 @@ pub(crate) unsafe fn message_parameter_roundtrip_spec(
         buffer_len: ul_parameter_len as u64,
         value: None,
     })
-}
-
-/// Sign/Verify message parameters are empty-only. Reject a positive length
-/// before touching the caller address, then preserve the two legal zero-length
-/// pointer classes in the shared roundtrip envelope.
-///
-/// # Safety
-///
-/// No caller memory is dereferenced — `p_parameter` is only null-tested
-/// (the shared spec constructor records presence/length without reading).
-pub(crate) unsafe fn empty_message_parameter_roundtrip_spec(
-    p_parameter: *mut ::std::ffi::c_void,
-    ul_parameter_len: CK_ULONG,
-) -> pkcs11_proxy_ng_types::CkResult<pkcs11_proxy_ng_types::CkParameterRoundtripSpec> {
-    if ul_parameter_len > 0 {
-        return Err(CkRv::MECHANISM_PARAM_INVALID);
-    }
-    unsafe { message_parameter_roundtrip_spec(p_parameter, ul_parameter_len) }
 }
 
 pub(crate) fn catch_panics<F>(f: F) -> CK_RV

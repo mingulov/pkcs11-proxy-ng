@@ -1757,6 +1757,100 @@ fn reconstruct_ike1_extended_derive() {
 // IKE2 PRF+ derive (S2 §8 "IKE")
 // ---------------------------------------------------------------------------
 
+/// The seed of a DSA parameter generation goes to the provider in the daemon's
+/// own memory and comes back from there.
+#[test]
+fn dsa_parameter_gen_seed_goes_in_and_out() {
+    use pkcs11_proxy_ng_types::DsaParameterGenParams;
+    let params = |seed_presence| {
+        CkMechanismParams::DsaParameterGen(DsaParameterGenParams {
+            hash: CkMechanismType::SHA256,
+            seed_presence,
+            index: 7,
+        })
+    };
+    let build = |seed_presence| {
+        mechanism_to_ffi(&validated_mechanism_for_tests(&CkMechanism {
+            mechanism_type: CkMechanismType::DSA_PROBABILISTIC_PARAMETER_GEN,
+            params: Some(params(seed_presence)),
+        }))
+        .unwrap()
+    };
+    let native = |ffi: &super::FfiMechanism| {
+        ffi.ck_mechanism().pParameter.cast::<cryptoki_sys::CK_DSA_PARAMETER_GEN_PARAM>()
+    };
+
+    let ffi = build(PointerBytes::present_copy(&[0; 4]));
+    let before = ffi.output_params();
+    assert!(ffi.output_params_equal(&before));
+    let mut s = unsafe { native(&ffi).read_unaligned() };
+    assert_eq!((s.hash as u64, s.ulIndex), (CkMechanismType::SHA256.0, 7));
+    assert_field("dsa/seed", s.pSeed, s.ulSeedLen, false, 4);
+    unsafe { std::ptr::copy_nonoverlapping([1u8, 2, 3, 4].as_ptr(), s.pSeed, 4) };
+    assert!(!ffi.output_params_equal(&before));
+    assert_eq!(ffi.output_params(), Some(params(PointerBytes::present_copy(&[1, 2, 3, 4]))));
+    // A provider may shorten the seed. A length over the buffer is not read.
+    for (length, seed) in [(3, &[1u8, 2, 3][..]), (99, &[1, 2, 3, 4])] {
+        s.ulSeedLen = length;
+        unsafe { native(&ffi).write_unaligned(s) };
+        assert_eq!(ffi.output_params(), Some(params(PointerBytes::present_copy(seed))));
+    }
+
+    let ffi = build(PointerBytes::null_len(32));
+    let s = unsafe { native(&ffi).read_unaligned() };
+    assert_field("dsa/seed", s.pSeed, s.ulSeedLen, true, 32);
+    assert_eq!(ffi.output_params(), None);
+}
+
+/// Issue #94: PKCS#11 3.3 draft shapes, including the array of key handles.
+#[test]
+fn reconstruct_ike2_draft_shapes() {
+    use pkcs11_proxy_ng_types::{Ike2PrfMultiKeyDeriveParams, Ike2PrfResumeDeriveParams};
+    let multi = |keys| {
+        CkMechanismParams::Ike2PrfMultiKeyDerive(Ike2PrfMultiKeyDeriveParams {
+            prf_mechanism: CkMechanismType(0x251),
+            prf_plus: true,
+            ni_presence: PointerBytes::present_copy(&[1, 2, 3]),
+            nr_presence: PointerBytes::null_len(4),
+            key_handles_presence: keys,
+        })
+    };
+    let convert_multi = |keys| {
+        mechanism_to_ffi(&validated_mechanism_for_tests(&CkMechanism {
+            mechanism_type: CkMechanismType::IKE2_PRF_MULTI_KEY_DERIVE,
+            params: Some(multi(keys)),
+        }))
+        .unwrap()
+    };
+    let ffi = convert_multi(PointerArray::present(vec![CkObjectHandle(7), CkObjectHandle(9)]));
+    let p = unsafe {
+        ffi.ck_mechanism().pParameter.cast::<super::FfiIke2PrfMultiKeyDeriveParams>().read()
+    };
+    assert_eq!((p.prf_mechanism as u64, p.b_prf_plus), (0x251, cryptoki_sys::CK_TRUE));
+    assert_field("ike2-multi/ni", p.p_ni, p.ul_ni_len, false, 3);
+    assert_field("ike2-multi/nr", p.p_nr, p.ul_nr_len, true, 4);
+    let keys = unsafe { std::slice::from_raw_parts(p.ph_sk, p.ul_num_keys as usize) };
+    assert_eq!(keys, [7, 9]);
+    let ffi = convert_multi(PointerArray::null_count(2));
+    let p = unsafe {
+        ffi.ck_mechanism().pParameter.cast::<super::FfiIke2PrfMultiKeyDeriveParams>().read()
+    };
+    let (ph_sk, count) = (p.ph_sk, p.ul_num_keys);
+    assert!(ph_sk.is_null() && count == 2);
+
+    let ffi = convert(
+        CkMechanismParams::Ike2PrfResumeDerive(Ike2PrfResumeDeriveParams {
+            prf_mechanism: CkMechanismType(0x251),
+            ni_presence: PointerBytes::present_copy(&[1, 2, 3]),
+            nr_presence: PointerBytes::present_copy(&[]),
+        }),
+        CkMechanismType::IKE2_PRF_RESUME_DERIVE,
+    );
+    let p: super::FfiIke2PrfResumeDeriveParams = param_struct(ffi);
+    assert_field("ike2-resume/ni", p.p_ni, p.ul_ni_len, false, 3);
+    assert_field("ike2-resume/nr", p.p_nr, p.ul_nr_len, false, 0);
+}
+
 fn ike2_prf_plus(seed: PointerBytes) -> CkMechanismParams {
     CkMechanismParams::Ike2PrfPlusDerive(Ike2PrfPlusDeriveParams {
         prf_mechanism: CkMechanismType::SHA_1_HMAC,

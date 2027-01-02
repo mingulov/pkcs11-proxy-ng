@@ -8,6 +8,7 @@ pub mod mechanism_official;
 pub mod mechanism_param_manifest;
 pub mod mechanism_registry;
 pub mod object;
+pub mod otp_signature;
 pub mod output;
 pub mod secret;
 pub mod session;
@@ -30,11 +31,12 @@ pub use mechanism::{
     CamelliaCbcEncryptDataParams, CamelliaCtrParams, CcmParams, CcmWrapParams, ChaCha20Params,
     CkGeneratorFunction, CkKdf, CkMechanism, CkMechanismFlags, CkMechanismInfo, CkMechanismParams,
     CkMechanismType, CkMgf, CkOaepSource, CkPbkdf2Prf, CkPbkdf2SaltSource, CmsSigParams,
-    DesCbcEncryptDataParams, DilithiumParams, Ecdh1DeriveParams, Ecdh2DeriveParams,
-    EcdhAesKeyWrapParams, EciesParams, EcmqvDeriveParams, EddsaParams, ExtractParams,
-    FixedPointerBytes, FlatParams, GcmParams, GcmWrapParams, Gostr3410DeriveParams,
+    DesCbcEncryptDataParams, DilithiumParams, DsaParameterGenParams, Ecdh1DeriveParams,
+    Ecdh2DeriveParams, EcdhAesKeyWrapParams, EciesParams, EcmqvDeriveParams, EddsaParams,
+    ExtractParams, FixedPointerBytes, FlatParams, GcmParams, GcmWrapParams, Gostr3410DeriveParams,
     Gostr3410KeyWrapParams, HdKeyDeriveParams, HkdfParams, Ike1ExtendedDeriveParams,
-    Ike1PrfDeriveParams, Ike2PrfPlusDeriveParams, IkePrfDeriveParams, IvParams, KeaDeriveParams,
+    Ike1PrfDeriveParams, Ike2PrfMultiKeyDeriveParams, Ike2PrfPlusDeriveParams,
+    Ike2PrfResumeDeriveParams, IkePrfDeriveParams, IvParams, KeaDeriveParams,
     KeyDerivationStringData, KeyWrapSetOaepParams, KipParams, KmacParams, KyberParams,
     MECHANISM_PARAMETER_TRANSPORT_VERSION, MacGeneralParams, MuGenParams, ObjectHandleParam,
     OtpParam, OtpParams, OutputPointerBytes, PbeParams, Pkcs5Pbkd2Params, PointerArray,

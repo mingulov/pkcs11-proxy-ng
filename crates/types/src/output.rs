@@ -118,6 +118,32 @@ pub enum ByteOutputFunction {
     GetOperationState = 18,
 }
 
+impl ByteOutputFunction {
+    /// The name of the PKCS#11 function, as `C_AsyncComplete` takes it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Sign => "C_Sign",
+            Self::SignFinal => "C_SignFinal",
+            Self::SignRecover => "C_SignRecover",
+            Self::VerifyRecover => "C_VerifyRecover",
+            Self::Digest => "C_Digest",
+            Self::DigestFinal => "C_DigestFinal",
+            Self::Encrypt => "C_Encrypt",
+            Self::EncryptUpdate => "C_EncryptUpdate",
+            Self::EncryptFinal => "C_EncryptFinal",
+            Self::Decrypt => "C_Decrypt",
+            Self::DecryptUpdate => "C_DecryptUpdate",
+            Self::DecryptFinal => "C_DecryptFinal",
+            Self::DigestEncryptUpdate => "C_DigestEncryptUpdate",
+            Self::DecryptDigestUpdate => "C_DecryptDigestUpdate",
+            Self::SignEncryptUpdate => "C_SignEncryptUpdate",
+            Self::DecryptVerifyUpdate => "C_DecryptVerifyUpdate",
+            Self::WrapKey => "C_WrapKey",
+            Self::GetOperationState => "C_GetOperationState",
+        }
+    }
+}
+
 impl TryFrom<u32> for ByteOutputFunction {
     type Error = ();
 

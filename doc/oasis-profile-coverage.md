@@ -7,6 +7,25 @@ reader limits were updated on 2026-09-22. For release support and
 current validation limits, see the [support matrix](release/beta-support-matrix.md)
 and [candidate notes](release/current.md).
 
+## Reading the May 2026 inventory
+
+Use [PKCS #11 Specification Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/os/pkcs11-spec-v3.2-os.html) and
+[PKCS #11 Profiles Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/os/pkcs11-profiles-v3.2-os.html) for the
+OASIS Standards approved on 3 June 2026. The inventory predates that approval.
+The [published 3.2 function list](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/published/3-02/pkcs11f.h)
+has no `C_DigestXof*` entries. The six entries below come from work on a
+later interface. Their absence does not count against v3.2 conformance.
+
+By 18 November 2026, the [working header](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/headers/pkcs11t.h)
+listed identifiers for the six KMAC, external μ and SHAKE names discussed
+below. An allocation in a working header does not change the v3.2 registry.
+From v0.4.1 the proxy supports the KMAC and external μ mechanisms of that
+draft, but not SHAKE, as described below.
+
+The inventory counts three interface versions. The current shim also
+handles a backend that offers 3.1, using the 3.0 table layout with a 3.1
+version field. See the [interface selection test](../crates/shim/src/tests/interface.rs).
+
 ## Snapshot boundary
 
 The dated inventory compared external OASIS Markdown and published headers
@@ -33,11 +52,11 @@ invent missing values or extend standard function-list layouts.
 | CK_FUNCTION_LIST / 3.0 / 3.2 function fields represented by `cryptoki-sys` | 104 |
 | Represented functions with local test citations | 104 |
 | Standard `PKCS 11` interface catalog entries tracked | 3 |
-| Modeled mechanism parameter shapes | 79 |
+| Modeled mechanism parameter shapes | 82 |
 | Spec mechanism parameter structs tracked | 64 |
 | Message parameter shapes | 3 |
 | Intentional MockBackend inherited trait defaults | 2 (`C_GetFunctionStatus`, `C_CancelFunction`) |
-| Spec functions not exposed by current function-list tables | 6 (`C_DigestXof*`) |
+| Working-text functions outside the published 3.2 table | 6 (`C_DigestXof*`) |
 | Official published mechanism values | 463 |
 | Rust generated official mechanism values checked | 463 |
 | Spec mechanism names found in Markdown | 366 |
@@ -89,11 +108,10 @@ the working digest spec, all published `pkcs11f.h` headers checked, and the
 local function-list field table. The rows cite both the generated inventory
 guard and an ignored loaded-shim export-surface test proving the shim does not
 publish out-of-band `C_DigestXof*` symbols while preserving the standard
-`C_GetFunctionList` export. This records the OASIS source inconsistency as a
-deliberate ABI choice rather than a missing shim/server path.
+`C_GetFunctionList` export. The inventory compares sources from different stages of standardization.
 
-The interface matrix tracks the standard `PKCS 11` interfaces returned by the
-shim catalog: 2.40 (`CK_FUNCTION_LIST`), 3.0 (`CK_FUNCTION_LIST_3_0`), and 3.2
+The historical matrix recorded the following `PKCS 11` interfaces in the
+shim catalog at that time: 2.40 (`CK_FUNCTION_LIST`), 3.0 (`CK_FUNCTION_LIST_3_0`), and 3.2
 (`CK_FUNCTION_LIST_3_2`). It cites the OASIS `CK_INTERFACE` and
 `C_GetInterface*` spec sections plus loaded shim tests proving catalog order,
 version selection, and the default 3.2 interface. The generated interface rows
@@ -144,7 +162,7 @@ Begin/Next rows additionally cite ignored loaded-shim C ABI tests:
 Encrypt/Decrypt GCM parameters and all outer pointer classes through the 3.2
 function list, while
 `loaded_shim_sign_verify_message_preserves_empty_parameter_classes_once_per_call`
-covers the distinct empty-only Sign/Verify contract.
+covers empty Sign/Verify parameters.
 
 The mechanism parameter-shape matrix compares every `CkMechanismParams` enum
 variant against the Rust parameter struct, OASIS `CK_*PARAMS` source evidence,
@@ -249,28 +267,34 @@ covers `CK_GCM_MESSAGE_PARAMS`, `CK_CCM_MESSAGE_PARAMS`, and
 `CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS`, including proto fields, backend FFI
 message conversion, shape-bound shim reads, and the bounded Encrypt writeback
 path. These three shapes are modelled only for Encrypt/Decrypt: Encrypt is
-output-capable, Decrypt is input-only, and Sign/Verify parameters are
-empty-only. A materialized non-NULL/nonzero unmodelled message parameter
-travels as versioned opaque bytes once the daemon advertises transport
-capability 1 or later — but only for byte-buffer registry shapes (and
-empty inits for registry-declared parameterless mechanisms): the shim
-and client forward the exact caller bytes with the declared length,
-and the daemon reconstructs the native parameter from those bytes.
-Anything else (pointer-struct shapes such as `CK_CHACHA20_PARAMS`,
-scalar-struct shapes, mixed-layout shapes such as `gcm_compat`, and
-unknown layouts) is refused with `CKR_MECHANISM_PARAM_INVALID` at init
-time, including for empty inits, since an install that can never
-complete must never start (issue #37: opaque struct images embed stale
-client addresses and segfaulted the daemon). Against a daemon without
-the advertisement the legacy encoding still fails closed, and
-classic-path (`CK_MECHANISM`) unmodelled parameters are unchanged. The
+output-capable and Decrypt is input-only.
+
+For Encrypt/Decrypt with other mechanisms, a parameter whose registry shape is
+a byte buffer, such as an IV, travels as versioned opaque bytes: the daemon
+reconstructs the native parameter from the exact caller bytes. A parameter
+whose registry shape is a structure, such as `CK_AES_CTR_PARAMS` or
+`CK_CHACHA20_PARAMS`, travels as a typed mechanism, as in the classic call
+(issue #89). Its bytes never travel opaque: they can hold client addresses
+(issue #37). Sign/Verify parameters always travel as a typed mechanism. The
+typed form is for the init and for each message. The daemon checks that it
+belongs to the mechanism of the init, checks it against the policy, and
+translates the handles in it. The provider reads a structure that the daemon
+builds for the call; what it writes there is not returned.
+
+`CKR_MECHANISM_PARAM_INVALID` is the answer for a mechanism without a registry
+shape, for a structure of a wrong size that has pointers, and for
+`CK_GCM_PARAMS` and `CK_CCM_PARAMS`, because these mechanisms have a message
+structure of their own. It is also the answer if the daemon does not advertise
+transport capability 1, and if shim or daemon is older than 0.4.1 and the
+parameter of a message is a structure. Classic-path (`CK_MECHANISM`) unmodelled
+parameters are unchanged. The
 cited MockBackend exact-path tests cover
 synthetic cipher output and
 structured GCM, CCM, and Salsa/ChaCha Encrypt writeback without implying
 structured Sign/Verify or Decrypt writeback.
 
 The working Markdown also names six mechanism tokens that do not have numeric
-`CKM_*` values in the external OASIS published v2.40, v3.0, v3.1, or v3.2
+`CKM_*` values in the OASIS published v2.40, v3.0, v3.1, or v3.2
 headers: `CKM_KMAC128`, `CKM_KMAC256`, `CKM_ML_DSA_EXTERNAL_MU`,
 `CKM_ML_DSA_EXTERNAL_MU_GEN`, `CKM_SHAKE_128`, and `CKM_SHAKE_256`. These are
 tracked as explicit mechanism gaps with the generated reason
@@ -279,9 +303,28 @@ only advertise mechanisms that have a concrete `CK_MECHANISM_TYPE` value. Their
 matrix rows also carry `local_numeric_decision.policy =
 do_not_assign_project_local_ckm_values_for_working_spec_names`, so future
 readers can see that the project is deliberately waiting for published OASIS
-values instead of assigning local numbers that could collide later. These
-rows are intentional `mechanism_params_default.toml` omissions under the
-AGENTS.md §12 exception.
+values instead of assigning local numbers that could collide later.
+
+The OASIS PKCS#11 3.3 working draft gives numbers to some of these names, and
+to two more IKEv2 mechanisms. The default registry uses the draft's numbers.
+They are OASIS's numbers, not the project's, but they can change until 3.3 is
+published:
+
+| Mechanism | Draft value | Parameter |
+|---|---|---|
+| `CKM_KMAC128` | `0x1E` | `CK_KMAC_PARAMS` |
+| `CKM_KMAC256` | `0x22` | `CK_KMAC_PARAMS` |
+| `CKM_IKE2_PRF_MULTI_KEY_DERIVE` | `0x54` | `CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS` |
+| `CKM_IKE2_PRF_RESUME_DERIVE` | `0x55` | `CK_IKE2_PRF_RESUME_DERIVE_PARAMS` |
+| `CKM_ML_DSA_EXTERNAL_MU_GEN` | `0x403B` | `CK_MU_GEN_PARAMS` |
+| `CKM_ML_DSA_EXTERNAL_MU` | `0x403C` | none, or `CK_SIGN_ADDITIONAL_CONTEXT` |
+
+If a provider uses one of these numbers for something else, exclude or rebind
+it in the daemon's registry file. The draft also numbers `CKM_SHAKE_128` (`0x2F`)
+and `CKM_SHAKE_256` (`0x35`). They go with the `C_DigestXof*` functions, which the
+shim does not have, so they stay intentional `mechanism_params_default.toml`
+omissions under the AGENTS.md §12 exception. So do the composite signature and
+KEM mechanisms of the draft (`CKM_COMP_*`), whose parameters are not modeled.
 
 The inverse discrepancy is also explicit: 119 mechanism names or aliases have
 published OASIS header values but are not named by the external working
@@ -332,15 +375,14 @@ mock nonzero flags and supported operations.
 
 ## Interfaces and intentional omissions
 
-The shim exposes standard `PKCS 11` interface catalogs for 2.40, 3.0, and 3.2.
+The May inventory covered `PKCS 11` interface versions 2.40, 3.0 and 3.2.
 `C_GetFunctionList`, `C_GetInterfaceList`, and `C_GetInterface` are local
 shim entry points and do not need RPCs. Loaded-shim tests check catalog order
 and version selection.
 
 The six `C_DigestXof*` functions appear in working specification text but
 have no fields in the published function lists or the `cryptoki-sys` layouts
-used here. They remain explicit gaps; the shim adds neither private exports
-nor custom function-list fields.
+used in that snapshot. The shim keeps the published v3.2 layout intact.
 
 `MockBackend` inherits `CKR_FUNCTION_NOT_PARALLEL` defaults for
 `C_GetFunctionStatus` and `C_CancelFunction`. It does not simulate legacy
@@ -349,15 +391,18 @@ parallel execution.
 The following are intentional omissions from the default mechanism registry
 under [the contributor rules](../AGENTS.md#12-mechanism-parameter-rules):
 
-- Working-spec names without published numeric values:
-  `CKM_KMAC128`, `CKM_KMAC256`, `CKM_ML_DSA_EXTERNAL_MU`,
-  `CKM_ML_DSA_EXTERNAL_MU_GEN`, `CKM_SHAKE_128`, and `CKM_SHAKE_256`.
-  They receive no project-local mechanism numbers.
+- Mechanisms of the 3.3 working draft that the proxy does not support:
+  `CKM_SHAKE_128`, `CKM_SHAKE_256` and `CKM_COMP_*`. No name gets a
+  project-local number.
 - `CK_CMS_SIG_PARAMS`, `CK_X3DH_*`, and `CK_X2RATCHET_*` parameter
   shapes whose caller pointers have no usable length bounds. Their typed
   transport/FFI representations do not make a generic C pointer read safe.
   Direct parameterized shim calls are rejected with
   `CKR_MECHANISM_PARAM_INVALID`.
+- `CKM_TLS10_MAC_SERVER` and `CKM_TLS10_MAC_CLIENT`. The headers give them a
+  number, but the specification does not say which parameter they take. If your
+  provider takes `CK_TLS_MAC_PARAMS`, bind them to the shape `tls_mac` in the
+  daemon's registry file.
 - Raw and vendor transport-only variants without a safe backend ABI mapping.
   Backend conversion rejects these with `CKR_MECHANISM_PARAM_INVALID`.
 
@@ -380,15 +425,13 @@ provider operations. Missing or stale test citations are reported explicitly.
 
 Message parameters are separate from `CK_MECHANISM` parameters. The modeled
 GCM, CCM, and Salsa/ChaCha message shapes apply to Encrypt/Decrypt. Encrypt
-can write parameters back; Decrypt is input-only. Sign/Verify accept empty
-parameters only. An unmodeled non-NULL, nonempty message parameter travels as
-versioned opaque bytes once the daemon advertises transport capability 1 or
-later (exact caller bytes with the declared length; the daemon owns
-reconstruction) — restricted to byte-buffer registry shapes; struct,
-scalar-struct, mixed-layout, and unknown shapes are refused with
-`CKR_MECHANISM_PARAM_INVALID` (issue #37); without the advertisement
-the legacy encoding is still rejected, and classic-path unmodeled
-parameters are unchanged.
+can write parameters back; Decrypt is input-only. Plain bytes, such as an IV,
+travel as versioned opaque bytes. Every other parameter is the structure of the
+classic call, for example `CK_AES_CTR_PARAMS`, and travels as a typed mechanism
+(issue #89). The section on message-operation parameter structs above says what is
+refused.
+`message_calls_give_the_provider_the_structure_of_the_classic_call` compares what
+a provider reads with and without the proxy for all 12 calls.
 
 The tables below describe the recorded test coverage. **Full** means the
 function had an implementation and tests across its applicable layers; it
@@ -403,7 +446,7 @@ including nonblocking-only native slot waits, are in the
 | Area | Functions | Coverage Level | Test Location |
 |------|-----------|---------------|---------------|
 | General | C_Initialize, C_Finalize, C_GetInfo, C_GetFunctionList | Full (including C_Initialize/C_Finalize reserved-pointer validation) | shim ABI tests, integration tests |
-| Interface | C_GetInterfaceList, C_GetInterface | Full (2.40, 3.0, 3.2) | shim interface catalog tests |
+| Interface | C_GetInterfaceList, C_GetInterface | May inventory (2.40, 3.0, 3.2) | shim interface catalog tests |
 | Slot/Token | C_GetSlotList, C_GetSlotInfo, C_GetTokenInfo, C_GetMechanismList, C_GetMechanismInfo, C_WaitForSlotEvent | Represented (including C ABI reserved-pointer validation, MockBackend blocking/nonblocking slot-event queue semantics, finalize/init slot-event lifecycle cleanup, and loaded-shim nonblocking lifecycle dispatch) | integration tests, provider matrix, MockBackend tests |
 | Session | C_OpenSession, C_CloseSession, C_CloseAllSessions, C_GetSessionInfo | Full | integration tests, concurrency tests |
 | Login/Auth | C_Login, C_Logout, C_InitToken, C_InitPIN, C_SetPIN | Full | integration tests, auth matrix |
@@ -453,7 +496,7 @@ including nonblocking-only native slot waits, are in the
 | KEM | C_DecapsulateKey | Full | Proxied, no output buffer semantics (returns key handle only). |
 | Authenticated Wrap | C_WrapKeyAuthenticated | Full (exact output) | output_semantics tests. Uses ParameterOutputExact RPC. |
 | Authenticated Wrap | C_UnwrapKeyAuthenticated | Full | Proxied, no output buffer semantics (returns key handle). |
-| Async | C_AsyncComplete, C_AsyncGetID, C_AsyncJoin | Full proxy path; deterministic MockBackend coverage | 3.2 interface; provider behavior depends on backend support |
+| Async | C_AsyncComplete, C_AsyncGetID, C_AsyncJoin | C_AsyncComplete for calls that return bytes; the other two are refused | 3.2 interface; needs a provider with asynchronous sessions |
 | Validation | C_GetSessionValidationFlags | Full proxy path; deterministic MockBackend coverage | 3.2 interface; provider behavior depends on backend support |
 | Signature Verify | C_VerifySignatureInit, C_VerifySignature, C_VerifySignatureUpdate, C_VerifySignatureFinal | Full | 3.2 interface, proxied. No output buffer semantics. |
 
@@ -463,7 +506,7 @@ including nonblocking-only native slot waits, are in the
 
 Mechanism parameter modeling is maintained in:
 
-- `crates/types/src/mechanism.rs` (`CkMechanismParams`, currently 79 variants);
+- `crates/types/src/mechanism.rs` (`CkMechanismParams`, currently 82 variants);
 - `crates/proto/src/convert/message_params.rs` (three message-operation
   parameter shapes);
 - `crates/proto/proto/pkcs11-proxy-ng/v1/mechanism_params.proto`;

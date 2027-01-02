@@ -408,6 +408,8 @@ impl FfiBackend {
         if self.lifecycle.current_generation() != generation {
             return Err(CkRv::SESSION_HANDLE_INVALID);
         }
+        // A new operation: the provider is done with the previous one.
+        self.retire_async_family(session, family);
         // Keep the mechanism's backing memory alive in this family's slot.
         self.mech_cache.insert((session.0, family), ffi_mech);
         self.last_init_family.insert(session.0, family);
@@ -437,6 +439,8 @@ impl FfiBackend {
         if self.lifecycle.current_generation() != generation {
             return Err(CkRv::SESSION_HANDLE_INVALID);
         }
+        // A new operation: the provider is done with the previous one.
+        self.retire_async_family(session, family);
         // Keep the mechanism's backing memory alive in this family's slot.
         self.mech_cache.insert((session.0, family), ffi_mech);
         self.last_init_family.insert(session.0, family);
@@ -451,6 +455,30 @@ impl FfiBackend {
     /// observable behavior where cancel emptied the whole cache.
     pub(super) fn drop_mech_cache_family(&self, session: CkSessionHandle, family: OperationFamily) {
         self.mech_cache.remove(&(session.0, family));
+        self.retire_async_family(session, family);
+    }
+
+    /// Whether the session's last successful `C_SignInit` was for a one-time
+    /// password mechanism.
+    pub(super) fn signs_one_time_password(&self, session: CkSessionHandle) -> bool {
+        self.mech_cache
+            .get(&(session.0, OperationFamily::Sign))
+            .is_some_and(|mechanism| mechanism.signs_one_time_password())
+    }
+
+    /// The signature was returned, so the operation is over.
+    pub(super) fn end_one_time_password(&self, session: CkSessionHandle) {
+        self.mech_cache.remove(&(session.0, OperationFamily::Sign));
+    }
+
+    /// The saved state of a one-time password operation would not say that its
+    /// signature has pointers, and a later `C_Sign` would send addresses of the
+    /// daemon to the client.
+    pub(super) fn check_state_saveable(&self, session: CkSessionHandle) -> CkResult<()> {
+        if self.signs_one_time_password(session) {
+            return Err(CkRv::STATE_UNSAVEABLE);
+        }
+        Ok(())
     }
 
     /// Drop every cached mechanism of the given session, plus its last-Init
@@ -458,6 +486,7 @@ impl FfiBackend {
     /// O(families), no full-cache scan (W1-L13-16).
     pub(super) fn drop_mech_cache_session(&self, session: CkSessionHandle) {
         Self::evict_session_mech_entries(&self.mech_cache, &self.last_init_family, session.0);
+        self.async_calls.remove(&session.0);
     }
 
     /// Evict one session's mechanism-cache entries: every family slot
@@ -511,6 +540,7 @@ impl FfiBackend {
         lifetimes: &mut super::object_lifetime::ObjectLifetimeEntries,
     ) {
         self.mech_cache.clear();
+        self.async_calls.clear();
         self.last_init_family.clear();
         self.session_slot_map.clear();
         self.slot_sessions.clear();
@@ -594,6 +624,18 @@ impl FfiBackend {
     where
         F: FnOnce(*mut cryptoki_sys::CK_BYTE, *mut cryptoki_sys::CK_ULONG) -> cryptoki_sys::CK_RV,
     {
+        let (mut bytes, mut length) = Self::prepare_exact_output(spec)?;
+        let output = if spec.buffer_present { bytes.as_mut_ptr() } else { std::ptr::null_mut() };
+        let length_pointer =
+            if spec.length_pointer_null { std::ptr::null_mut() } else { &mut length };
+        let rv = CkRv(call(output, length_pointer) as u64);
+        Ok(Self::exact_output_result(spec, rv, length, &bytes))
+    }
+
+    /// The buffer and the length that the caller declared.
+    pub(super) fn prepare_exact_output(
+        spec: &CkOutputBufferSpec,
+    ) -> CkResult<(OutputBuffer, cryptoki_sys::CK_ULONG)> {
         // Preparation is complete before invoking the FnOnce. A resource limit
         // must never change the caller's native capacity.
         let capacity = if spec.buffer_present && !spec.length_pointer_null {
@@ -612,16 +654,21 @@ impl FfiBackend {
         } else {
             0
         };
-        let mut length = if spec.buffer_present && !spec.length_pointer_null {
+        let length = if spec.buffer_present && !spec.length_pointer_null {
             cryptoki_sys::CK_ULONG::try_from(spec.buffer_len).map_err(|_| CkRv::HOST_MEMORY)?
         } else {
             0
         };
-        let mut bytes = OutputBuffer::new(capacity)?;
-        let output = if spec.buffer_present { bytes.as_mut_ptr() } else { std::ptr::null_mut() };
-        let length_pointer =
-            if spec.length_pointer_null { std::ptr::null_mut() } else { &mut length };
-        let rv = CkRv(call(output, length_pointer) as u64);
+        Ok((OutputBuffer::new(capacity)?, length))
+    }
+
+    /// What the client can observe of one native call.
+    pub(super) fn exact_output_result(
+        spec: &CkOutputBufferSpec,
+        rv: CkRv,
+        length: cryptoki_sys::CK_ULONG,
+        bytes: &OutputBuffer,
+    ) -> CkOutputBufferResult {
         // In/out cells are initialized. Query cells are output-only: OK defines
         // the length, otherwise only a changed initialized value proves a store.
         // An error store of zero and no store remain observationally ambiguous.
@@ -631,13 +678,13 @@ impl FfiBackend {
         let value = if rv == CkRv::OK
             && !spec.length_pointer_null
             && spec.buffer_present
-            && (length as u64) <= capacity as u64
+            && (length as u64) <= spec.buffer_len
         {
-            Some(bytes.into_vec(length as usize))
+            Some(bytes.copy(length as usize))
         } else {
             None
         };
-        Ok(CkOutputBufferResult { ck_rv: rv, returned_len, value: value.map(SecretBytes::new) })
+        CkOutputBufferResult { ck_rv: rv, returned_len, value: value.map(SecretBytes::new) }
     }
 
     /// Resolve a function pointer then call `single_call_bytes_exact`.
@@ -1376,11 +1423,9 @@ mod output_cap_tests {
 
     #[test]
     fn q16_pending_native_return_maps_to_plain_error_envelope() {
-        // Q16 box 3: ordinary exact-output helpers have no PENDING
-        // branch. A native CKR_PENDING return maps to a plain error
-        // envelope (verbatim RV, no output value); the local frame
-        // buffers drop with the call — nothing is retained for a later
-        // completion poll.
+        // Q16 box 3: in an ordinary session a native CKR_PENDING maps to a
+        // plain error envelope (verbatim RV, no output value). Asynchronous
+        // sessions keep the buffers: see `call_session_bytes_exact`.
         let domain = super::super::native_domain::LifecycleDomain::new();
         domain.open_for_tests();
         let admission = domain.admit_ordinary().expect("test domain admits");

@@ -4,6 +4,7 @@
 //! auditability), plus the shared raw-parameter utilities.
 
 use super::*;
+use pkcs11_proxy_ng_proto::convert::message_params::classic_salsa_nonce_read_len;
 use pkcs11_proxy_ng_types::PointerArray;
 use pkcs11_proxy_ng_types::PointerBytes;
 use pkcs11_proxy_ng_types::shape_descriptors::{
@@ -49,6 +50,33 @@ pub(crate) struct CkMuGenParams {
     pub(crate) ul_tr_len: CK_ULONG,
     pub(crate) p_ctx: CK_BYTE_PTR,
     pub(crate) ul_ctx_len: CK_ULONG,
+}
+
+/// CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS (PKCS#11 3.3 draft).
+#[repr(C)]
+#[cfg_attr(windows, repr(packed))] // LLP64: match `#pragma pack(1)` (ADR-0011 Bucket 2)
+#[derive(Clone, Copy)]
+pub(crate) struct CkIke2PrfMultiKeyDeriveParams {
+    pub(crate) prf_mechanism: CK_MECHANISM_TYPE,
+    pub(crate) b_prf_plus: CK_BBOOL,
+    pub(crate) p_ni: CK_BYTE_PTR,
+    pub(crate) ul_ni_len: CK_ULONG,
+    pub(crate) p_nr: CK_BYTE_PTR,
+    pub(crate) ul_nr_len: CK_ULONG,
+    pub(crate) ph_sk: *mut CK_OBJECT_HANDLE,
+    pub(crate) ul_num_keys: CK_ULONG,
+}
+
+/// CK_IKE2_PRF_RESUME_DERIVE_PARAMS (PKCS#11 3.3 draft).
+#[repr(C)]
+#[cfg_attr(windows, repr(packed))] // LLP64: match `#pragma pack(1)` (ADR-0011 Bucket 2)
+#[derive(Clone, Copy)]
+pub(crate) struct CkIke2PrfResumeDeriveParams {
+    pub(crate) prf_mechanism: CK_MECHANISM_TYPE,
+    pub(crate) p_ni: CK_BYTE_PTR,
+    pub(crate) ul_ni_len: CK_ULONG,
+    pub(crate) p_nr: CK_BYTE_PTR,
+    pub(crate) ul_nr_len: CK_ULONG,
 }
 
 /// Maximum nested (non-top-level) mechanism nodes a single
@@ -182,6 +210,45 @@ pub(crate) unsafe fn read_pointer_field_v1(
     // returns empty for zero length without constructing a slice.
     let bytes = unsafe { payload_bytes(ptr, len)? };
     Ok(PointerBytes::present_copy(&bytes))
+}
+
+/// Largest `ulNonceLen` whose nonce is read at all. Far above any real nonce
+/// in either unit; it bounds the padding in [`salsa_nonce_bytes`].
+const MAX_SALSA_NONCE_LEN: usize = 64 * 1024;
+
+/// Read the nonce of a `CK_SALSA20_CHACHA20_POLY1305_PARAMS` (issue #91).
+///
+/// `declared` may count bits or bytes. Only the bytes the nonce really has are
+/// read from the caller; the result is then filled with zeros up to `declared`
+/// bytes. The wire carries the nonce length as the payload length, so this
+/// hands the provider the caller's `ulNonceLen` unchanged, over a buffer that
+/// is at least that long.
+///
+/// # Safety
+///
+/// `ptr` must be null or readable for
+/// `classic_salsa_nonce_read_len(declared)` bytes.
+unsafe fn salsa_nonce_bytes(ptr: *const u8, declared: CK_ULONG) -> CkResult<Vec<u8>> {
+    let padded = declared as usize;
+    if padded > MAX_SALSA_NONCE_LEN {
+        return Err(CkRv::MECHANISM_PARAM_INVALID);
+    }
+    let read_len = classic_salsa_nonce_read_len(declared as u64) as CK_ULONG;
+    let mut nonce = unsafe { payload_bytes(ptr, read_len)? };
+    nonce.resize(padded, 0);
+    Ok(nonce)
+}
+
+/// v1 edition of [`salsa_nonce_bytes`]: NULL keeps its declared length.
+///
+/// # Safety
+///
+/// Same contract as [`salsa_nonce_bytes`].
+unsafe fn read_salsa_nonce_v1(ptr: *const u8, declared: CK_ULONG) -> CkResult<PointerBytes> {
+    if ptr.is_null() {
+        return Ok(PointerBytes::null_len(declared as u64));
+    }
+    Ok(PointerBytes::present_copy(&unsafe { salsa_nonce_bytes(ptr, declared)? }))
 }
 
 /// Read one C `CK_MECHANISM` for transport in a single snapshot (S2 §5).
@@ -826,12 +893,14 @@ pub(crate) fn is_r17_v1_shape(shape: Option<&str>) -> bool {
                 | "ike_prf_derive"
                 | "ike1_prf_derive"
                 | "ike1_extended_derive"
-                | "ike2_prf_plus_derive",
+                | "ike2_prf_plus_derive"
+                | "ike2_prf_resume_derive"
+                | "dsa_parameter_gen",
         )
     )
 }
 
-/// R18 tail-shape dispatch: the 17 S2 §8 exotic-tail shapes take the
+/// R18 tail-shape dispatch: the 18 S2 §8 exotic-tail shapes take the
 /// tail step-1 readers ([`read_v1_tail_params`] — presence/count/output
 /// envelopes, never `Raw`). Disjoint from [`is_r17_v1_shape`].
 /// Reviewer-checked against `R18_TAIL_TABLE` (the 17-shape R18 scope).
@@ -851,6 +920,7 @@ pub(crate) fn is_r18_tail_shape(shape: Option<&str>) -> bool {
                 | "wtls_key_mat"
                 | "kea_derive"
                 | "kip"
+                | "ike2_prf_multi_key_derive"
                 | "otp"
                 | "skipjack_private_wrap"
                 | "skipjack_relayx"
@@ -1074,7 +1144,7 @@ unsafe fn read_v1_typed_params(
                 read_param_struct(param_ptr as *const CK_SALSA20_CHACHA20_POLY1305_PARAMS)?
             };
             let nonce_presence =
-                unsafe { read_pointer_field_v1(sp.pNonce as *const u8, sp.ulNonceLen)? };
+                unsafe { read_salsa_nonce_v1(sp.pNonce as *const u8, sp.ulNonceLen)? };
             let aad_presence = unsafe { read_pointer_field_v1(sp.pAAD as *const u8, sp.ulAADLen)? };
             Ok(CkMechanismParams::Salsa20ChaCha20Poly1305(Salsa20ChaCha20Poly1305Params {
                 nonce_presence,
@@ -1624,6 +1694,34 @@ unsafe fn read_v1_typed_params(
             }))
         }
 
+        Some("dsa_parameter_gen") => {
+            if param_len < std::mem::size_of::<CK_DSA_PARAMETER_GEN_PARAM>() {
+                return Err(CkRv::MECHANISM_PARAM_INVALID);
+            }
+            // Safety: pParameter points to a valid CK_DSA_PARAMETER_GEN_PARAM.
+            let p = unsafe { read_param_struct(param_ptr as *const CK_DSA_PARAMETER_GEN_PARAM)? };
+            Ok(CkMechanismParams::DsaParameterGen(DsaParameterGenParams {
+                hash: CkMechanismType(p.hash as u64),
+                // The provider may write it. Like every buffer that is read
+                // before the call, it is sent as the application left it.
+                seed_presence: unsafe { read_pointer_field_v1(p.pSeed, p.ulSeedLen)? },
+                index: p.ulIndex as u64,
+            }))
+        }
+
+        Some("ike2_prf_resume_derive") => {
+            if param_len < std::mem::size_of::<CkIke2PrfResumeDeriveParams>() {
+                return Err(CkRv::MECHANISM_PARAM_INVALID);
+            }
+            // Safety: pParameter points to a valid CkIke2PrfResumeDeriveParams.
+            let p = unsafe { read_param_struct(param_ptr as *const CkIke2PrfResumeDeriveParams)? };
+            Ok(CkMechanismParams::Ike2PrfResumeDerive(Ike2PrfResumeDeriveParams {
+                prf_mechanism: CkMechanismType(p.prf_mechanism as u64),
+                ni_presence: unsafe { read_pointer_field_v1(p.p_ni, p.ul_ni_len)? },
+                nr_presence: unsafe { read_pointer_field_v1(p.p_nr, p.ul_nr_len)? },
+            }))
+        }
+
         Some("ike2_prf_plus_derive") => {
             if param_len < std::mem::size_of::<CK_IKE2_PRF_PLUS_DERIVE_PARAMS>() {
                 return Err(CkRv::MECHANISM_PARAM_INVALID);
@@ -1702,6 +1800,30 @@ unsafe fn read_otp_array_v1(
         converted.push(OtpParam { type_: param.type_ as u64, value_presence });
     }
     Ok(PointerArray::present(converted))
+}
+
+/// Read an array of object handles (v1 rules: NULL keeps its count).
+///
+/// # Safety
+///
+/// A non-null `handles` must designate `count` readable handles.
+unsafe fn read_handle_array_v1(
+    handles: *const CK_OBJECT_HANDLE,
+    count: CK_ULONG,
+) -> CkResult<PointerArray<CkObjectHandle>> {
+    if handles.is_null() {
+        return Ok(PointerArray::null_count(count as u64));
+    }
+    checked_extent(
+        handles as usize,
+        count as u64,
+        std::mem::size_of::<CK_OBJECT_HANDLE>(),
+        MAX_TEMPLATE_COUNT.saturating_mul(std::mem::size_of::<CK_OBJECT_HANDLE>()),
+    )
+    .map_err(|_| CkRv::MECHANISM_PARAM_INVALID)?;
+    // Safety: every index is inside the checked extent.
+    let read = |index| CkObjectHandle(unsafe { handles.add(index).read_unaligned() } as u64);
+    Ok(PointerArray::present((0..count as usize).map(read).collect()))
 }
 
 /// v1 edition of [`read_sp800_108_data_params`] (R18 tail step-1):
@@ -2273,6 +2395,22 @@ unsafe fn read_v1_tail_params(
             }))
         }
 
+        Some("ike2_prf_multi_key_derive") => {
+            if param_len < std::mem::size_of::<CkIke2PrfMultiKeyDeriveParams>() {
+                return Err(CkRv::MECHANISM_PARAM_INVALID);
+            }
+            // Safety: pParameter points to a valid CkIke2PrfMultiKeyDeriveParams.
+            let p =
+                unsafe { read_param_struct(param_ptr as *const CkIke2PrfMultiKeyDeriveParams)? };
+            Ok(CkMechanismParams::Ike2PrfMultiKeyDerive(Ike2PrfMultiKeyDeriveParams {
+                prf_mechanism: CkMechanismType(p.prf_mechanism as u64),
+                prf_plus: p.b_prf_plus != 0,
+                ni_presence: unsafe { read_pointer_field_v1(p.p_ni, p.ul_ni_len)? },
+                nr_presence: unsafe { read_pointer_field_v1(p.p_nr, p.ul_nr_len)? },
+                key_handles_presence: unsafe { read_handle_array_v1(p.ph_sk, p.ul_num_keys)? },
+            }))
+        }
+
         Some("otp") => {
             if param_len < std::mem::size_of::<CK_OTP_PARAMS>() {
                 return Err(CkRv::MECHANISM_PARAM_INVALID);
@@ -2782,7 +2920,7 @@ pub(crate) unsafe fn read_mechanism_with_shape_budgeted(
                     let nonce = if sp.pNonce.is_null() || sp.ulNonceLen == 0 {
                         Vec::new()
                     } else {
-                        unsafe { payload_bytes(sp.pNonce as *const u8, sp.ulNonceLen)? }
+                        unsafe { salsa_nonce_bytes(sp.pNonce as *const u8, sp.ulNonceLen)? }
                     };
                     let aad = if sp.pAAD.is_null() || sp.ulAADLen == 0 {
                         Vec::new()
@@ -4562,6 +4700,19 @@ pub(crate) unsafe fn read_mechanism_with_shape_budgeted(
                     }))
                 }
             }
+        }
+
+        // Newer than every daemon without the version-1 encoding.
+        Some("ike2_prf_multi_key_derive") => {
+            return Err(CkRv::MECHANISM_PARAM_INVALID);
+        }
+
+        Some("dsa_parameter_gen") => {
+            return Err(CkRv::MECHANISM_PARAM_INVALID);
+        }
+
+        Some("ike2_prf_resume_derive") => {
+            return Err(CkRv::MECHANISM_PARAM_INVALID);
         }
 
         Some("ike2_prf_plus_derive") => {

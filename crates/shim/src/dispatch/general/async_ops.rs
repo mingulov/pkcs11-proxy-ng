@@ -8,6 +8,7 @@ use cryptoki_sys::*;
 use pkcs11_proxy_ng_types::*;
 
 use super::helpers::*;
+use crate::state;
 
 // ---------------------------------------------------------------------------
 // C_AsyncComplete — forwards to client, fills CK_ASYNC_DATA on success
@@ -43,35 +44,42 @@ pub unsafe extern "C" fn c_async_complete(
         ));
 
         match result {
-            Ok((version, value, value_len, object_handle, additional_object_handle)) => {
-                let async_data = unsafe { &mut *p_async_data };
-                async_data.ulVersion = version as CK_ULONG;
-                async_data.hObject = object_handle.0 as CK_OBJECT_HANDLE;
-                async_data.hAdditionalObject = additional_object_handle.0 as CK_OBJECT_HANDLE;
-                // Standard two-call semantics for the caller-provided value
-                // buffer: a null buffer is a length query; a buffer smaller
-                // than the result is BUFFER_TOO_SMALL with the required
-                // length — never a silent truncation (W1-C6-02).
-                if !async_data.pValue.is_null() {
-                    let capacity = async_data.ulValue as usize;
-                    if (value_len as usize) > capacity {
-                        async_data.ulValue = value_len as CK_ULONG;
-                        return rv_err(CkRv::BUFFER_TOO_SMALL);
-                    }
-                    // Capacity covers the required length; clamp the copy so
-                    // that even inconsistent over-long value bytes cannot
-                    // overrun the caller buffer.
-                    let copy_len = value.len().min(capacity);
-                    // T13: SecretBytes is closure-scoped — hoist the raw
-                    // destination so the copy stays inside `expose`.
-                    let dst = async_data.pValue;
-                    if copy_len > 0 {
-                        value.expose(|bytes| unsafe {
-                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, copy_len);
-                        });
+            Ok((version, mut value, value_len, object_handle, additional_object_handle)) => {
+                let output = state::take_async_output(h_session, function_name);
+                let mut p_value = std::ptr::null_mut();
+                if value.len() as u64 == value_len {
+                    // The provider wrote into the output buffer of the
+                    // original call, so that is where the bytes go. What the
+                    // caller left in `pValue` is not read, as by a provider.
+                    match output {
+                        Some((buffer, capacity)) if value.len() <= capacity => {
+                            if matches!(function_name, "C_Sign" | "C_SignFinal")
+                                && state::signs_one_time_password(h_session)
+                                && let Err(e) = otp_offsets_to_pointers(&mut value, buffer)
+                            {
+                                return rv_err(e);
+                            }
+                            // Safety: the application keeps the buffer of a
+                            // pending call alive until the call is completed.
+                            value.expose(|bytes| unsafe {
+                                std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len());
+                            });
+                            p_value = buffer;
+                        }
+                        None if value.is_empty() => {}
+                        _ => return rv_err(CkRv::DEVICE_ERROR),
                     }
                 }
-                async_data.ulValue = value_len as CK_ULONG;
+                let async_data = CK_ASYNC_DATA {
+                    ulVersion: version as CK_ULONG,
+                    pValue: p_value,
+                    ulValue: value_len as CK_ULONG,
+                    hObject: object_handle.0 as CK_OBJECT_HANDLE,
+                    hAdditionalObject: additional_object_handle.0 as CK_OBJECT_HANDLE,
+                };
+                // Safety: not NULL (checked above), and the caller provides a
+                // writable structure. It need not be initialized.
+                unsafe { p_async_data.write_unaligned(async_data) };
                 rv_ok()
             }
             Err(e) => rv_err(e),

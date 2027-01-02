@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -40,9 +40,6 @@ use crate::server::context_manager::LogicalClientInstance;
 use crate::server::grpc_service::{audit_clock_ns, check_init_throttle, refuse_initialize};
 use crate::server::slot_map::BackendSlotId;
 use crate::server::{rate_quota, resilience};
-
-/// Workers that are started before a client needs them.
-const READY_WORKERS: usize = 2;
 
 /// Flag and length before a gRPC message.
 const FRAME_HEADER: usize = 5;
@@ -100,9 +97,14 @@ impl Drop for Call {
 struct Inner {
     launcher: Launcher,
     clients: DashMap<String, Arc<Client>>,
-    ready: Mutex<Vec<Arc<Worker>>>,
-    /// Held while a worker is started that will wait for a client.
-    filling: tokio::sync::Mutex<()>,
+    /// A worker for the calls that belong to no client. No client ever gets it:
+    /// a provider reads the state of its tokens when it is loaded, so the worker
+    /// of a client is started when the client calls `C_Initialize`.
+    own_worker: Mutex<Option<Arc<Worker>>>,
+    /// Held while that worker is started.
+    starting_own: tokio::sync::Mutex<()>,
+    /// The worker of a client could not be started since the last check.
+    start_failed: AtomicBool,
     /// Clients whose worker is being started. Also the lock for admission.
     starting: Mutex<usize>,
     max_clients: usize,
@@ -185,31 +187,27 @@ impl Inner {
         Some(Place(self))
     }
 
-    fn take_ready(&self) -> Option<Arc<Worker>> {
-        let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
-        ready.retain(|worker| !worker.has_ended());
-        ready.pop()
-    }
-
-    fn keep_ready(&self, worker: Arc<Worker>) {
-        self.ready.lock().unwrap_or_else(PoisonError::into_inner).push(worker);
-    }
-
-    /// A worker without a client, for calls that do not belong to a context.
-    async fn any_ready(&self) -> std::io::Result<Arc<Worker>> {
-        let find = || {
-            let ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
-            ready.iter().find(|worker| !worker.has_ended()).cloned()
-        };
-        if let Some(worker) = find() {
+    /// The worker for calls that belong to no client.
+    async fn own_worker(&self) -> std::io::Result<Arc<Worker>> {
+        if let Some(worker) = self.running_own_worker() {
             return Ok(worker);
         }
-        let _filling = self.filling.lock().await;
-        if let Some(worker) = find() {
+        let _starting = self.starting_own.lock().await;
+        if let Some(worker) = self.running_own_worker() {
             return Ok(worker);
         }
+        self.replace_own_worker().await
+    }
+
+    fn running_own_worker(&self) -> Option<Arc<Worker>> {
+        let own = self.own_worker.lock().unwrap_or_else(PoisonError::into_inner);
+        own.as_ref().filter(|worker| !worker.has_ended()).cloned()
+    }
+
+    /// The caller holds `starting_own`.
+    async fn replace_own_worker(&self) -> std::io::Result<Arc<Worker>> {
         let worker = self.start().await?;
-        self.keep_ready(worker.clone());
+        *self.own_worker.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker.clone());
         Ok(worker)
     }
 
@@ -344,15 +342,6 @@ impl Inner {
             ..self.own_record(method, client, CkRv::DEVICE_ERROR.0, started)
         }
     }
-
-    fn ready_count(&self) -> usize {
-        self.ready
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|worker| !worker.has_ended())
-            .count()
-    }
 }
 
 impl Front {
@@ -370,8 +359,9 @@ impl Front {
         Self(Arc::new(Inner {
             launcher,
             clients: DashMap::new(),
-            ready: Mutex::default(),
-            filling: tokio::sync::Mutex::default(),
+            own_worker: Mutex::default(),
+            starting_own: tokio::sync::Mutex::default(),
+            start_failed: AtomicBool::new(false),
             starting: Mutex::new(0),
             max_clients,
             lease,
@@ -386,14 +376,15 @@ impl Front {
         }))
     }
 
-    /// Start workers until `count` of them wait for a client.
-    pub async fn refill(&self, count: usize) -> std::io::Result<()> {
-        // Only one start at a time, or there would be more than `count`.
-        let _filling = self.0.filling.lock().await;
-        while self.0.ready_count() < count {
-            let worker = self.0.start().await?;
-            self.0.keep_ready(worker);
+    /// Whether a provider can be loaded. The worker for calls without a client
+    /// shows it, until the start of another one has failed.
+    pub async fn check_provider(&self) -> std::io::Result<()> {
+        if !self.0.start_failed.load(Ordering::SeqCst) {
+            return self.0.own_worker().await.map(drop);
         }
+        let _starting = self.0.starting_own.lock().await;
+        self.0.replace_own_worker().await?;
+        self.0.start_failed.store(false, Ordering::SeqCst);
         Ok(())
     }
 
@@ -446,12 +437,11 @@ impl Front {
         let mut tick = tokio::time::interval(interval);
         loop {
             tick.tick().await;
-            let refilled = self.refill(READY_WORKERS).await;
-            if let Err(e) = &refilled {
+            let loads = self.check_provider().await;
+            if let Err(e) = &loads {
                 tracing::error!(error = %e, "no worker can be started");
             }
-            // New clients can still come while a worker waits for them.
-            let now = refilled.is_ok() || self.0.ready_count() > 0;
+            let now = loads.is_ok();
             ready.send_if_modified(|ready| std::mem::replace(ready, now) != now);
             if ask_for_metrics {
                 // A worker that ends soon takes its numbers with it.
@@ -474,7 +464,7 @@ impl Front {
     /// those with a call that is still running.
     pub async fn stop(&self, deadline: tokio::time::Instant) {
         self.0.clients.clear();
-        self.0.ready.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        *self.0.own_worker.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.0.launcher.stop(deadline).await;
         if let Some(sink) = &mut *self.0.audit.lock().unwrap_or_else(PoisonError::into_inner) {
             *sink = None;
@@ -622,21 +612,11 @@ impl Front {
                 ..Default::default()
             }));
         };
-        let worker = match self.0.take_ready() {
-            Some(worker) => {
-                let front = self.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = front.refill(READY_WORKERS).await {
-                        tracing::error!(error = %e, "no worker can be started");
-                    }
-                });
-                worker
-            }
-            None => self.0.start().await.map_err(|e| {
-                tracing::error!(error = %e, "no worker for a client");
-                Status::unavailable("the provider could not be started")
-            })?,
-        };
+        let worker = self.0.start().await.map_err(|e| {
+            self.0.start_failed.store(true, Ordering::SeqCst);
+            tracing::error!(error = %e, "no worker for a client");
+            Status::unavailable("the provider could not be started")
+        })?;
         let context = LogicalClientInstance::new_with_connection(Some(owner), connection);
         let id = context.id.0.clone();
         request.headers_mut().insert(CONTEXT_HEADER, header(id.clone())?);
@@ -659,7 +639,7 @@ impl Front {
     }
 
     async fn without_client(&self, request: Request<Body>) -> Result<Response<Body>, Status> {
-        let worker = self.0.any_ready().await.map_err(|e| {
+        let worker = self.0.own_worker().await.map_err(|e| {
             tracing::error!(error = %e, "no worker can be started");
             Status::unavailable("the provider could not be started")
         })?;

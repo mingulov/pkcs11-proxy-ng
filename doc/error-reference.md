@@ -249,6 +249,15 @@ visible to the provider. Investigate repeated failures without a restart.
 **Application action.** Reopen the session if needed and find the object again
 with `C_FindObjects*` before using its new handle.
 
+### `CKR_KEY_HANDLE_INVALID` (0x60)
+
+**Cause.** The key handle is unknown or not usable. The proxy itself returns this
+value for a key handle inside a mechanism parameter (for example the second key of
+`CKM_CONCATENATE_BASE_AND_KEY`) that the client does not have or may not use. For
+the key argument of a call it comes from the provider.
+
+**Application action.** Find the key again with `C_FindObjects*`.
+
 ### `CKR_MECHANISM_INVALID` (0x70)
 
 **Cause.** The registry excludes the mechanism, the client's authorization

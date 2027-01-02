@@ -59,6 +59,14 @@ pub(crate) struct FfiMechanism {
 }
 
 impl FfiMechanism {
+    /// See [`CkMechanism::signs_one_time_password`].
+    pub(in crate::ffi) fn signs_one_time_password(&self) -> bool {
+        matches!(
+            CkMechanismType(self.ck_mechanism().mechanism as u64),
+            CkMechanismType::SECURID | CkMechanismType::HOTP | CkMechanismType::ACTI
+        ) || matches!(self._backing, FfiParamBacking::Otp(..))
+    }
+
     /// Owned copy of the heap-allocated outer `CK_MECHANISM`.
     ///
     /// Copies only: no live `&CK_MECHANISM` into retained storage escapes,
@@ -271,6 +279,26 @@ impl FfiMechanism {
                         == presence_from_ffi(gcm.pIv.is_null(), gcm.ulIvLen, &iv[..iv_len])
                     && e.aad_presence
                         == presence_from_ffi(gcm.pAAD.is_null(), gcm.ulAADLen, &aad[..aad_len])
+            }
+            FfiParamBacking::Tls12ExtendedMasterKeyDerive(ext, session_hash, version) => {
+                let Some(CkMechanismParams::Tls12ExtendedMasterKeyDerive(e)) = expected else {
+                    return false;
+                };
+                // SAFETY: backing is borrowed alive; the copy carries no provenance.
+                let ext = unsafe { ext.snapshot() };
+                // SAFETY: backing is borrowed alive; the copy carries no provenance.
+                let version = version.as_ref().map(|cell| unsafe { cell.snapshot() });
+                let (major, minor) = version.map_or((0, 0), |v| (v.major as u32, v.minor as u32));
+                e.session_hash_presence
+                    == presence_from_ffi(
+                        ext.pSessionHash.is_null(),
+                        ext.ulSessionHashLen,
+                        session_hash.as_slice(),
+                    )
+                    && e.version_major == major
+                    && e.version_minor == minor
+                    && e.prf_hash_mechanism == CkMechanismType(ext.prfHashMechanism as u64)
+                    && e.version_is_null == ext.pVersion.is_null()
             }
             FfiParamBacking::Tls12MasterKeyDerive(tls12, client_random, server_random, version) => {
                 let Some(CkMechanismParams::Tls12MasterKeyDerive(e)) = expected else {
@@ -648,6 +676,7 @@ impl FfiMechanism {
                     && e.salt_presence == presence_from_ffi(pbe.pSalt.is_null(), pbe.ulSaltLen, &[])
                     && e.iteration == pbe.ulIteration as u64
             }
+            FfiParamBacking::DsaParameterGen(dsa, seed) => *expected == dsa_seed_output(dsa, seed),
             _ => expected.is_none(),
         }
     }
@@ -676,6 +705,28 @@ impl FfiMechanism {
                         &aad[..aad_len],
                     ),
                 }))
+            }
+            FfiParamBacking::Tls12ExtendedMasterKeyDerive(ext, session_hash, version) => {
+                // SAFETY: backing is borrowed alive; the copy carries no provenance.
+                let ext = unsafe { ext.snapshot() };
+                // SAFETY: backing is borrowed alive; the copy carries no provenance.
+                let version = version.as_ref().map(|cell| unsafe { cell.snapshot() });
+                // `pVersion` is the only OUT field (see the plain TLS 1.2
+                // arm); a NULL cell echoes zeroed scalars.
+                let (major, minor) = version.map_or((0, 0), |v| (v.major as u32, v.minor as u32));
+                Some(CkMechanismParams::Tls12ExtendedMasterKeyDerive(
+                    Tls12ExtendedMasterKeyDeriveParams {
+                        prf_hash_mechanism: CkMechanismType(ext.prfHashMechanism as u64),
+                        version_major: major,
+                        version_minor: minor,
+                        session_hash_presence: presence_from_ffi(
+                            ext.pSessionHash.is_null(),
+                            ext.ulSessionHashLen,
+                            session_hash.as_slice(),
+                        ),
+                        version_is_null: ext.pVersion.is_null(),
+                    },
+                ))
             }
             FfiParamBacking::Tls12MasterKeyDerive(tls12, client_random, server_random, version) => {
                 // SAFETY: backing is borrowed alive; the copy carries no provenance.
@@ -1074,6 +1125,7 @@ impl FfiMechanism {
                     salt_presence: presence_from_ffi(pbe.pSalt.is_null(), pbe.ulSaltLen, &[]),
                 }))
             }
+            FfiParamBacking::DsaParameterGen(dsa, seed) => dsa_seed_output(dsa, seed),
             _ => None,
         }
     }
@@ -1550,6 +1602,19 @@ enum FfiParamBacking {
         NativeAllocation<cryptoki_sys::CK_IKE1_EXTENDED_DERIVE_PARAMS>,
         Zeroizing<Vec<u8>>,
     ),
+    // The provider may write the seed.
+    DsaParameterGen(NativeAllocation<cryptoki_sys::CK_DSA_PARAMETER_GEN_PARAM>, Zeroizing<Vec<u8>>),
+    Ike2PrfMultiKeyDerive(
+        NativeAllocation<FfiIke2PrfMultiKeyDeriveParams>,
+        Zeroizing<Vec<u8>>,
+        Zeroizing<Vec<u8>>,
+        Vec<cryptoki_sys::CK_OBJECT_HANDLE>,
+    ),
+    Ike2PrfResumeDerive(
+        NativeAllocation<FfiIke2PrfResumeDeriveParams>,
+        Zeroizing<Vec<u8>>,
+        Zeroizing<Vec<u8>>,
+    ),
     Ike2PrfPlusDerive(
         NativeAllocation<cryptoki_sys::CK_IKE2_PRF_PLUS_DERIVE_PARAMS>,
         Zeroizing<Vec<u8>>,
@@ -1717,6 +1782,31 @@ pub(in crate::ffi) struct FfiMuGenParams {
     pub(in crate::ffi) ul_tr_len: cryptoki_sys::CK_ULONG,
     pub(in crate::ffi) p_ctx: cryptoki_sys::CK_BYTE_PTR,
     pub(in crate::ffi) ul_ctx_len: cryptoki_sys::CK_ULONG,
+}
+
+/// CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS — PKCS#11 3.3 draft, not in cryptoki-sys.
+#[repr(C)]
+#[cfg_attr(windows, repr(packed))] // LLP64: match `#pragma pack(1)` (ADR-0011 Bucket 2)
+pub(in crate::ffi) struct FfiIke2PrfMultiKeyDeriveParams {
+    pub(in crate::ffi) prf_mechanism: cryptoki_sys::CK_MECHANISM_TYPE,
+    pub(in crate::ffi) b_prf_plus: cryptoki_sys::CK_BBOOL,
+    pub(in crate::ffi) p_ni: cryptoki_sys::CK_BYTE_PTR,
+    pub(in crate::ffi) ul_ni_len: cryptoki_sys::CK_ULONG,
+    pub(in crate::ffi) p_nr: cryptoki_sys::CK_BYTE_PTR,
+    pub(in crate::ffi) ul_nr_len: cryptoki_sys::CK_ULONG,
+    pub(in crate::ffi) ph_sk: *mut cryptoki_sys::CK_OBJECT_HANDLE,
+    pub(in crate::ffi) ul_num_keys: cryptoki_sys::CK_ULONG,
+}
+
+/// CK_IKE2_PRF_RESUME_DERIVE_PARAMS — PKCS#11 3.3 draft, not in cryptoki-sys.
+#[repr(C)]
+#[cfg_attr(windows, repr(packed))] // LLP64: match `#pragma pack(1)` (ADR-0011 Bucket 2)
+pub(in crate::ffi) struct FfiIke2PrfResumeDeriveParams {
+    pub(in crate::ffi) prf_mechanism: cryptoki_sys::CK_MECHANISM_TYPE,
+    pub(in crate::ffi) p_ni: cryptoki_sys::CK_BYTE_PTR,
+    pub(in crate::ffi) ul_ni_len: cryptoki_sys::CK_ULONG,
+    pub(in crate::ffi) p_nr: cryptoki_sys::CK_BYTE_PTR,
+    pub(in crate::ffi) ul_nr_len: cryptoki_sys::CK_ULONG,
 }
 
 /// Convert a validated mechanism to an `FfiMechanism` for FFI calls.
@@ -3126,6 +3216,63 @@ fn mechanism_to_ffi_at_depth(
             }))
         }
 
+        // -- DSA domain parameters: one seed, in or out --------------------------
+        CkMechanismParams::DsaParameterGen(p) => {
+            let seed = input_leg(&p.seed_presence)?;
+            let dsa = Box::new(cryptoki_sys::CK_DSA_PARAMETER_GEN_PARAM {
+                hash: narrow_wire_ulong(p.hash.0)?,
+                pSeed: seed.ptr,
+                ulSeedLen: seed.len,
+                ulIndex: narrow_wire_ulong(p.index)?,
+            });
+            Ok(FfiMechanism::from_box(mech_type, dsa, |b| {
+                FfiParamBacking::DsaParameterGen(b, seed.backing)
+            }))
+        }
+
+        // -- IKE2 multi key (3.3 draft): two nonces + an array of key handles ----
+        CkMechanismParams::Ike2PrfMultiKeyDerive(p) => {
+            let ni = input_leg(&p.ni_presence)?;
+            let nr = input_leg(&p.nr_presence)?;
+            let (is_null, count) = array_header(&p.key_handles_presence)?;
+            let mut keys = p
+                .key_handles_presence
+                .as_present()
+                .into_iter()
+                .flatten()
+                .map(|key| narrow_wire_ulong(key.0))
+                .collect::<CkResult<Vec<cryptoki_sys::CK_OBJECT_HANDLE>>>()?;
+            let ike = Box::new(FfiIke2PrfMultiKeyDeriveParams {
+                prf_mechanism: narrow_wire_ulong(p.prf_mechanism.0)?,
+                b_prf_plus: if p.prf_plus { cryptoki_sys::CK_TRUE } else { cryptoki_sys::CK_FALSE },
+                p_ni: ni.ptr,
+                ul_ni_len: ni.len,
+                p_nr: nr.ptr,
+                ul_nr_len: nr.len,
+                ph_sk: if is_null { std::ptr::null_mut() } else { keys.as_mut_ptr() },
+                ul_num_keys: count,
+            });
+            Ok(FfiMechanism::from_box(mech_type, ike, |b| {
+                FfiParamBacking::Ike2PrfMultiKeyDerive(b, ni.backing, nr.backing, keys)
+            }))
+        }
+
+        // -- IKE2 resume (3.3 draft): two nonces ---------------------------------
+        CkMechanismParams::Ike2PrfResumeDerive(p) => {
+            let ni = input_leg(&p.ni_presence)?;
+            let nr = input_leg(&p.nr_presence)?;
+            let ike = Box::new(FfiIke2PrfResumeDeriveParams {
+                prf_mechanism: narrow_wire_ulong(p.prf_mechanism.0)?,
+                p_ni: ni.ptr,
+                ul_ni_len: ni.len,
+                p_nr: nr.ptr,
+                ul_nr_len: nr.len,
+            });
+            Ok(FfiMechanism::from_box(mech_type, ike, |b| {
+                FfiParamBacking::Ike2PrfResumeDerive(b, ni.backing, nr.backing)
+            }))
+        }
+
         // -- WTLS Master Key Derive: digest mechanism + WTLS random data + pVersion --
         CkMechanismParams::WtlsMasterKeyDerive(p) => {
             // S2 §6 (R19): the presence peers govern NULL-ness and length;
@@ -3938,6 +4085,25 @@ fn fixed_leg(
     size_bytes: usize,
 ) -> CkResult<(Zeroizing<Vec<u8>>, *mut u8)> {
     sized_leg(presence, size_bytes, false)
+}
+
+/// The seed after the call: the buffer, up to the length the provider left.
+/// A length over the buffer is not followed.
+fn dsa_seed_output(
+    dsa: &NativeAllocation<cryptoki_sys::CK_DSA_PARAMETER_GEN_PARAM>,
+    seed: &[u8],
+) -> Option<CkMechanismParams> {
+    // SAFETY: backing is borrowed alive; the copy carries no provenance.
+    let dsa = unsafe { dsa.snapshot() };
+    if seed.is_empty() {
+        return None;
+    }
+    let length = usize::try_from(dsa.ulSeedLen).unwrap_or(usize::MAX).min(seed.len());
+    Some(CkMechanismParams::DsaParameterGen(DsaParameterGenParams {
+        hash: CkMechanismType(dsa.hash as u64),
+        seed_presence: PointerBytes::present_copy(&seed[..length]),
+        index: dsa.ulIndex as u64,
+    }))
 }
 
 /// Echo one S2 §6 input byte-leg from its post-call FFI form (shared by

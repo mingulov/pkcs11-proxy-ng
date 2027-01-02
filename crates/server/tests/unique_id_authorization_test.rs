@@ -206,7 +206,7 @@ fn wrap_mechanism(embedded: u64) -> Option<Mechanism> {
 }
 
 /// Wrap with an embedded key handle: the embedded path rejects a denied handle
-/// with OBJECT_HANDLE_INVALID *before* backend dispatch, giving a clean
+/// with KEY_HANDLE_INVALID *before* backend dispatch, giving a clean
 /// proxy-side allow/deny signal (cf. the class-only embedded policy test).
 async fn wrap_embedded(c: &mut Client, wrapping: u64, key: u64, embedded: u64) -> u64 {
     c.rpc
@@ -341,7 +341,7 @@ async fn use_time_embedded_denies_unknown_uid() {
     let (key, _) = mapped_object(&f, &c, CkObjectClass::SECRET_KEY, Some(UID_A)).await;
     let (denied, _) = mapped_object(&f, &c, CkObjectClass::SECRET_KEY, Some(UID_B)).await;
     let before = f.backend.wrap_observations().len();
-    assert_eq!(wrap_embedded(&mut c, wrapping, key, denied).await, CkRv::OBJECT_HANDLE_INVALID.0);
+    assert_eq!(wrap_embedded(&mut c, wrapping, key, denied).await, CkRv::KEY_HANDLE_INVALID.0);
     assert_eq!(
         f.backend.wrap_observations().len(),
         before,
@@ -358,7 +358,7 @@ async fn use_time_embedded_denies_absent_uid() {
     // A token that does not populate CKA_UNIQUE_ID stays fail-closed.
     let (denied, _) = mapped_object(&f, &c, CkObjectClass::SECRET_KEY, None).await;
     let before = f.backend.wrap_observations().len();
-    assert_eq!(wrap_embedded(&mut c, wrapping, key, denied).await, CkRv::OBJECT_HANDLE_INVALID.0);
+    assert_eq!(wrap_embedded(&mut c, wrapping, key, denied).await, CkRv::KEY_HANDLE_INVALID.0);
     assert_eq!(
         f.backend.wrap_observations().len(),
         before,
@@ -381,7 +381,7 @@ async fn class_restriction_enforced_through_metadata_fetch() {
     let (denied, _) = mapped_object(&f, &c, CkObjectClass::PRIVATE_KEY, Some(UID_A)).await;
     assert_eq!(wrap_embedded(&mut c, wrapping, key, allowed).await, CkRv::OK.0);
     let before = f.backend.wrap_observations().len();
-    assert_eq!(wrap_embedded(&mut c, wrapping, key, denied).await, CkRv::OBJECT_HANDLE_INVALID.0);
+    assert_eq!(wrap_embedded(&mut c, wrapping, key, denied).await, CkRv::KEY_HANDLE_INVALID.0);
     assert_eq!(f.backend.wrap_observations().len(), before);
 }
 
@@ -504,7 +504,7 @@ async fn old_handle_does_not_reach_a_denied_object(grant: RichGrantConfig, creat
     assert_eq!(denied.0, number, "setup: number reused");
     assert_eq!(
         wrap_embedded(&mut c, wrapping, key, old).await,
-        CkRv::OBJECT_HANDLE_INVALID.0,
+        CkRv::KEY_HANDLE_INVALID.0,
         "the grant denies the object that the old handle names now"
     );
 }
@@ -537,7 +537,7 @@ async fn objects_grant_holds_after_the_logout_of_another_client() {
     log_out(&mut other).await;
     assert_eq!(
         wrap_embedded(&mut c, wrapping, key, own).await,
-        CkRv::OBJECT_HANDLE_INVALID.0,
+        CkRv::KEY_HANDLE_INVALID.0,
         "the number may name an object that the grant denies"
     );
 }
@@ -553,7 +553,7 @@ async fn classes_grant_works_without_unique_ids() {
     assert_eq!(wrap_embedded(&mut c, secret, secret, secret).await, CkRv::OK.0);
     assert_eq!(
         wrap_embedded(&mut c, secret, secret, private).await,
-        CkRv::OBJECT_HANDLE_INVALID.0,
+        CkRv::KEY_HANDLE_INVALID.0,
         "the grant denies this class"
     );
 }

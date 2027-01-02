@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;
 
 use cryptoki_sys::{CK_SESSION_HANDLE, CK_SLOT_ID};
-use pkcs11_proxy_ng_client::Pkcs11Client;
+use pkcs11_proxy_ng_client::{ConnectTimeouts, Pkcs11Client};
 use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
 use pkcs11_proxy_ng_types::{CkRv, MechanismRegistry};
 
@@ -340,6 +340,52 @@ fn evict_message_operations(h_session: CK_SESSION_HANDLE) {
     lock_recovering(&MESSAGE_OPERATION_STATES).retain(|(session, _), _| *session != h_session);
 }
 
+/// Sessions whose last successful `C_SignInit` was for a one-time password
+/// mechanism. Their signature has offsets where the application expects
+/// pointers.
+static ONE_TIME_PASSWORD_SESSIONS: PerProcess<Mutex<HashSet<CK_SESSION_HANDLE>>> =
+    PerProcess::new();
+
+pub(crate) fn set_signs_one_time_password(h_session: CK_SESSION_HANDLE, yes: bool) {
+    let mut sessions = lock_recovering(&ONE_TIME_PASSWORD_SESSIONS);
+    if yes {
+        sessions.insert(h_session);
+    } else {
+        sessions.remove(&h_session);
+    }
+}
+
+pub(crate) fn signs_one_time_password(h_session: CK_SESSION_HANDLE) -> bool {
+    lock_recovering(&ONE_TIME_PASSWORD_SESSIONS).contains(&h_session)
+}
+
+/// The output buffer of a call that answered `CKR_PENDING`: its address and
+/// size. The application keeps it alive until the call is completed, as for a
+/// provider. `C_AsyncComplete` puts the result there.
+type AsyncOutputs = Mutex<HashMap<(CK_SESSION_HANDLE, &'static str), (usize, usize)>>;
+static ASYNC_OUTPUTS: PerProcess<AsyncOutputs> = PerProcess::new();
+
+pub(crate) fn remember_async_output(
+    h_session: CK_SESSION_HANDLE,
+    function: &'static str,
+    output: *mut u8,
+    capacity: usize,
+) {
+    let buffer = (output.expose_provenance(), capacity);
+    lock_recovering(&ASYNC_OUTPUTS).insert((h_session, function), buffer);
+}
+
+/// Take the buffer: a completed call no longer uses it.
+pub(crate) fn take_async_output(
+    h_session: CK_SESSION_HANDLE,
+    function: &str,
+) -> Option<(*mut u8, usize)> {
+    let mut outputs = lock_recovering(&ASYNC_OUTPUTS);
+    let key = outputs.keys().find(|key| key.0 == h_session && key.1 == function).copied()?;
+    let (address, capacity) = outputs.remove(&key)?;
+    Some((std::ptr::with_exposed_provenance_mut(address), capacity))
+}
+
 pub(crate) fn remember_session_slot(h_session: CK_SESSION_HANDLE, slot_id: CK_SLOT_ID) {
     lock_recovering(&SESSION_SLOTS).insert(h_session, slot_id);
 }
@@ -357,6 +403,8 @@ pub(crate) fn is_session_known(h_session: CK_SESSION_HANDLE) -> bool {
 }
 
 fn forget_session_slot(h_session: CK_SESSION_HANDLE) {
+    set_signs_one_time_password(h_session, false);
+    lock_recovering(&ASYNC_OUTPUTS).retain(|(session, _), _| *session != h_session);
     // F4 round-2: remove the membership and its suspect mark under the
     // canonical order, so a concurrent mark cannot recreate this
     // session's mark after the clear.
@@ -460,6 +508,8 @@ pub(crate) fn clear_all_caches() {
         suspect.clear();
     }
     lock_recovering(&MESSAGE_OPERATION_STATES).clear();
+    lock_recovering(&ONE_TIME_PASSWORD_SESSIONS).clear();
+    lock_recovering(&ASYNC_OUTPUTS).clear();
 }
 
 /// Forget session ownership and all message-operation discriminators without
@@ -880,6 +930,13 @@ pub(crate) fn connect_exhausted_message(
     }
 }
 
+/// The timeouts for the parts of one connection attempt. The attempt as a whole
+/// ends after `total`, so no part may end it earlier.
+fn connect_timeouts(total: Duration) -> ConnectTimeouts {
+    let defaults = ConnectTimeouts::default();
+    ConnectTimeouts { connect: total, tls_handshake: defaults.tls_handshake.max(total), ..defaults }
+}
+
 async fn connect_with_retry(
     endpoint: &str,
     tls_files: Option<pkcs11_proxy_ng_client::tls::ClientTlsFiles>,
@@ -906,12 +963,11 @@ async fn connect_with_retry(
             tokio::time::sleep(delay).await;
         }
 
-        let connect = async {
-            match tls_files.clone() {
-                Some(tls_files) => Pkcs11Client::connect_with_tls_files(endpoint, tls_files).await,
-                None => Pkcs11Client::connect(endpoint).await,
-            }
-        };
+        let connect = Pkcs11Client::connect_with_timeouts(
+            endpoint,
+            tls_files.clone(),
+            connect_timeouts(connect_timeout),
+        );
         match tokio::time::timeout(connect_timeout, connect).await {
             Ok(Ok(client)) => return Ok(client),
             Ok(Err(e)) => {
@@ -1068,6 +1124,16 @@ mod env_warning_tests {
     fn connect_timeout_warning_silent_when_valid_or_unset() {
         assert_eq!(connect_timeout_warning(None), None);
         assert_eq!(connect_timeout_warning(Some("10")), None);
+    }
+
+    #[test]
+    fn no_part_of_a_connection_attempt_ends_before_its_timeout() {
+        for secs in [1, 5, 30] {
+            let total = Duration::from_secs(secs);
+            let parts = connect_timeouts(total);
+            assert_eq!(parts.connect, total);
+            assert_eq!(parts.tls_handshake, total.max(Duration::from_secs(10)));
+        }
     }
 
     // W1-L8-15: same loud-warning contract for

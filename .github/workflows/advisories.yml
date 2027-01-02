@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install pinned toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
 
@@ -37,18 +37,18 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/bin/cargo-audit
-          key: ${{ runner.os }}-cargo-audit-0.22.2
+          key: ${{ runner.os }}-cargo-audit-0.23.0
 
       - name: Cache cargo deny binary
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/bin/cargo-deny
-          key: ${{ runner.os }}-cargo-deny-0.20.2
+          key: ${{ runner.os }}-cargo-deny-0.22.3
 
       - name: Install cargo-audit and cargo-deny
         run: |
-          command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit --version 0.22.2 --locked
-          command -v cargo-deny >/dev/null 2>&1 || cargo install cargo-deny --version 0.20.2 --locked
+          command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit --version 0.23.0 --locked
+          command -v cargo-deny >/dev/null 2>&1 || cargo install cargo-deny --version 0.22.3 --locked
 
       # Each step runs even when an earlier one failed: one advisory must not
       # hide the next.

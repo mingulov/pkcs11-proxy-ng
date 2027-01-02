@@ -2125,6 +2125,45 @@ fn validate_rejects_zero_rate_limit_window() {
 }
 
 #[test]
+fn operational_limits_have_the_values_of_before_as_defaults() {
+    let cfg: DaemonConfig = toml::from_str(&rate_limit_toml("")).unwrap();
+    let proxy = &cfg.proxy;
+    assert_eq!(proxy.rate_limit_initialize, 600);
+    assert_eq!(proxy.rate_limit_initialize_window_secs, 60);
+    assert_eq!(proxy.max_context_idle_secs, 24 * 60 * 60);
+    assert_eq!(proxy.teardown_timeout_secs, 5);
+    assert_eq!(proxy.token_info_cache_secs, 5);
+    assert_eq!(proxy.slot_event_timeout_secs, 5);
+    assert_eq!(proxy.tls_handshake_timeout_secs, 10);
+    assert_eq!(proxy.tcp_keepalive_retries, 3);
+    assert_eq!(cfg.audit.checkpoint_interval_records, 100);
+    assert_eq!(cfg.resilience.metrics_max_connections, None);
+}
+
+#[test]
+fn operational_limits_refuse_values_that_cannot_work() {
+    for (section, setting, value) in [
+        ("proxy", "rate_limit_initialize_window_secs", 0),
+        ("proxy", "max_context_idle_secs", 0),
+        ("proxy", "teardown_timeout_secs", 0),
+        ("proxy", "slot_event_timeout_secs", 0),
+        ("proxy", "tls_handshake_timeout_secs", 0),
+        ("proxy", "tcp_keepalive_retries", 0),
+        ("proxy", "tcp_keepalive_retries", 128),
+        ("resilience", "metrics_max_connections", 0),
+        ("audit", "checkpoint_interval_records", 0),
+    ] {
+        let toml = rate_limit_toml(&format!("[{section}]\n{setting} = {value}\n"));
+        let cfg: DaemonConfig = toml::from_str(&toml).unwrap();
+        let err = cfg.validate().unwrap_err();
+        assert!(err.contains(&format!("{section}.{setting}")), "{setting} = {value}: {err}");
+    }
+    // These two can be turned off.
+    let toml = rate_limit_toml("[proxy]\nrate_limit_initialize = 0\ntoken_info_cache_secs = 0\n");
+    toml::from_str::<DaemonConfig>(&toml).unwrap().validate().unwrap();
+}
+
+#[test]
 fn validate_rejects_zero_login_cooldown() {
     let toml = rate_limit_toml(
         "[rate_limit]\nper_slot_failed_login_budget = 3\nper_slot_failed_login_cooldown_secs = 0\n",

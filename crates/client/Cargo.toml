@@ -16,15 +16,14 @@ include = ["Cargo.toml", "README.md", "LICENSE-APACHE", "LICENSE-MIT", "src/**",
 targets = ["x86_64-unknown-linux-gnu"]
 
 [dependencies]
-pkcs11-proxy-ng-types = { version = "=0.4.0", path = "../types" }
-pkcs11-proxy-ng-proto = { version = "=0.4.0", path = "../proto" }
-# Client side only: `channel` transport + `codegen` + `tls-ring` (mTLS client
+pkcs11-proxy-ng-types = { version = "=0.4.1", path = "../types" }
+pkcs11-proxy-ng-proto = { version = "=0.4.1", path = "../proto" }
+# Client side only: `channel` transport + `codegen` + `tls-aws-lc` (mTLS client
 # config). No server stack.
-tonic = { workspace = true, features = ["channel", "codegen", "tls-ring"] }
+tonic = { workspace = true, features = ["channel", "codegen", "tls-aws-lc"] }
 # W1-L16-15: client async surface only (UnixStream dial, sync/time, spawn).
 tokio = { workspace = true, features = ["rt", "sync", "time", "net", "macros"] }
 tracing.workspace = true
-uuid.workspace = true
 # Unix-domain-socket transport (local-testing endpoint): a tower connector
 # dialing a tokio UnixStream, adapted to hyper's IO traits via TokioIo.
 tower = { version = "0.5", features = ["util"] }

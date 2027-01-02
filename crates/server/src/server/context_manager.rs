@@ -781,16 +781,12 @@ pub struct ContextManager {
     slot_map: Arc<RwLock<SlotMap>>,
     lease_duration: std::time::Duration,
     max_contexts: usize,
-    /// Longest idle time while holding sessions (D4): bounds the
-    /// session-holding exemption in `is_reapable`. Production value is
-    /// `MAX_CONTEXT_IDLE`; tests shrink it via
-    /// `new_with_max_context_idle`.
-    max_context_idle: std::time::Duration,
+    limits: Limits,
     /// Cache of `(label, serial)` per backend slot, captured when the daemon
     /// last read `C_GetTokenInfo` for an authorization check (M9). Authorization
     /// is otherwise a blocking backend call on every discovery/open. Entries are
     /// invalidated explicitly on slot re-registration AND expire after
-    /// `TOKEN_INFO_CACHE_TTL`, so a token swapped without a re-registration is
+    /// `proxy.token_info_cache_secs`, so a token swapped without a re-registration is
     /// re-read within at most the TTL — the cache never authorizes against a
     /// token-identity older than that.
     token_info_cache: Arc<DashMap<BackendSlotId, (Instant, String, String)>>,
@@ -949,11 +945,6 @@ enum TransientCarrierOutcome {
     OpenFailed(CkRv),
 }
 
-/// Maximum age of a cached `(label, serial)` before an authorization check
-/// re-reads `C_GetTokenInfo`. Bounds the staleness of token-policy decisions
-/// after an undetected runtime token change (M9).
-const TOKEN_INFO_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// RAII guard marking a backend operation in flight for one context. While it
 /// lives, eviction skips that context (see `ContextManager::begin_operation`).
 #[derive(Clone)]
@@ -1045,7 +1036,7 @@ impl ContextManager {
             slot_map: Arc::new(RwLock::new(SlotMap::new())),
             lease_duration,
             max_contexts,
-            max_context_idle: MAX_CONTEXT_IDLE,
+            limits: Limits::default(),
             token_info_cache: Arc::new(DashMap::new()),
             token_info_publication: Arc::new(std::sync::Mutex::new(())),
             login_locks: Arc::new(DashMap::new()),
@@ -1060,6 +1051,15 @@ impl ContextManager {
             context_admission_reservations: Arc::new(std::sync::Mutex::new(0)),
             connection_registry: ConnectionRegistry::new(),
         }
+    }
+
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    pub(crate) fn limits(&self) -> &Limits {
+        &self.limits
     }
 
     /// The shared live-connection registry. The daemon's listeners
@@ -1116,7 +1116,7 @@ impl ContextManager {
         max_context_idle: std::time::Duration,
     ) -> Self {
         let mut mgr = Self::new(lease_duration, max_contexts);
-        mgr.max_context_idle = max_context_idle;
+        mgr.limits.max_context_idle = max_context_idle;
         mgr
     }
 
@@ -1380,9 +1380,9 @@ impl ContextManager {
     }
 
     /// Cached `(label, serial)` for `backend_slot` if it was read within
-    /// `TOKEN_INFO_CACHE_TTL`; otherwise `None` (the caller must re-read it).
+    /// `proxy.token_info_cache_secs`; otherwise `None` (the caller must re-read it).
     pub fn cached_token_info(&self, backend_slot: BackendSlotId) -> Option<(String, String)> {
-        self.cached_token_info_within(backend_slot, TOKEN_INFO_CACHE_TTL)
+        self.cached_token_info_within(backend_slot, self.limits.token_info_ttl)
     }
 
     /// Look up the backend slot that owns `virtual_session` within context
@@ -2501,7 +2501,7 @@ impl ContextManager {
             slot,
             preferred_session,
             departed_login,
-            TEARDOWN_BACKEND_TIMEOUT,
+            self.limits.teardown_timeout,
         )
         .await
     }
@@ -2750,7 +2750,8 @@ impl ContextManager {
         backend: &Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend>,
         plans: Vec<ContextTeardownPlan>,
     ) {
-        self.execute_teardown_plans_with_timeout(backend, plans, TEARDOWN_BACKEND_TIMEOUT).await;
+        self.execute_teardown_plans_with_timeout(backend, plans, self.limits.teardown_timeout)
+            .await;
     }
 
     /// [`Self::execute_teardown_plans`] with an explicit per-call backend
@@ -2802,7 +2803,7 @@ impl ContextManager {
         &self,
         backend: &Arc<dyn pkcs11_proxy_ng_backend::Pkcs11Backend>,
     ) -> Vec<ClientContextId> {
-        self.evict_expired_with_timeout(backend, TEARDOWN_BACKEND_TIMEOUT).await
+        self.evict_expired_with_timeout(backend, self.limits.teardown_timeout).await
     }
 
     /// [`Self::evict_expired`] with an explicit per-call backend timeout for
@@ -2845,7 +2846,7 @@ impl ContextManager {
     ///
     /// D4: a context holding open backend sessions on a live connection is
     /// additionally exempt until it has been idle for the cap
-    /// (`MAX_CONTEXT_IDLE`) — it is live work sitting
+    /// (`proxy.max_context_idle_secs`) — it is live work sitting
     /// idle between calls, and reaping it would kill its sessions. Past
     /// the cap it is reapable again, bounding the exemption. A lost
     /// connection ends the exemption but not the lease: it does not prove
@@ -2862,7 +2863,7 @@ impl ContextManager {
         idle > self.lease_duration
             && (!ctx.has_open_backend_sessions()
                 || ctx.is_transport_dead()
-                || idle > self.max_context_idle)
+                || idle > self.limits.max_context_idle)
     }
 
     fn collect_expired_context_ids(&self, now: Instant) -> Vec<ClientContextId> {
@@ -2896,18 +2897,47 @@ impl ContextManager {
     }
 }
 
-/// Per-call backend timeout for context-teardown work (W1-C2-03): session
-/// closes and last-holder logouts during eviction/finalize. Teardown is
-/// best-effort background reaping, so it gets a shorter bound than the
-/// data-plane `proxy.request_timeout_secs` default — a wedged backend must
-/// not stall lease reaping (or session close) beyond this per call.
-const TEARDOWN_BACKEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// The settings of `[proxy]` that only matter here.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Longest idle time while holding sessions (D4): bounds the
+    /// session-holding exemption in `is_reapable`, so an abandoned client
+    /// cannot stay forever.
+    pub max_context_idle: Duration,
+    /// Per-call backend timeout for context-teardown work (W1-C2-03): session
+    /// closes and last-holder logouts during eviction/finalize. Teardown is
+    /// best-effort background reaping, so a wedged backend must not stall
+    /// lease reaping (or session close) beyond this per call.
+    pub teardown_timeout: Duration,
+    /// Maximum age of a cached `(label, serial)` before an authorization check
+    /// re-reads `C_GetTokenInfo`. Bounds the staleness of token-policy
+    /// decisions after an undetected runtime token change (M9).
+    pub token_info_ttl: Duration,
+    /// Bound for a `CKF_DONT_BLOCK` backend wait (W1-L6-10). A correct provider
+    /// answers a nonblocking poll in microseconds; only a faulty one parks it.
+    /// Past this grace the daemon answers transport deadline (client-mapped to
+    /// `CKR_FUNCTION_FAILED` per ADR-0003) and abandons the parked call. The
+    /// detached worker keeps its ownership through settlement, but a late event
+    /// may be lost.
+    pub slot_event_grace: Duration,
+}
 
-/// Longest a context may sit idle while it holds open backend sessions:
-/// 24h (D4). `evict_expired` exempts such contexts from the lease — they
-/// are live work between calls — and this bounds the exemption, so an
-/// abandoned one cannot leak forever.
-const MAX_CONTEXT_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+impl From<&crate::config::ProxyConfig> for Limits {
+    fn from(proxy: &crate::config::ProxyConfig) -> Self {
+        Self {
+            max_context_idle: Duration::from_secs(proxy.max_context_idle_secs),
+            teardown_timeout: Duration::from_secs(proxy.teardown_timeout_secs),
+            token_info_ttl: Duration::from_secs(proxy.token_info_cache_secs),
+            slot_event_grace: Duration::from_secs(proxy.slot_event_timeout_secs),
+        }
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::from(&crate::config::ProxyConfig::default())
+    }
+}
 
 #[cfg(test)]
 mod tests;

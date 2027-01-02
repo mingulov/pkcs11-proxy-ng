@@ -2,7 +2,8 @@
 
 For TCP connections, configure mutual TLS on the daemon and shim. This guide
 creates a CA, a server certificate, and one client certificate. The daemon
-accepts TLS 1.3 only.
+accepts TLS 1.3 only. From v0.4.1, both sides prefer the hybrid post-quantum key
+exchange `X25519MLKEM768`.
 
 > For same-host deployments, use a Unix socket with peer-credential auth; see
 > [Unix-domain socket](#unix-domain-socket-alternative).

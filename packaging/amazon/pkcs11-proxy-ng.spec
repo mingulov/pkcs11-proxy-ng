@@ -11,7 +11,7 @@
 # tools and the explicitly namespaced Python 3.11 interpreter.
 
 Name:           pkcs11-proxy-ng
-Version:        0.4.0
+Version:        0.4.1
 Release:        1%{?dist}
 Summary:        Rust PKCS#11 remote proxy
 
@@ -187,6 +187,11 @@ EOF
 exit 0
 
 %changelog
+* Sat Jan 02 2027 Denis Mingulov <denis@mingulov.com> - 0.4.1-1
+- Do not read program memory after the nonce of Salsa20 and ChaCha20 with Poly1305.
+  Generate one-time passwords, finish asynchronous calls that return bytes, and
+  support more mechanisms and the parameters of message inits.
+
 * Fri Dec 25 2026 Denis Mingulov <denis@mingulov.com> - 0.4.0-1
 - Add proxy.provider_mode = "separate": a provider process for each client. Stop
   the daemon without waiting for idle clients, and count and record failed logins

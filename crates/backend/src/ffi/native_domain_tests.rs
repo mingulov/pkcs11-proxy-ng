@@ -763,6 +763,7 @@ fn native_domain_global_serial_release_drop_recycles_after_full_retirement() {
             func_list_3_2: None,
             initialize_args: None,
             mech_cache: dashmap::DashMap::new(),
+            async_calls: Default::default(),
             last_init_family: dashmap::DashMap::new(),
             session_slot_map: dashmap::DashMap::new(),
             slot_sessions: dashmap::DashMap::new(),

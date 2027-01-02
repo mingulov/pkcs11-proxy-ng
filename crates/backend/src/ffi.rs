@@ -5,6 +5,8 @@ use pkcs11_proxy_ng_types::*;
 use std::collections::HashSet;
 use std::ffi::CString;
 
+#[path = "ffi/async_ops.rs"]
+mod async_ops;
 #[path = "ffi/authenticated_typed_ops.rs"]
 mod authenticated_typed_ops;
 #[path = "ffi/authenticated_wrap_ops.rs"]
@@ -165,6 +167,19 @@ macro_rules! session_object_unit {
 }
 pub(crate) use session_object_unit;
 
+/// A function of the 3.0 family, from the lowest-version table that has it: 3.0,
+/// then 3.1, then the 3.0 prefix of 3.2 (issue #28).
+macro_rules! resolve_3_0_fn {
+    ($self:expr, $fn_name:ident) => {
+        [$self.func_list_3_0, $self.func_list_3_1, $self.func_list_3_2_as_3_0_prefix()]
+            .into_iter()
+            .flatten()
+            .find_map(|fl| unsafe { (*fl).$fn_name })
+            .ok_or(CkRv::FUNCTION_NOT_SUPPORTED)
+    };
+}
+pub(crate) use resolve_3_0_fn;
+
 /// Dispatch a call through a 3.x function list pointer (W1-L11-02).
 ///
 /// Looks like a plain call, but the expansion carries two hidden early
@@ -205,14 +220,7 @@ macro_rules! call_3x_fn {
         // argument expressions after table resolution — routing through
         // `call_unit` would force hoisting and change refusal precedence.
         let _admission: &crate::ffi::native_domain::OrdinaryGuard = $admission;
-        let f = [$self.func_list_3_0, $self.func_list_3_1, $self.func_list_3_2_as_3_0_prefix()]
-            .into_iter()
-            .flatten()
-            .find_map(|fl| unsafe { (*fl).$fn_name });
-        let f = match f {
-            Some(f) => f,
-            None => return Err(CkRv::FUNCTION_NOT_SUPPORTED),
-        };
+        let f = $crate::ffi::resolve_3_0_fn!($self, $fn_name)?;
         let rv = unsafe { f($($arg),*) };
         FfiBackend::ck_result(rv)
     }};
@@ -332,6 +340,8 @@ pub struct FfiBackend {
     /// Sharded (`DashMap`) so concurrent sessions doing crypto `*Init` calls on
     /// the shared backend do not serialise on one global lock (L4).
     mech_cache: DashMap<(u64, OperationFamily), ffi_conversion::FfiMechanism>,
+    /// Buffers of calls that the provider finishes later, by session.
+    async_calls: async_ops::AsyncCalls,
     /// Per-session marker naming the family stored by the last `*Init` call.
     /// Preserves the documented [`Pkcs11Backend::session_output_mechanism_params`]
     /// contract ("set by the last `*_init` call") now that retention slots
@@ -410,6 +420,7 @@ impl FfiBackend {
             func_list_3_2: None,
             initialize_args: None,
             mech_cache: dashmap::DashMap::new(),
+            async_calls: Default::default(),
             last_init_family: dashmap::DashMap::new(),
             session_slot_map: dashmap::DashMap::new(),
             slot_sessions: dashmap::DashMap::new(),
@@ -441,6 +452,7 @@ impl FfiBackend {
             func_list_3_2,
             initialize_args: None,
             mech_cache: dashmap::DashMap::new(),
+            async_calls: Default::default(),
             last_init_family: dashmap::DashMap::new(),
             session_slot_map: dashmap::DashMap::new(),
             slot_sessions: dashmap::DashMap::new(),
@@ -1474,6 +1486,14 @@ impl Pkcs11Backend for FfiBackend {
         self.ffi_session_cancel(session, flags)
     }
 
+    fn async_complete(
+        &self,
+        session: CkSessionHandle,
+        function_name: &str,
+    ) -> CkResult<(u64, SecretBytes, u64, CkObjectHandle, CkObjectHandle)> {
+        self.ffi_async_complete(session, function_name)
+    }
+
     fn get_session_validation_flags(
         &self,
         session: CkSessionHandle,
@@ -2154,6 +2174,15 @@ impl Pkcs11Backend for FfiBackend {
         pkcs11_proxy_ng_proto::convert::message_params::MessageParameter,
     )> {
         self.ffi_sign_message_next_exact_msg(session, msg_param, data_part, output_spec)
+    }
+
+    fn message_call_classic(
+        &self,
+        session: CkSessionHandle,
+        parameter: &ValidatedMechanismParams,
+        call: crate::ClassicMessageCall<'_>,
+    ) -> CkResult<CkOutputBufferResult> {
+        self.ffi_message_call_classic(session, parameter, call)
     }
 
     // --- BUG-001: Interface version transparency ---
@@ -3726,20 +3755,6 @@ mod tests {
             backend.lifecycle_domain.admit_ordinary().unwrap_err(),
             CkRv::CRYPTOKI_NOT_INITIALIZED,
             "sealed domain denies after Finalize under load"
-        );
-    }
-
-    #[test]
-    fn q16_ffi_async_complete_unsupported() {
-        // Q16 box 3: native AsyncComplete support remains
-        // unimplemented — `FfiBackend` keeps the trait default, so a
-        // provider async operation can never be polled to completion
-        // through the FFI backend.
-        let mut functions = Box::new(cryptoki_sys::CK_FUNCTION_LIST::default());
-        let backend = FfiBackend::test_backend_with_tables(functions.as_mut(), None, None);
-        assert_eq!(
-            Pkcs11Backend::async_complete(&backend, CkSessionHandle(1), "C_Sign"),
-            Err(CkRv::FUNCTION_NOT_SUPPORTED)
         );
     }
 }

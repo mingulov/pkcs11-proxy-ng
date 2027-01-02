@@ -90,7 +90,7 @@ for i in $(seq 1 100); do
         exec 3>&- 3<&-
         break
     fi
-    if ! docker ps -q --no-trunc | grep -q "$CONTAINER"; then
+    if ! grep -q "$CONTAINER" < <(docker ps -q --no-trunc); then
         echo "FAIL: wine daemon container exited; log follows" >&2
         docker logs "$CONTAINER" >&2 || true
         exit 1

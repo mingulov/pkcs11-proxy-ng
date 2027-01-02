@@ -20,7 +20,8 @@ use pkcs11_proxy_ng_types::{
 };
 
 use super::ffi_conversion::mechanism::{
-    FfiHashSignAdditionalContext, FfiKmacParams, FfiMuGenParams, FfiSignAdditionalContext,
+    FfiHashSignAdditionalContext, FfiIke2PrfMultiKeyDeriveParams, FfiIke2PrfResumeDeriveParams,
+    FfiKmacParams, FfiMuGenParams, FfiSignAdditionalContext,
 };
 use super::ffi_conversion::mechanism_to_ffi;
 
@@ -295,6 +296,22 @@ unsafe fn use_as_provider(native: &ck::CK_MECHANISM, params: Option<&CkMechanism
         }
         P::Ike2PrfPlusDerive(_) => {
             legs!(ck::CK_IKE2_PRF_PLUS_DERIVE_PARAMS: pSeedData, ulSeedDataLen)
+        }
+        P::DsaParameterGen(_) => {
+            let s = load!(ck::CK_DSA_PARAMETER_GEN_PARAM);
+            unsafe { write_bytes(s.pSeed.cast(), s.ulSeedLen as usize) };
+        }
+        P::Ike2PrfMultiKeyDerive(_) => {
+            legs!(FfiIke2PrfMultiKeyDeriveParams: p_ni, ul_ni_len; p_nr, ul_nr_len);
+            let s = load!(FfiIke2PrfMultiKeyDeriveParams);
+            if !s.ph_sk.is_null() {
+                for index in 0..s.ul_num_keys as usize {
+                    std::hint::black_box(unsafe { s.ph_sk.add(index).read() });
+                }
+            }
+        }
+        P::Ike2PrfResumeDerive(_) => {
+            legs!(FfiIke2PrfResumeDeriveParams: p_ni, ul_ni_len; p_nr, ul_nr_len)
         }
         P::Sp800108Kdf(_) => {
             let s = load!(ck::CK_SP800_108_KDF_PARAMS);

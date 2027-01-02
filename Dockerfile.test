@@ -16,7 +16,7 @@
 # W1-L16-11: base pinned by digest (tag kept for readability; the digest
 # is what Docker pulls). Re-pin with the registry's current digest when
 # moving Fedora versions.
-FROM fedora:43@sha256:a651ddf48ea28a06ed4e1e6519f51c9f47e7a5a138722ade87369b8fbb7e5b42 AS deps
+FROM fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e AS deps
 
 RUN dnf install -y \
         bash curl git python3 unzip \
@@ -31,11 +31,11 @@ RUN dnf install -y \
 # W1-L16-09/W1-L16-12: versioned rustup bootstrap (not the floating
 # sh.rustup.rs pipe) installing the rust-toolchain.toml channel, with the
 # init binary's SHA256 verified before execute. Hashes below are the
-# published static.rust-lang.org rustup-init.sha256 values for 1.29.1.
-ARG RUSTUP_VERSION=1.29.1
+# published static.rust-lang.org rustup-init.sha256 values for 1.29.4.
+ARG RUSTUP_VERSION=1.29.4
 ARG RUST_TOOLCHAIN=1.101.0
-ARG RUSTUP_SHA256_AMD64=dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71
-ARG RUSTUP_SHA256_ARM64=15f6e4ce9f583b929c996c91562bad6d4454f3281de858b02cdfdef615fac433
+ARG RUSTUP_SHA256_AMD64=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+ARG RUSTUP_SHA256_ARM64=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125
 RUN set -eu; \
     ARCH="$(uname -m)"; \
     case "$ARCH" in \
@@ -51,11 +51,11 @@ RUN set -eu; \
 ENV PATH="/root/.cargo/bin:${PATH}"
 
 # W1-L16-13: pinned protoc matching mise.toml (single version
-# everywhere), hash-verified before extract. TOFU-pinned 2026-10-06
-# from the protobuf v36.2 release assets.
-ARG PROTOC_VERSION=36.2
-ARG PROTOC_SHA256_AMD64=121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278
-ARG PROTOC_SHA256_ARM64=8b8f18bd2b30346efbc698dd5a73dd7c805f3ef8380f6dfc95c768f3f1852f6a
+# everywhere), hash-verified before extract. TOFU-pinned 2027-01-02
+# from the protobuf v37.1 release assets.
+ARG PROTOC_VERSION=37.1
+ARG PROTOC_SHA256_AMD64=46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8
+ARG PROTOC_SHA256_ARM64=9a7af4dd2e1fbfd72d84cf8c98733198d0aae28966871e57dca5e90236cc7462
 RUN set -eu; \
     ARCH="$(uname -m)"; \
     case "$ARCH" in \
@@ -70,12 +70,12 @@ RUN set -eu; \
     protoc --version
 
 # Build Kryoptic (cached unless version changes). W1-L16-12: tarball
-# SHA256 verified before extract (TOFU-pinned 2026-09-21; the codeload
-# bytes are stable for the v1.5.0 tag, so a mismatch fails closed).
+# SHA256 verified before extract (TOFU-pinned 2027-01-02; the codeload
+# bytes are stable for the v1.5.5 tag, so a mismatch fails closed).
 # Note: kryoptic ships no Cargo.lock, so its own build stays unlocked;
 # only workspace builds carry --locked.
-ARG KRYOPTIC_VERSION=1.5.0
-ARG KRYOPTIC_SHA256=0988f6eb9d8a82bd6a8e4c4d02c5a0bab57ede8cd5250280489e85dc631ff7c9
+ARG KRYOPTIC_VERSION=1.5.5
+ARG KRYOPTIC_SHA256=beeabffae2a97941f2f579126bed796de3e471c6f2528cd98b3ef78236c343d7
 RUN set -eu; \
     curl -fsSL "https://github.com/latchset/kryoptic/archive/v${KRYOPTIC_VERSION}.tar.gz" -o /tmp/kryoptic.tar.gz; \
     echo "${KRYOPTIC_SHA256}  /tmp/kryoptic.tar.gz" | sha256sum -c -; \

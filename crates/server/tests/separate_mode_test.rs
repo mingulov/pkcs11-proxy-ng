@@ -166,14 +166,6 @@ impl Daemon {
         start.elapsed()
     }
 
-    /// Wait until two workers are ready for the next clients.
-    async fn two_workers_wait(&self) {
-        let ready = || self.log().matches("\"Starting gRPC server\"").count() >= 2;
-        wait_until("two workers wait", ready).await;
-        // The front process hears about it at the same moment.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
-
     fn workers(&self) -> HashSet<u32> {
         children(self.child.id())
     }
@@ -328,6 +320,44 @@ async fn the_number_of_clients_is_limited() {
         assert!(start.elapsed() < DEADLINE, "the place never became free");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test]
+async fn the_limit_for_initialize_can_be_changed() {
+    for mode in ["single", "separate"] {
+        for (limit, allowed) in [(2, 2), (0, 5)] {
+            let proxy = format!("max_contexts = 8\nrate_limit_initialize = {limit}");
+            let Some(mut daemon) = Daemon::start_as(mode, 1, &proxy).await else { return };
+            let endpoint = daemon.endpoint().await;
+            let mut clients = Vec::new();
+            for _ in 0..5 {
+                let mut client = Pkcs11Client::connect(&endpoint).await.expect("connect");
+                if client.initialize().await.is_ok() {
+                    clients.push(client);
+                }
+            }
+            assert_eq!(clients.len(), allowed, "{mode}, limit {limit}");
+        }
+    }
+}
+
+/// A provider reads the state of its tokens when it is loaded. In a process that
+/// was started earlier, a client would miss what has changed since then.
+#[tokio::test]
+async fn the_provider_of_a_client_is_loaded_when_the_client_starts() {
+    let mut daemon = daemon!("max_contexts = 8\neviction_interval_secs = 1");
+    let endpoint = daemon.endpoint().await;
+    let mut clients = Vec::new();
+    for _ in 0..4 {
+        // Time for the daemon to start processes in advance, if it did.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let earlier = daemon.workers();
+        let (client, worker) = daemon.client(&endpoint).await;
+        assert!(!earlier.contains(&worker), "{worker} is one of {earlier:?}");
+        clients.push(client);
+    }
+    // One process answers calls that belong to no client.
+    assert_eq!(daemon.workers().len(), 4 + 1);
 }
 
 #[tokio::test]
@@ -532,11 +562,10 @@ async fn the_daemon_is_not_ready_without_a_provider() {
         answer.into_inner().status().as_str_name()
     };
     assert_eq!(status().await, "SERVING");
-    daemon.two_workers_wait().await;
-    std::fs::remove_file(&daemon.module).unwrap();
-    // The workers that wait are still good.
     let (_a, _) = daemon.client(&endpoint).await;
-    let (_b, _) = daemon.client(&endpoint).await;
+    std::fs::remove_file(&daemon.module).unwrap();
+    let mut client = Pkcs11Client::connect(&endpoint).await.unwrap();
+    client.initialize().await.unwrap_err();
     let start = Instant::now();
     while status().await != "NOT_SERVING" {
         assert!(start.elapsed() < DEADLINE, "{}", daemon.log());
@@ -694,18 +723,16 @@ fn hang_new_providers(daemon: &Daemon) {
 async fn an_abandoned_start_leaves_no_process() {
     let mut daemon = daemon!("max_contexts = 20\nstartup_timeout_secs = 600");
     let endpoint = daemon.endpoint().await;
-    daemon.two_workers_wait().await;
-    hang_new_providers(&daemon);
     let (_a, _) = daemon.client(&endpoint).await;
-    let (_b, _) = daemon.client(&endpoint).await;
-    // One more is being started to wait for a client.
-    wait_until("a start hangs", || daemon.workers().len() >= 3).await;
-    for _ in 0..3 {
+    hang_new_providers(&daemon);
+    let calls = (0..3).map(|_| async {
         let mut client = Pkcs11Client::connect(&endpoint).await.unwrap();
-        client.set_rpc_timeout(Duration::from_millis(500));
+        client.set_rpc_timeout(Duration::from_secs(2));
         client.initialize().await.unwrap_err();
-    }
-    wait_until("the abandoned workers are gone", || daemon.workers().len() <= 3).await;
+    });
+    let starts = wait_until("three starts hang", || daemon.workers().len() >= 2 + 3);
+    tokio::join!(futures::future::join_all(calls), starts);
+    wait_until("the abandoned workers are gone", || daemon.workers().len() <= 2).await;
     let workers = daemon.workers();
     kill(daemon.child.id(), libc::SIGTERM);
     daemon.end().await;
@@ -748,7 +775,7 @@ async fn calls_without_a_client_do_not_add_processes() {
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
     most = most.max(daemon.workers().len());
-    assert!(most <= 4, "{most} processes for two clients and two that wait");
+    assert!(most <= 3, "{most} processes for two clients and calls without one");
 }
 
 #[tokio::test]

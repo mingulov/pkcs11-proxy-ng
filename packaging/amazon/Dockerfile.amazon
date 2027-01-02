@@ -15,9 +15,9 @@
 # same image explicitly (.gitlab-ci.yml); local builds override with
 # --build-arg AMAZON_BUILD_IMAGE=<pinned image>. Re-pin with the
 # registry's current digest when moving Amazon Linux versions.
-ARG AMAZON_BUILD_IMAGE=amazonlinux:2023@sha256:74c545e3e04db388b00bd31d7cc5640d4e9c12058a6d72af938d113da3c82893
+ARG AMAZON_BUILD_IMAGE=amazonlinux:2023@sha256:e07470f44106801bb05869f234fb902712e1aaf5dc6c55d57bfe0c098caab92c
 ARG READY_IMAGE=scratch
-ARG APP_VERSION=0.4.0
+ARG APP_VERSION=0.4.1
 ARG BUILD_DATE=unknown
 ARG GIT_COMMIT=unknown
 
@@ -30,11 +30,11 @@ ENV CARGO_INCREMENTAL=0
 # Deferred T22 F6: versioned rustup bootstrap (not the floating
 # install pipe) installing the receipted toolchain, with the init
 # binary's SHA256 verified before execute. Hashes below are the
-# published static.rust-lang.org rustup-init.sha256 values for 1.29.1.
-ARG RUSTUP_VERSION=1.29.1
+# published static.rust-lang.org rustup-init.sha256 values for 1.29.4.
+ARG RUSTUP_VERSION=1.29.4
 ARG RUST_TOOLCHAIN=1.101.0
-ARG RUSTUP_SHA256_AMD64=dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71
-ARG RUSTUP_SHA256_ARM64=15f6e4ce9f583b929c996c91562bad6d4454f3281de858b02cdfdef615fac433
+ARG RUSTUP_SHA256_AMD64=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+ARG RUSTUP_SHA256_ARM64=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125
 
 ARG APP_VERSION
 
@@ -100,7 +100,7 @@ RUN <<EOF
     dnf -y install /rpm/"${pkg}"-*.rpm
     for item in LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES \
                 notice-inventory.json build-provenance.json \
-                license-material/ring-0.17.14/licenses/LICENSE \
+                license-material/aws-lc-sys-0.48.0/licenses/aws-lc/LICENSE \
                 license-material/rust-std/COPYRIGHT-library.html; do
       test -s "/usr/share/licenses/$pkg/$item"
     done

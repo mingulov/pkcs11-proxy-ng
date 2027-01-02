@@ -2,7 +2,7 @@ use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
 
-use tokio_rustls::rustls::crypto::ring;
+use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::pki_types::pem::PemObject as _;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::server::WebPkiClientVerifier;
@@ -52,11 +52,8 @@ pub fn server_tls_config(tcp: &TcpListenerConfig) -> Result<Option<ServerConfig>
             if ignored > 0 {
                 tracing::warn!(ignored, "unusable certificates in listener.remote.ca_cert");
             }
-            #[expect(
-                deprecated,
-                reason = "ring has no post-quantum algorithms; tonic is built with it too"
-            )]
-            let provider = Arc::new(ring::default_provider());
+            // Prefers the hybrid post-quantum key exchange X25519MLKEM768.
+            let provider = Arc::new(aws_lc_rs::default_provider());
             let verifier =
                 WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
                     .build()

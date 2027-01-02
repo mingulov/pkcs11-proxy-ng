@@ -150,6 +150,42 @@ unsafe extern "C" fn wrap(
     unsafe { ExactOracle_ByteOutput(out, length) }
 }
 
+/// Record the parameter of a message call as the provider sees it.
+///
+/// # Safety
+///
+/// A non-null `pointer` must be readable for `length` bytes. For `CKM_CHACHA20` these
+/// must be a `CK_CHACHA20_PARAMS` with a counter of 4 and a nonce of 12 bytes. Of a
+/// `CK_GCM_MESSAGE_PARAMS` only the fixed bits and the generator are recorded.
+unsafe fn record_parameter(pointer: CK_VOID_PTR, length: CK_ULONG) {
+    let observation = &mut STATE.lock().unwrap().1;
+    observation.parameter_present = u32::from(!pointer.is_null());
+    observation.parameter_length = length as u64;
+    let bytes = &mut observation.parameter_bytes;
+    *bytes = [0; 16];
+    if pointer.is_null() {
+        return;
+    }
+    if MECHANISM.load(Ordering::SeqCst) == CKM_CHACHA20 as u64
+        && length as usize == std::mem::size_of::<CK_CHACHA20_PARAMS>()
+    {
+        unsafe {
+            let parameter = pointer.cast::<CK_CHACHA20_PARAMS>().read_unaligned();
+            bytes.as_mut_ptr().copy_from_nonoverlapping(parameter.pBlockCounter, 4);
+            bytes.as_mut_ptr().add(4).copy_from_nonoverlapping(parameter.pNonce, 12);
+        }
+    } else if MECHANISM.load(Ordering::SeqCst) == CKM_AES_GCM as u64
+        && length as usize == std::mem::size_of::<CK_GCM_MESSAGE_PARAMS>()
+    {
+        let parameter = unsafe { pointer.cast::<CK_GCM_MESSAGE_PARAMS>().read_unaligned() };
+        bytes[..8].copy_from_slice(&(parameter.ulIvFixedBits as u64).to_le_bytes());
+        bytes[8..].copy_from_slice(&(parameter.ivGenerator as u64).to_le_bytes());
+    } else {
+        let len = bytes.len().min(length as usize);
+        unsafe { bytes.as_mut_ptr().copy_from_nonoverlapping(pointer.cast(), len) };
+    }
+}
+
 /// Oracle parameter writeback for message calls (test-only native provider).
 ///
 /// # Safety
@@ -167,6 +203,7 @@ unsafe fn parameter(
     final_part: bool,
     rv: CK_RV,
 ) {
+    unsafe { record_parameter(pointer, length) };
     let mut state = STATE.lock().unwrap();
     if pointer.is_null() || state.0.parameter_action == 0 {
         return;
@@ -343,17 +380,30 @@ unsafe extern "C" fn decrypt_begin(
 }
 unsafe extern "C" fn sign_message(
     _: CK_SESSION_HANDLE,
-    _: CK_VOID_PTR,
-    _: CK_ULONG,
+    p: CK_VOID_PTR,
+    n: CK_ULONG,
     _: CK_BYTE_PTR,
     _: CK_ULONG,
     out: CK_BYTE_PTR,
     len: CK_ULONG_PTR,
 ) -> CK_RV {
+    unsafe { record_parameter(p, n) };
     unsafe { ExactOracle_ByteOutput(out, len) }
 }
-unsafe extern "C" fn sign_begin(_: CK_SESSION_HANDLE, _: CK_VOID_PTR, _: CK_ULONG) -> CK_RV {
+unsafe extern "C" fn sign_begin(_: CK_SESSION_HANDLE, p: CK_VOID_PTR, n: CK_ULONG) -> CK_RV {
+    unsafe { record_parameter(p, n) };
     unsafe { ExactOracle_ByteOutput(std::ptr::null_mut(), std::ptr::null_mut()) }
+}
+unsafe extern "C" fn verify_message(
+    session: CK_SESSION_HANDLE,
+    p: CK_VOID_PTR,
+    n: CK_ULONG,
+    _: CK_BYTE_PTR,
+    _: CK_ULONG,
+    _: CK_BYTE_PTR,
+    _: CK_ULONG,
+) -> CK_RV {
+    unsafe { sign_begin(session, p, n) }
 }
 unsafe extern "C" fn wrap_authenticated(
     _: CK_SESSION_HANDLE,
@@ -582,6 +632,11 @@ fn table(version: CK_VERSION) -> CK_FUNCTION_LIST_3_2 {
         C_SignMessageBegin: Some(sign_begin),
         C_SignMessageNext: Some(sign_message),
         C_MessageSignFinal: Some(close),
+        C_MessageVerifyInit: Some(init),
+        C_VerifyMessage: Some(verify_message),
+        C_VerifyMessageBegin: Some(sign_begin),
+        C_VerifyMessageNext: Some(verify_message),
+        C_MessageVerifyFinal: Some(close),
         C_EncapsulateKey: Some(encapsulate),
         C_WrapKeyAuthenticated: Some(wrap_authenticated),
         ..Default::default()

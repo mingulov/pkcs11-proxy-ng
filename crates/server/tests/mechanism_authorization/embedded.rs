@@ -160,7 +160,7 @@ async fn owned_and_foreign_remapping(entry: Entry) {
         let before = f.backend.mechanism_entry_count(entry);
         assert_eq!(
             invoke(&mut client, 0, entry, hkdf(handle)).await,
-            CkRv::OBJECT_HANDLE_INVALID.0,
+            CkRv::KEY_HANDLE_INVALID.0,
             "{entry:?}, handle={handle}"
         );
         assert_eq!(f.backend.mechanism_entry_count(entry), before);
@@ -272,7 +272,7 @@ async fn shared_remapper_enforces_class_only_embedded_policy() {
     let before = f.backend.mechanism_entry_count(Entry::DeriveKey);
     assert_eq!(
         invoke(&mut client, 0, Entry::DeriveKey, hkdf(denied)).await,
-        CkRv::OBJECT_HANDLE_INVALID.0
+        CkRv::KEY_HANDLE_INVALID.0
     );
     assert_eq!(f.backend.mechanism_entry_count(Entry::DeriveKey), before);
     let (allowed, native) = stale_token_mapping(&f, &client, CkObjectClass::SECRET_KEY, 0xa1).await;
@@ -304,7 +304,7 @@ async fn sp800108_denied_embedded_key(class_only: bool) {
             let before = f.backend.mechanism_entry_count(Entry::DeriveKey);
             assert_eq!(
                 invoke(&mut client, 0, Entry::DeriveKey, sp800108(value, feedback)).await,
-                CkRv::OBJECT_HANDLE_INVALID.0
+                CkRv::KEY_HANDLE_INVALID.0
             );
             assert_eq!(
                 f.backend.mechanism_entry_count(Entry::DeriveKey),
@@ -357,9 +357,9 @@ async fn sp800108_missing_and_malformed_handles_reject_before_dispatch() {
     for feedback in [false, true] {
         for (value, expected) in [
             (vec![1, 2, 3], CkRv::MECHANISM_PARAM_INVALID),
-            (u64::MAX.to_ne_bytes().to_vec(), CkRv::OBJECT_HANDLE_INVALID),
-            (0u32.to_ne_bytes().to_vec(), CkRv::OBJECT_HANDLE_INVALID),
-            (0u64.to_ne_bytes().to_vec(), CkRv::OBJECT_HANDLE_INVALID),
+            (u64::MAX.to_ne_bytes().to_vec(), CkRv::KEY_HANDLE_INVALID),
+            (0u32.to_ne_bytes().to_vec(), CkRv::KEY_HANDLE_INVALID),
+            (0u64.to_ne_bytes().to_vec(), CkRv::KEY_HANDLE_INVALID),
         ] {
             let before = f.backend.mechanism_entry_count(Entry::DeriveKey);
             assert_eq!(

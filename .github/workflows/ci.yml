@@ -77,7 +77,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install pinned toolchain with rustfmt
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           # Must match rust-toolchain.toml (W1-L16-09); the action's
           # RUSTUP_TOOLCHAIN export overrides the file, so the pin is
@@ -97,7 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install pinned toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
 
@@ -105,12 +105,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/bin/cargo-audit
-          key: ${{ runner.os }}-cargo-audit-0.22.2
+          key: ${{ runner.os }}-cargo-audit-0.23.0
 
       - name: Install cargo-audit
         run: |
           if ! command -v cargo-audit >/dev/null 2>&1; then
-            cargo install cargo-audit --version 0.22.2 --locked
+            cargo install cargo-audit --version 0.23.0 --locked
           fi
 
       - name: cargo audit
@@ -135,7 +135,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install pinned toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
 
@@ -143,12 +143,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/bin/cargo-deny
-          key: ${{ runner.os }}-cargo-deny-0.20.2
+          key: ${{ runner.os }}-cargo-deny-0.22.3
 
       - name: Install cargo-deny
         run: |
           if ! command -v cargo-deny >/dev/null 2>&1; then
-            cargo install cargo-deny --version 0.20.2 --locked
+            cargo install cargo-deny --version 0.22.3 --locked
           fi
 
       - name: cargo deny check
@@ -196,10 +196,10 @@ jobs:
         run: |
           set -euo pipefail
           # Single version everywhere: must match mise.toml.
-          SC_VERSION="0.11.0"
-          # TOFU-pinned 2026-09-22 from the v0.11.0 release assets (same
+          SC_VERSION="0.12.0"
+          # TOFU-pinned 2027-01-02 from the v0.12.0 release assets (same
           # precedent as the protoc/Kryoptic pins in Dockerfile.test).
-          SC_SHA256="8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
+          SC_SHA256="28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
           curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SC_VERSION}/shellcheck-v${SC_VERSION}.linux.x86_64.tar.xz" -o /tmp/shellcheck.tar.xz
           echo "${SC_SHA256}  /tmp/shellcheck.tar.xz" | sha256sum -c -
           tar -xJ -C /tmp -f /tmp/shellcheck.tar.xz
@@ -250,7 +250,7 @@ jobs:
       # toolchain (observed: `conflict: bin/cargo-fmt`) and breaks
       # test_package_manifests.setUpClass.
       - name: Install pinned Rust toolchain with rustfmt and clippy
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
           components: rustfmt, clippy
@@ -281,13 +281,13 @@ jobs:
           sudo apt-get install -y build-essential util-linux
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
 
@@ -331,13 +331,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned toolchain with clippy
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
           components: clippy
@@ -406,15 +406,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       # Hard-coded to match rust-version in workspace Cargo.toml.
       # Update both places when the MSRV is bumped.
       - name: Install Rust 1.89 (MSRV)
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.89
 
@@ -450,19 +450,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install system dependencies (32-bit toolchain for ring)
+      - name: Install system dependencies (32-bit toolchain for aws-lc)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y gcc-multilib libc6-dev-i386
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned toolchain with i686 target
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
           targets: i686-unknown-linux-gnu
@@ -505,23 +505,23 @@ jobs:
         run: |
           sudo apt-get update -qq
           # llvm: cc-rs needs llvm-lib (MSVC librarian) to cross-build
-          # ring for windows-msvc (T2run: xwin red without it).
+          # aws-lc for windows-msvc (T2run: xwin red without it).
           sudo apt-get install -y clang lld llvm nasm
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned toolchain with Windows MSVC target
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
           targets: x86_64-pc-windows-msvc
 
       - name: Install cargo-xwin
-        run: cargo install cargo-xwin --version 0.23.1 --locked
+        run: cargo install cargo-xwin --version 0.25.0 --locked
 
       - name: cargo xwin build (client shim + daemon, Windows x64)
         run: |
@@ -564,13 +564,13 @@ jobs:
           sudo apt-get install -y musl-tools
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned toolchain with musl target
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
           targets: x86_64-unknown-linux-musl
@@ -663,13 +663,13 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/pkg-candidate/target" >> "$GITHUB_ENV"
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned toolchain (release)
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
 
@@ -724,13 +724,13 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/pkg-consumers/target" >> "$GITHUB_ENV"
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install Rust 1.89.0 (consumer MSRV)
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.89.0
 
@@ -787,13 +787,13 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/archive-linux/target" >> "$GITHUB_ENV"
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
 
@@ -870,24 +870,24 @@ jobs:
       - name: Install LLVM (clang/lld/llvm-lib) + nasm
         run: |
           sudo apt-get update -qq
-          # llvm-lib (MSVC librarian) lets cc-rs cross-build ring for
+          # llvm-lib (MSVC librarian) lets cc-rs cross-build aws-lc for
           # windows-msvc (same prerequisite as windows-client-llp64).
           sudo apt-get install -y clang lld llvm nasm
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned toolchain with Windows MSVC target
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
           targets: x86_64-pc-windows-msvc
 
       - name: Install cargo-xwin
-        run: cargo install cargo-xwin --version 0.23.1 --locked
+        run: cargo install cargo-xwin --version 0.25.0 --locked
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -961,13 +961,13 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/archive-macos/target" >> "$GITHUB_ENV"
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
 

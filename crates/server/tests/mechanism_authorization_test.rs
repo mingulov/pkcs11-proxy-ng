@@ -238,6 +238,7 @@ async fn invoke(
                     session_handle,
                     mechanism,
                     key_handle,
+                    otp_signature_abi: 0,
                 })
                 .await
                 .unwrap()

@@ -190,6 +190,17 @@ impl Pkcs11Client {
             .map_err(MessageCallError::backend)
     }
 
+    /// The per-message parameter as the structure of the classic call (issue #89).
+    pub(crate) fn proto_parameter_mechanism(
+        &self,
+        parameter: Option<&CkMechanism>,
+    ) -> Result<Option<v1_proto::Mechanism>, MessageCallError> {
+        parameter
+            .map(|mechanism| self.proto_mechanism(mechanism))
+            .transpose()
+            .map_err(MessageCallError::backend)
+    }
+
     pub(crate) fn proto_attribute_queries(
         queries: &[CkAttributeQuery],
     ) -> Vec<v1_proto::AttributeQuery> {
@@ -282,10 +293,7 @@ impl Pkcs11Client {
             parameter: parameter.to_vec(),
             parameter_out_spec: Some(Self::proto_parameter_roundtrip_spec(param_out_spec)),
             flags,
-            mechanism: mechanism
-                .map(|m| self.proto_mechanism(m))
-                .transpose()
-                .map_err(MessageCallError::backend)?,
+            mechanism: self.proto_parameter_mechanism(mechanism)?,
             wrapping_key_handle,
             key_handle,
             message_parameter: self.proto_message_parameter(message_parameter)?,

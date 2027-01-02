@@ -7,8 +7,8 @@
 //! authenticated. It can be restored only unchanged, by the client context that saved
 //! it, on the token that it comes from, and until the daemon ends.
 
-use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
-use ring::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 

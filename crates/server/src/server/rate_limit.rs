@@ -6,11 +6,11 @@
 //! though the trust model already requires intra-VPC network isolation,
 //! defence in depth caps the per-peer rate to a configurable budget.
 //!
-//! The initialize limiter (W1-L7-03) is a SEPARATE, always-on budget:
-//! a default-config flood must not reach the `max_contexts` cap, so the
-//! throttle cannot share the discovery limiter's opt-in (default-off)
-//! state. The budget is a fixed generous constant — legitimate clients
-//! initialize once per process, while a flood trips it loudly.
+//! The initialize limiter (W1-L7-03) is a SEPARATE budget that is on by
+//! default: a default-config flood must not reach the `max_contexts` cap, so
+//! it cannot share the discovery limiter's opt-in (default-off) state. The
+//! default is generous — legitimate clients initialize once per process, while
+//! a flood trips it loudly.
 //!
 //! Implementation: a simple fixed-window counter per peer IP. Memory
 //! is bounded — entries idle for > 5× the window are GC'd lazily by
@@ -40,7 +40,7 @@
 //! quota layer, not this module.
 
 use std::net::IpAddr;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -60,6 +60,17 @@ struct State {
     last_gc: std::sync::Mutex<Instant>,
 }
 
+impl State {
+    fn new(window: Duration, max_per_window: u32) -> Self {
+        Self {
+            window,
+            max_per_window,
+            peers: DashMap::new(),
+            last_gc: std::sync::Mutex::new(Instant::now()),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PeerCell {
     count: u32,
@@ -75,12 +86,7 @@ static STATE: OnceLock<State> = OnceLock::new();
 /// permissive so existing deployments don't suddenly see
 /// RESOURCE_EXHAUSTED).
 pub fn configure(window: Duration, max_per_window: u32) {
-    let _ = STATE.set(State {
-        window,
-        max_per_window,
-        peers: DashMap::new(),
-        last_gc: std::sync::Mutex::new(Instant::now()),
-    });
+    let _ = STATE.set(State::new(window, max_per_window));
 }
 
 /// Check whether a peer may issue another call. Returns `Ok(())`
@@ -90,32 +96,29 @@ pub fn check(peer: IpAddr) -> Result<(), Duration> {
     check_against(STATE.get(), peer, Instant::now())
 }
 
-/// Fixed-window length for the always-on initialize budget (W1-L7-03).
-pub(crate) const INIT_THROTTLE_WINDOW: Duration = Duration::from_secs(60);
-/// Max unauthenticated `Initialize` calls per peer IP per
-/// [`INIT_THROTTLE_WINDOW`] (W1-L7-03). Generous on purpose: legitimate
-/// clients initialize once per process, so 10/s sustained from one IP
-/// still passes deploy herds while a context-creation flood trips the
-/// throttle loudly long before the `max_contexts` cap.
-pub(crate) const INIT_THROTTLE_MAX_PER_WINDOW: u32 = 600;
+/// State for the initialize limit. Separate from the discovery [`STATE`]: it
+/// has its own budget and is on by default.
+static INIT_STATE: OnceLock<State> = OnceLock::new();
 
-/// Always-on per-IP state for the initialize throttle (W1-L7-03).
-/// Separate from the opt-in discovery `STATE` above: initialize
-/// throttling engages under default configuration with no operator
-/// setup and never shares budget with discovery probes.
-static INIT_STATE: LazyLock<State> = LazyLock::new(|| State {
-    window: INIT_THROTTLE_WINDOW,
-    max_per_window: INIT_THROTTLE_MAX_PER_WINDOW,
-    peers: DashMap::new(),
-    last_gc: std::sync::Mutex::new(Instant::now()),
-});
+fn default_init_state() -> State {
+    let proxy = crate::config::ProxyConfig::default();
+    State::new(
+        Duration::from_secs(proxy.rate_limit_initialize_window_secs),
+        proxy.rate_limit_initialize,
+    )
+}
+
+/// Configure the initialize limit. Called once at daemon startup; only the
+/// first call counts. `max_per_window == 0` turns it off.
+pub fn configure_init(window: Duration, max_per_window: u32) {
+    let _ = INIT_STATE.set(State::new(window, max_per_window));
+}
 
 /// Check whether a peer may issue another unauthenticated `Initialize`.
-/// Always on (no `configure` needed); returns `Ok(())` if allowed (and
-/// consumes one budget unit), `Err(retry_after)` if the peer is over
-/// budget.
+/// Returns `Ok(())` if allowed (and consumes one budget unit),
+/// `Err(retry_after)` if the peer is over budget.
 pub fn check_init(peer: IpAddr) -> Result<(), Duration> {
-    check_against(Some(&INIT_STATE), peer, Instant::now())
+    check_against(Some(INIT_STATE.get_or_init(default_init_state)), peer, Instant::now())
 }
 
 /// Pure check against an explicit `State` reference at a given `now`.
@@ -154,7 +157,7 @@ fn check_against(state: Option<&State>, peer: IpAddr, now: Instant) -> Result<()
         && let Ok(mut last) = state.last_gc.try_lock()
         && now.duration_since(*last) >= state.window
     {
-        let stale_after = state.window * 5;
+        let stale_after = state.window.saturating_mul(5);
         state.peers.retain(|_, cell| now.duration_since(cell.window_start) < stale_after);
         *last = now;
     }
@@ -172,12 +175,7 @@ mod tests {
     }
 
     fn fresh_state(window: Duration, max_per_window: u32) -> State {
-        State {
-            window,
-            max_per_window,
-            peers: DashMap::new(),
-            last_gc: std::sync::Mutex::new(Instant::now()),
-        }
+        State::new(window, max_per_window)
     }
 
     #[test]
@@ -267,18 +265,19 @@ mod tests {
     }
 
     #[test]
-    fn init_throttle_is_always_on_under_default_config() {
+    fn init_throttle_is_on_by_default() {
         // W1-L7-03 fix round: the initialize budget engages with no
         // `configure` call (decoupled from the opt-in discovery
         // limiter). Uses a dedicated TEST-NET IP so the shared global
         // cannot interact with other tests touching INIT_STATE.
         let p = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 47));
-        for _ in 0..INIT_THROTTLE_MAX_PER_WINDOW {
+        let defaults = crate::config::ProxyConfig::default();
+        for _ in 0..defaults.rate_limit_initialize {
             assert!(check_init(p).is_ok(), "in-budget initialize checks must pass");
         }
         let retry_after =
             check_init(p).expect_err("over-budget initialize check must be throttled");
         assert!(retry_after > Duration::ZERO);
-        assert!(retry_after <= INIT_THROTTLE_WINDOW);
+        assert!(retry_after <= Duration::from_secs(defaults.rate_limit_initialize_window_secs));
     }
 }

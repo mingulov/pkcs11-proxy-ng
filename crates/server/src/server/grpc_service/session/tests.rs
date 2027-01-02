@@ -2582,6 +2582,7 @@ async fn sign_init_rv(
                 parameter_encoding_version: 0,
             }),
             key_handle: key,
+            otp_signature_abi: 0,
         }),
     )
     .await

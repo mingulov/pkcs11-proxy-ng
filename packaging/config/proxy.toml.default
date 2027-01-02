@@ -63,6 +63,8 @@ backend_health_consecutive_failures = 3
 # lease_seconds: after its last call, how long a disconnected client keeps its
 # sessions and login. Connected clients with open sessions are not affected.
 # lease_seconds = 3600
+# max_context_idle_secs: how long a connected client with open sessions may be idle.
+# max_context_idle_secs = 86400
 # max_contexts = 1
 # provider_mode: "single" = all clients share one provider and its login;
 # "separate" = a provider process for each client. For more than one client use
@@ -75,9 +77,17 @@ backend_health_consecutive_failures = 3
 # TCP keepalive for client connections (the names are historical).
 # http2_keepalive_interval_secs = 15
 # http2_keepalive_timeout_secs = 5
+# tcp_keepalive_retries = 3
+# tls_handshake_timeout_secs = 10
 # rate_limit_get_backend_interfaces = 0
 # rate_limit_window_secs = 1
+# C_Initialize calls from one IP address over TCP without authentication; 0 = no limit.
+# rate_limit_initialize = 600
+# rate_limit_initialize_window_secs = 60
 # login_lock_timeout_secs = 10
+# teardown_timeout_secs = 5
+# slot_event_timeout_secs = 5
+# token_info_cache_secs = 5
 # max_stuck_backend_calls = 5
 
 # [listener.local]

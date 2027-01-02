@@ -53,6 +53,8 @@ fn settle_message_init_error(
 /// under transport capability ≥ 1 (R5/F1) and keep the historical fail-closed
 /// `MECHANISM_PARAM_INVALID` under legacy capability — never a fallback to
 /// raw or classic mechanism bytes.
+/// The parameter structure of the classic call is read field by field, as there,
+/// and travels typed in the mechanism (issue #89).
 ///
 /// Returns the mechanism (None = cancel) and the optional structured init param,
 /// or a `CK_RV` to return directly.
@@ -72,8 +74,8 @@ unsafe fn read_message_init_mechanism(
     // still observe the flag-set/registry-uninstalled window: fail
     // closed with NOT_INITIALIZED instead of panicking (T07, C-B2).
     let registry = state::try_mechanism_registry().map_err(rv_err)?;
-    let shape_name = registry.param_shape(c_mech.mechanism as u64);
-    let shape = MessageParameterShape::from_registry_name(shape_name);
+    let shape = MessageParameterShape::for_encryption(&registry, c_mech.mechanism as u64);
+    let materialized = !c_mech.pParameter.is_null() && c_mech.ulParameterLen != 0;
     // Issue #37: only byte-buffer shapes (or empty inits for
     // registry-declared parameterless mechanisms) may take the
     // message-opaque path — a materialized struct image embeds client
@@ -85,7 +87,7 @@ unsafe fn read_message_init_mechanism(
         && !pkcs11_proxy_ng_types::shape_descriptors::message_opaque_admits_mechanism(
             &registry,
             c_mech.mechanism as u64,
-            !c_mech.pParameter.is_null() && c_mech.ulParameterLen != 0,
+            materialized,
         )
     {
         return Err(rv_err(CkRv::MECHANISM_PARAM_INVALID));
@@ -93,7 +95,7 @@ unsafe fn read_message_init_mechanism(
     let envelope =
         unsafe { message_parameter_roundtrip_spec(c_mech.pParameter, c_mech.ulParameterLen) }
             .map_err(rv_err)?;
-    let msg_param = unsafe {
+    let call = unsafe {
         read_message_parameter_call_for_shape_with_memory(
             c_mech.pParameter.cast_const(),
             c_mech.ulParameterLen,
@@ -104,17 +106,12 @@ unsafe fn read_message_init_mechanism(
             crate::interface_probe::mechanism_parameter_transport_version(),
         )
     }
-    .map_err(rv_err)?
-    .into_parameter();
-    Ok((
-        Some(CkMechanism {
-            mechanism_type: CkMechanismType(c_mech.mechanism as u64),
-            params: None,
-        }),
-        msg_param,
-        Some(envelope),
-        Some(shape),
-    ))
+    .map_err(rv_err)?;
+    let mechanism = call.mechanism().cloned().unwrap_or_else(|| CkMechanism {
+        mechanism_type: CkMechanismType(c_mech.mechanism as u64),
+        params: None,
+    });
+    Ok((Some(mechanism), call.into_parameter(), Some(envelope), Some(shape)))
 }
 
 // ---------------------------------------------------------------------------
@@ -303,7 +300,9 @@ pub unsafe extern "C" fn c_message_sign_init(
                 Err(e) => return rv_err(e),
             })
         };
-        let successful_shape = mech.as_ref().map(|_| MessageParameterShape::Unmodeled);
+        let successful_shape = mech
+            .as_ref()
+            .map(|mech| MessageParameterShape::Classic { mechanism: mech.mechanism_type.0 });
         let saved_shape = operation.shape.take();
         let result = with_client!(client => client.message_sign_init_stateful(
             CkSessionHandle(h_session as u64),
@@ -373,7 +372,9 @@ pub unsafe extern "C" fn c_message_verify_init(
                 Err(e) => return rv_err(e),
             })
         };
-        let successful_shape = mech.as_ref().map(|_| MessageParameterShape::Unmodeled);
+        let successful_shape = mech
+            .as_ref()
+            .map(|mech| MessageParameterShape::Classic { mechanism: mech.mechanism_type.0 });
         let saved_shape = operation.shape.take();
         match with_client!(client => client.message_verify_init_stateful(
             CkSessionHandle(h_session as u64),
@@ -504,7 +505,7 @@ pub unsafe extern "C" fn c_encrypt_message(
             &[],
             &param_out_spec,
             0,
-            None,
+            parameter_call.mechanism(),
             0,
             0,
             parameter_call.parameter(),
@@ -591,6 +592,7 @@ pub unsafe extern "C" fn c_encrypt_message_begin(
         let result = with_client!(client => client.encrypt_message_begin_contract(
             CkSessionHandle(h_session as u64),
             &envelope,
+            parameter_call.mechanism(),
             parameter_call.parameter(),
             aad,
         ));
@@ -691,7 +693,7 @@ pub unsafe extern "C" fn c_encrypt_message_next(
             &[],
             &param_out_spec,
             flags.into(),
-            None,
+            parameter_call.mechanism(),
             0,
             0,
             parameter_call.parameter(),
@@ -802,7 +804,7 @@ pub unsafe extern "C" fn c_decrypt_message(
             &[],
             &param_out_spec,
             0,
-            None,
+            parameter_call.mechanism(),
             0,
             0,
             parameter_call.parameter(),
@@ -889,6 +891,7 @@ pub unsafe extern "C" fn c_decrypt_message_begin(
         let result = with_client!(client => client.decrypt_message_begin_contract(
             CkSessionHandle(h_session as u64),
             &envelope,
+            parameter_call.mechanism(),
             parameter_call.parameter(),
             aad,
         ));
@@ -989,7 +992,7 @@ pub unsafe extern "C" fn c_decrypt_message_next(
             &[],
             &param_out_spec,
             flags.into(),
-            None,
+            parameter_call.mechanism(),
             0,
             0,
             parameter_call.parameter(),
@@ -1026,6 +1029,33 @@ pub unsafe extern "C" fn c_decrypt_message_next(
     })
 }
 
+/// The parameter of one sign or verify call: empty, or the structure of the classic call.
+///
+/// # Safety
+///
+/// A non-null, positive-length `p_parameter` must designate the parameter structure of
+/// the installed mechanism.
+unsafe fn read_sign_parameter(
+    p_parameter: *mut ::std::ffi::c_void,
+    ul_parameter_len: CK_ULONG,
+    shape: MessageParameterShape,
+    stage: MessageParameterStage,
+) -> CkResult<(CkParameterRoundtripSpec, MessageParameterCall)> {
+    let envelope = unsafe { message_parameter_roundtrip_spec(p_parameter, ul_parameter_len) }?;
+    let call = unsafe {
+        read_message_parameter_call_for_shape_with_memory(
+            p_parameter.cast_const(),
+            ul_parameter_len,
+            shape,
+            MessageParameterDirection::Encrypt,
+            stage,
+            MessageCallMemory::none(),
+            crate::interface_probe::mechanism_parameter_transport_version(),
+        )
+    }?;
+    Ok((envelope, call))
+}
+
 // ---------------------------------------------------------------------------
 // C_SignMessage — one-shot sign
 // ---------------------------------------------------------------------------
@@ -1045,13 +1075,18 @@ pub unsafe extern "C" fn c_sign_message(
         }
         let operation = state::message_operation_state(h_session, state::MessageOperation::Sign);
         let mut operation = operation.lock().unwrap_or_else(|e| e.into_inner());
-        if operation.shape.is_none() {
+        let Some(shape) = operation.shape else {
             return rv_err(CkRv::OPERATION_NOT_INITIALIZED);
-        }
-        let param_out_spec = match unsafe {
-            empty_message_parameter_roundtrip_spec(p_parameter, ul_parameter_len)
+        };
+        let (envelope, parameter_call) = match unsafe {
+            read_sign_parameter(
+                p_parameter,
+                ul_parameter_len,
+                shape,
+                MessageParameterStage::OneShot,
+            )
         } {
-            Ok(spec) => spec,
+            Ok(parts) => parts,
             Err(error) => return rv_err(error),
         };
         let data = match input_buf_to_ck_in_buf(unsafe { classify_input(p_data, ul_data_len) }) {
@@ -1059,11 +1094,6 @@ pub unsafe extern "C" fn c_sign_message(
             Err(e) => return rv_err(e),
         };
         let output_spec = unsafe { output_buffer_spec(p_signature, pul_signature_len) };
-        let parameter_call = empty_message_parameter_call(
-            MessageParameterDirection::Encrypt,
-            MessageParameterStage::OneShot,
-        );
-
         let result = with_client!(client => client.parameter_output_exact_contract(
             CkSessionHandle(h_session as u64),
             ParameterOutputFunction::SignMessage,
@@ -1071,9 +1101,9 @@ pub unsafe extern "C" fn c_sign_message(
             data,
             CkInBuf::Bytes(&[]),
             &[],
-            &param_out_spec,
+            &envelope,
             0,
-            None,
+            parameter_call.mechanism(),
             0,
             0,
             None,
@@ -1084,7 +1114,7 @@ pub unsafe extern "C" fn c_sign_message(
                 let rv = unsafe {
                     write_exact_message_output(
                         &output_spec,
-                        &param_out_spec,
+                        &envelope,
                         &parameter_call,
                         &output_result,
                         &param_result,
@@ -1125,23 +1155,19 @@ pub unsafe extern "C" fn c_sign_message_begin(
         }
         let operation = state::message_operation_state(h_session, state::MessageOperation::Sign);
         let mut operation = operation.lock().unwrap_or_else(|e| e.into_inner());
-        if operation.shape.is_none() {
+        let Some(shape) = operation.shape else {
             return rv_err(CkRv::OPERATION_NOT_INITIALIZED);
-        }
-        let envelope = match unsafe {
-            empty_message_parameter_roundtrip_spec(p_parameter, ul_parameter_len)
+        };
+        let (envelope, parameter_call) = match unsafe {
+            read_sign_parameter(p_parameter, ul_parameter_len, shape, MessageParameterStage::Begin)
         } {
-            Ok(spec) => spec,
+            Ok(parts) => parts,
             Err(error) => return rv_err(error),
         };
-        let parameter_call = empty_message_parameter_call(
-            MessageParameterDirection::Encrypt,
-            MessageParameterStage::Begin,
-        );
-
         let result = with_client!(client => client.sign_message_begin_contract(
             CkSessionHandle(h_session as u64),
             &envelope,
+            parameter_call.mechanism(),
         ));
 
         match result {
@@ -1185,13 +1211,18 @@ pub unsafe extern "C" fn c_sign_message_next(
         }
         let operation = state::message_operation_state(h_session, state::MessageOperation::Sign);
         let mut operation = operation.lock().unwrap_or_else(|e| e.into_inner());
-        if operation.shape.is_none() {
+        let Some(shape) = operation.shape else {
             return rv_err(CkRv::OPERATION_NOT_INITIALIZED);
-        }
-        let envelope = match unsafe {
-            empty_message_parameter_roundtrip_spec(p_parameter, ul_parameter_len)
+        };
+        let (envelope, parameter_call) = match unsafe {
+            read_sign_parameter(
+                p_parameter,
+                ul_parameter_len,
+                shape,
+                MessageParameterStage::Next { final_part: !pul_signature_len.is_null() },
+            )
         } {
-            Ok(spec) => spec,
+            Ok(parts) => parts,
             Err(error) => return rv_err(error),
         };
         let data_part = match input_buf_to_ck_in_buf(unsafe {
@@ -1208,15 +1239,12 @@ pub unsafe extern "C" fn c_sign_message_next(
             let result = with_client!(client => client.sign_message_next_feed_contract(
                 CkSessionHandle(h_session as u64),
                 &envelope,
+                parameter_call.mechanism(),
                 data_part,
             ));
 
             return match result {
                 Ok(parameter_result) => {
-                    let parameter_call = empty_message_parameter_call(
-                        MessageParameterDirection::Encrypt,
-                        MessageParameterStage::Next { final_part: false },
-                    );
                     let rv = unsafe {
                         write_message_begin_output(
                             &envelope,
@@ -1243,11 +1271,6 @@ pub unsafe extern "C" fn c_sign_message_next(
 
         // Final call: request_signature = true, use exact output path
         let output_spec = unsafe { output_buffer_spec(p_signature, pul_signature_len) };
-        let parameter_call = empty_message_parameter_call(
-            MessageParameterDirection::Encrypt,
-            MessageParameterStage::Next { final_part: true },
-        );
-
         let result = with_client!(client => client.parameter_output_exact_contract(
             CkSessionHandle(h_session as u64),
             ParameterOutputFunction::SignMessageNext,
@@ -1257,7 +1280,7 @@ pub unsafe extern "C" fn c_sign_message_next(
             &[],
             &envelope,
             0,
-            None,
+            parameter_call.mechanism(),
             0,
             0,
             None,
@@ -1313,13 +1336,18 @@ pub unsafe extern "C" fn c_verify_message(
         }
         let operation = state::message_operation_state(h_session, state::MessageOperation::Verify);
         let mut operation = operation.lock().unwrap_or_else(|e| e.into_inner());
-        if operation.shape.is_none() {
+        let Some(shape) = operation.shape else {
             return rv_err(CkRv::OPERATION_NOT_INITIALIZED);
-        }
-        let envelope = match unsafe {
-            empty_message_parameter_roundtrip_spec(p_parameter, ul_parameter_len)
+        };
+        let (envelope, parameter_call) = match unsafe {
+            read_sign_parameter(
+                p_parameter,
+                ul_parameter_len,
+                shape,
+                MessageParameterStage::OneShot,
+            )
         } {
-            Ok(spec) => spec,
+            Ok(parts) => parts,
             Err(error) => return rv_err(error),
         };
         let data = match input_buf_to_ck_in_buf(unsafe { classify_input(p_data, ul_data_len) }) {
@@ -1336,6 +1364,7 @@ pub unsafe extern "C" fn c_verify_message(
         match with_client!(client => client.verify_message_contract(
             CkSessionHandle(h_session as u64),
             &envelope,
+            parameter_call.mechanism(),
             data,
             signature,
         )) {
@@ -1367,19 +1396,20 @@ pub unsafe extern "C" fn c_verify_message_begin(
         }
         let operation = state::message_operation_state(h_session, state::MessageOperation::Verify);
         let mut operation = operation.lock().unwrap_or_else(|e| e.into_inner());
-        if operation.shape.is_none() {
+        let Some(shape) = operation.shape else {
             return rv_err(CkRv::OPERATION_NOT_INITIALIZED);
-        }
-        let envelope = match unsafe {
-            empty_message_parameter_roundtrip_spec(p_parameter, ul_parameter_len)
+        };
+        let (envelope, parameter_call) = match unsafe {
+            read_sign_parameter(p_parameter, ul_parameter_len, shape, MessageParameterStage::Begin)
         } {
-            Ok(spec) => spec,
+            Ok(parts) => parts,
             Err(error) => return rv_err(error),
         };
 
         match with_client!(client => client.verify_message_begin_contract(
             CkSessionHandle(h_session as u64),
             &envelope,
+            parameter_call.mechanism(),
         )) {
             Ok(_) => rv_ok(),
             Err(error) => {
@@ -1413,13 +1443,18 @@ pub unsafe extern "C" fn c_verify_message_next(
         }
         let operation = state::message_operation_state(h_session, state::MessageOperation::Verify);
         let mut operation = operation.lock().unwrap_or_else(|e| e.into_inner());
-        if operation.shape.is_none() {
+        let Some(shape) = operation.shape else {
             return rv_err(CkRv::OPERATION_NOT_INITIALIZED);
-        }
-        let envelope = match unsafe {
-            empty_message_parameter_roundtrip_spec(p_parameter, ul_parameter_len)
+        };
+        let (envelope, parameter_call) = match unsafe {
+            read_sign_parameter(
+                p_parameter,
+                ul_parameter_len,
+                shape,
+                MessageParameterStage::Next { final_part: !p_signature.is_null() },
+            )
         } {
-            Ok(spec) => spec,
+            Ok(parts) => parts,
             Err(error) => return rv_err(error),
         };
         let data_part = match input_buf_to_ck_in_buf(unsafe {
@@ -1446,6 +1481,7 @@ pub unsafe extern "C" fn c_verify_message_next(
         match with_client!(client => client.verify_message_next_contract(
             CkSessionHandle(h_session as u64),
             &envelope,
+            parameter_call.mechanism(),
             data_part,
             is_final,
             signature,

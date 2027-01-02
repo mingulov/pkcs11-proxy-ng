@@ -7,6 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2027-01-02
+
+### Added
+
+- Settings for limits that were fixed. The defaults are the values of before. In `[proxy]`:
+  `rate_limit_initialize` and `rate_limit_initialize_window_secs` (600 `C_Initialize` calls
+  per minute from one IP address without authentication), `max_context_idle_secs`,
+  `teardown_timeout_secs`, `slot_event_timeout_secs`, `token_info_cache_secs`,
+  `tls_handshake_timeout_secs` and `tcp_keepalive_retries`. Also
+  `resilience.metrics_max_connections` and `audit.checkpoint_interval_records`. The operator
+  runbook describes them.
+
+### Fixed
+
+- `C_Sign` generates one-time passwords with `CKM_HOTP`, `CKM_SECURID` and `CKM_ACTI`. Shim
+  and daemon must both have this version and the same platform sizes. (#87)
+- `C_AsyncComplete` finishes calls that return bytes, such as `C_Digest` and `C_Sign`, in a
+  session with `CKF_ASYNC_SESSION`. Until then the daemon keeps the buffers of the call.
+  Before, it freed them while the provider could still write to them. Shim and daemon must
+  both have this version. (#92)
+- `CKM_SALSA20_POLY1305` and `CKM_CHACHA20_POLY1305`: with the nonce length in bits, as
+  the specification has it, the shim read eight times too many bytes. The program could
+  crash, and up to 168 bytes of its memory after the nonce went to the daemon and the
+  provider. All earlier versions are affected. Update the shim. (#91)
+- `CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE` (and `_DH`) return the protocol version that the
+  provider writes to `pVersion`. (#88)
+- A key handle inside a mechanism parameter that is unknown, or that the client may not
+  use, gets `CKR_KEY_HANDLE_INVALID`. Before, it was `CKR_OBJECT_HANDLE_INVALID`. (#93)
+- `CKM_BLOWFISH_CBC`, `CKM_TWOFISH_CBC` and their `_PAD` variants work (#90). So do other
+  older mechanisms that were missing from the default list, among them
+  `CKM_RC5_CBC_PAD`, `CKM_KEA_DERIVE`, `CKM_KIP_*`, `CKM_GOST28147`, `CKM_WTLS_PRF` and
+  `CKM_SHA512_T_HMAC`. With `mechanism_discovery = "filtered"`, clients now also see the
+  HSS and XMSS mechanisms and the Blowfish and Twofish key generation.
+- The message calls take the parameter structures of the classic calls, for example for
+  `CKM_AES_CTR` and `CKM_RSA_PKCS_OAEP`: in `C_MessageEncryptInit` and
+  `C_MessageDecryptInit`, and with each message that is encrypted, decrypted, signed or
+  verified. An init without the structure works too. Before, all this was refused with
+  `CKR_MECHANISM_PARAM_INVALID`. Shim and daemon must both have this version. (#89)
+- Message calls work with a provider that has these functions only in its PKCS#11 3.1 or
+  3.2 function list. Before, most of them returned `CKR_FUNCTION_NOT_SUPPORTED`.
+- The message init calls wait for a concurrent `C_CloseSession` of their session, as all
+  other calls do.
+- Message decryption and `C_UnwrapKeyAuthenticated` with GCM or CCM accept any generator
+  and any number of fixed bits, as PKCS#11 ignores both there. Before, values that make no
+  sense for encryption were refused with `CKR_MECHANISM_PARAM_INVALID`. Shim and daemon
+  must both have this version.
+- Message calls and `C_WrapKeyAuthenticated` accept overlapping buffers if the result does
+  not depend on it. Two examples: the tag is behind the ciphertext in one buffer, whose
+  whole size is the output size, and the IV is a part of the additional data. Before, the
+  shim refused both with `CKR_MECHANISM_PARAM_INVALID`. Update the shim.
+- Mechanisms of the PKCS#11 3.3 working draft work with their parameters: `CKM_KMAC128`,
+  `CKM_KMAC256`, `CKM_IKE2_PRF_MULTI_KEY_DERIVE`, `CKM_IKE2_PRF_RESUME_DERIVE`,
+  `CKM_ML_DSA_EXTERNAL_MU_GEN` and `CKM_ML_DSA_EXTERNAL_MU`. Shim and daemon must both
+  have this version. Their numbers can change until 3.3 is published. (#94)
+- `CKM_DSA_PROBABILISTIC_PARAMETER_GEN`, `CKM_DSA_SHAWE_TAYLOR_PARAMETER_GEN` and
+  `CKM_DSA_FIPS_G_GEN` work, and the seed comes back to the application. Before, they were
+  listed as mechanisms without a parameter. The structure went to the provider with the
+  application's own pointer in it, and the provider could read or write at that address in
+  the daemon and crash it. Shim and daemon must both have this version.
+- With `provider_mode = "separate"`, the provider of a client is loaded when the client calls
+  `C_Initialize`, as in a program that loads the provider itself. Before, the daemon loaded
+  providers in advance, and a client could get one that did not know a token that had been
+  created or changed since. With SoftHSM2 it could also miss a token for good, and the client
+  got `CKR_TOKEN_NOT_RECOGNIZED`. `C_Initialize` now takes as long as the provider needs, and
+  there is one provider process for calls without a client instead of two that wait.
+- `PKCS11_PROXY_CONNECT_TIMEOUT` works for values above 5 seconds. Before, the TCP connection
+  still had to be there after 5 seconds and the TLS handshake after 10. Update the shim.
+
+### Changed
+
+- TLS connections use the hybrid post-quantum key exchange `X25519MLKEM768`. Traffic that
+  someone records today cannot be decrypted later with a quantum computer. Shims and
+  daemons of older versions still connect, with the key exchange they know. For this the
+  TLS library is now `aws-lc-rs` instead of `ring`. The shim file grows from 6.4 to
+  8.8 MB. (#75)
+- Updated dependencies, among them `tokio` 1.55.1, `thiserror` 2.0.32, `hyper-util` 0.1.23,
+  `uuid` 1.30.1 and `base64` 0.23.1. Building from source is tested with `protoc` 37.1.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

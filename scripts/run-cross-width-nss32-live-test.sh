@@ -33,7 +33,7 @@ if ! command -v certutil >/dev/null 2>&1; then
     echo "SKIP: certutil not installed; cannot create the NSS fixture DB"
     exit 0
 fi
-if ! rustup target list --installed 2>/dev/null | grep -q '^i686-unknown-linux-gnu$'; then
+if ! grep -q '^i686-unknown-linux-gnu$' < <(rustup target list --installed 2>/dev/null); then
     echo "SKIP: i686-unknown-linux-gnu target not installed; cross-width NSS32 live test not run"
     exit 0
 fi

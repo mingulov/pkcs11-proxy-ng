@@ -43,7 +43,7 @@ ORACLE_SO_64="$ORACLE_DIR/target/debug/libpkcs11_retained_mechanism_oracle.so"
 ORACLE_SO_32="$ORACLE_DIR/target/i686-unknown-linux-gnu/debug/libpkcs11_retained_mechanism_oracle.so"
 
 HAVE_I686=0
-if rustup target list --installed 2>/dev/null | grep -q '^i686-unknown-linux-gnu$'; then
+if grep -q '^i686-unknown-linux-gnu$' < <(rustup target list --installed 2>/dev/null); then
     HAVE_I686=1
 fi
 

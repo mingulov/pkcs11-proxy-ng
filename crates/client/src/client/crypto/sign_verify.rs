@@ -3,18 +3,35 @@ use pkcs11_proxy_ng_types::*;
 use crate::client::Pkcs11Client;
 
 impl Pkcs11Client {
+    /// `C_SignInit` for callers that take every signature as plain bytes. The
+    /// daemon refuses the one-time password mechanisms.
     pub async fn sign_init(
         &mut self,
         session: CkSessionHandle,
         mechanism: &CkMechanism,
         key: CkObjectHandle,
     ) -> CkResult<()> {
+        self.sign_init_with_otp_abi(session, mechanism, key, None).await
+    }
+
+    /// `C_SignInit` for a caller with the native ABI `otp_signature_abi`, which
+    /// handles the signature of a one-time password mechanism with
+    /// [`rebase_otp_signature`](pkcs11_proxy_ng_types::otp_signature::rebase_otp_signature).
+    pub async fn sign_init_with_otp_abi(
+        &mut self,
+        session: CkSessionHandle,
+        mechanism: &CkMechanism,
+        key: CkObjectHandle,
+        otp_signature_abi: Option<pkcs11_proxy_ng_types::shape_descriptors::ParamAbi>,
+    ) -> CkResult<()> {
+        let otp_signature_abi = otp_signature_abi.map_or(0, |abi| abi as u32);
         let ctx = self.context_id()?;
         let req = pkcs11_proxy_ng_proto::SignInitRequest {
             client_context_id: ctx,
             session_handle: session.0,
             mechanism: Some(self.proto_mechanism(mechanism)?),
             key_handle: key.0,
+            otp_signature_abi,
         };
         pkcs11_unary_ok!(self.grpc.sign_init(req), true)
     }
@@ -26,6 +43,7 @@ impl Pkcs11Client {
             session_handle: session.0,
             mechanism: None,
             key_handle: 0,
+            otp_signature_abi: 0,
         };
         pkcs11_unary_ok!(self.grpc.sign_init(req), true)
     }

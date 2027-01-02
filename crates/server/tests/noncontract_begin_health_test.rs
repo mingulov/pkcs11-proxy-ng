@@ -201,6 +201,7 @@ impl Harness {
                     associated_data_null_len: None,
                     parameter_out_spec: None,
                     message_parameter: None,
+                    parameter_mechanism: None,
                 })
                 .await
                 .unwrap()
@@ -228,6 +229,7 @@ impl Harness {
                     associated_data_null_len: None,
                     parameter_out_spec: None,
                     message_parameter: None,
+                    parameter_mechanism: None,
                 })
                 .await
                 .unwrap()

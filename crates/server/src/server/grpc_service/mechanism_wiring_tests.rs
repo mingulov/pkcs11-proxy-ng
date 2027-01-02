@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use pkcs11_proxy_ng_backend::Pkcs11Backend;
 use pkcs11_proxy_ng_backend::mock::MockBackend;
+use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
 use pkcs11_proxy_ng_types::shape_descriptors::{
     Operation, OperationContext, ParamAbi, ShapeResolver,
 };
@@ -29,7 +30,7 @@ use super::HandlerContext;
 use super::service_utils::register_session_object_handle;
 use crate::consistency_checks::{find_keyword, skip_ws, strip_rust_code};
 use crate::mechanism_registry_source::MechanismRegistrySource;
-use crate::server::context_manager::{ClientContextId, ContextManager};
+use crate::server::context_manager::{ClientContextId, ContextManager, MessageOperation};
 use crate::server::handle_map::{BackendHandle, Moment, VirtualHandle};
 use crate::server::slot_map::BackendSlotId;
 
@@ -458,6 +459,40 @@ async fn drive_message_sign_init(h: &Harness, mechanism: Option<P>) -> u64 {
         .ck_rv
 }
 
+/// The parameter of one message call (issue #89). The operation was started with the
+/// mechanism that the parameter names.
+async fn drive_message_parameter(h: &Harness, mechanism: Option<P>) -> u64 {
+    let installed = mechanism.as_ref().expect("a parameter").mechanism_type;
+    drive_sign_message_begin(h, installed, mechanism).await
+}
+
+async fn drive_sign_message_begin(h: &Harness, installed: u64, mechanism: Option<P>) -> u64 {
+    h.ctx
+        .context_manager
+        .message_operation_lock(&h.ctx_id, VirtualHandle(h.session), MessageOperation::Sign)
+        .await
+        .unwrap()
+        .lock()
+        .await
+        .shape = Some(MessageParameterShape::Classic { mechanism: installed });
+    let req = pkcs11_proxy_ng_proto::SignMessageBeginRequest {
+        client_context_id: h.ctx_id(),
+        session_handle: h.session,
+        parameter: Vec::new(),
+        parameter_out_spec: Some(pkcs11_proxy_ng_proto::ParameterRoundtripSpec {
+            buffer_present: true,
+            buffer_len: 16,
+            value: None,
+        }),
+        parameter_mechanism: mechanism,
+    };
+    super::message_crypto::sign_message_begin(&h.ctx, Request::new(req))
+        .await
+        .unwrap()
+        .into_inner()
+        .ck_rv
+}
+
 async fn drive_message_verify_init(h: &Harness, mechanism: Option<P>) -> u64 {
     let req = pkcs11_proxy_ng_proto::MessageVerifyInitRequest {
         client_context_id: h.ctx_id(),
@@ -493,6 +528,7 @@ async fn drive_sign_init(h: &Harness, mechanism: Option<P>) -> u64 {
         client_context_id: h.ctx_id(),
         session_handle: h.session,
         key_handle: h.key,
+        otp_signature_abi: 0,
         mechanism,
     };
     super::sign_verify::sign_init(&h.ctx, Request::new(req)).await.unwrap().into_inner().ck_rv
@@ -662,23 +698,35 @@ async fn wired_message_encrypt_init_contract_preempts_params() {
 /// reaching the provider (stale client addresses segfault the daemon).
 #[tokio::test]
 async fn message_encrypt_init_refuses_opaque_pointer_struct_image() {
-    use pkcs11_proxy_ng_proto::convert::message_params::{MessageParameter, MessageParameterShape};
-    use pkcs11_proxy_ng_types::SecretBytes;
-    const CHACHA20: u64 = 0x0000_1226;
-    let h = Harness::new(vec![CkMechanismType(CHACHA20)]).await;
     // A 32-byte CK_CHACHA20_PARAMS image, as the pre-fix shim emitted it.
-    let wire_param = MessageParameter::Raw(SecretBytes::new(vec![0xA5u8; 32]))
+    assert_opaque_image_refused(0x0000_1226, 32).await;
+}
+
+/// Issue #37 (alternate forms): `gcm_compat` resolves ByteBuffer for
+/// short IVs but PointerStruct for struct-sized images — opaque
+/// carriage must refuse it (length-selected alternates considered).
+#[tokio::test]
+async fn message_encrypt_init_refuses_gcm_compat_opaque() {
+    const GMAC: u64 = 0x0000_108E;
+    assert_opaque_image_refused(GMAC, 12).await;
+}
+
+async fn assert_opaque_image_refused(mechanism: u64, len: usize) {
+    use pkcs11_proxy_ng_proto::convert::message_params::MessageParameter;
+    use pkcs11_proxy_ng_types::SecretBytes;
+    let h = Harness::new(vec![CkMechanismType(mechanism)]).await;
+    let wire_param = MessageParameter::Raw(SecretBytes::new(vec![0xA5u8; len]))
         .to_wire_with_transport_version(1)
         .expect("opaque image encodes");
     let req = pkcs11_proxy_ng_proto::MessageEncryptInitRequest {
         client_context_id: h.ctx_id(),
         session_handle: h.session,
-        mechanism: Some(parameterless_mechanism(CHACHA20)),
+        mechanism: Some(parameterless_mechanism(mechanism)),
         key_handle: h.key,
         init_message_parameter: Some(wire_param),
         parameter_out_spec: Some(pkcs11_proxy_ng_proto::ParameterRoundtripSpec {
             buffer_present: true,
-            buffer_len: 32,
+            buffer_len: len as u64,
             value: None,
         }),
         parameter_shape: Some(MessageParameterShape::Unmodeled.to_proto_i32()),
@@ -691,23 +739,26 @@ async fn message_encrypt_init_refuses_opaque_pointer_struct_image() {
     assert_eq!(rv, CkRv::MECHANISM_PARAM_INVALID.0);
 }
 
-/// Issue #37 (plain-path fail-fast): a type-only (empty) message init
-/// for a pointer-struct registry shape is refused without installing —
-/// an install that can never complete must never start (transitively
-/// closes Begin/Next/OneShot follow-ups, which reuse the installed
-/// Unmodeled shape).
+/// Issue #89: an empty init for a pointer-struct registry shape reaches the
+/// provider. The structure can come with each message. The installed shape then
+/// admits it only typed, so an opaque image still has no way in (issue #37).
 #[tokio::test]
-async fn message_encrypt_init_refuses_empty_pointer_struct_init() {
+async fn message_init_forwards_an_empty_parameter_of_a_pointer_struct_mechanism() {
     const CHACHA20: u64 = 0x0000_1226;
     let h = Harness::new(vec![CkMechanismType(CHACHA20)]).await;
-    assert_eq!(
-        drive_message_encrypt_init(&h, Some(parameterless_mechanism(CHACHA20))).await,
-        CkRv::MECHANISM_PARAM_INVALID.0,
-    );
-    assert_eq!(
-        drive_message_decrypt_init(&h, Some(parameterless_mechanism(CHACHA20))).await,
-        CkRv::MECHANISM_PARAM_INVALID.0,
-    );
+    let mechanism = || Some(parameterless_mechanism(CHACHA20));
+    assert_eq!(drive_message_encrypt_init(&h, mechanism()).await, CkRv::OK.0);
+    assert_eq!(drive_message_decrypt_init(&h, mechanism()).await, CkRv::OK.0);
+    for operation in [MessageOperation::Encrypt, MessageOperation::Decrypt] {
+        let operation = h
+            .ctx
+            .context_manager
+            .message_operation_lock(&h.ctx_id, VirtualHandle(h.session), operation)
+            .await
+            .unwrap();
+        let shape = operation.lock().await.shape;
+        assert_eq!(shape, Some(MessageParameterShape::Classic { mechanism: CHACHA20 }));
+    }
 }
 
 /// Review F-05 (explicit empty-parameterless admit): a typed-empty
@@ -718,7 +769,6 @@ async fn message_encrypt_init_refuses_empty_pointer_struct_init() {
 /// contract), this builds the full request so the gate actually runs.
 #[tokio::test]
 async fn message_encrypt_init_admits_empty_parameterless_init() {
-    use pkcs11_proxy_ng_proto::convert::message_params::MessageParameterShape;
     const AES_ECB: u64 = 0x0000_1081;
     let h = Harness::new(vec![CkMechanismType(AES_ECB)]).await;
     let req = pkcs11_proxy_ng_proto::MessageEncryptInitRequest {
@@ -740,19 +790,6 @@ async fn message_encrypt_init_admits_empty_parameterless_init() {
         .into_inner()
         .ck_rv;
     assert_eq!(rv, CkRv::OK.0);
-}
-
-/// Issue #37 (alternate forms): `gcm_compat` resolves ByteBuffer for
-/// short IVs but PointerStruct for struct-sized images — opaque
-/// carriage must refuse it (length-selected alternates considered).
-#[tokio::test]
-async fn message_encrypt_init_refuses_gcm_compat_opaque() {
-    const GMAC: u64 = 0x0000_108E;
-    let h = Harness::new(vec![CkMechanismType(GMAC)]).await;
-    assert_eq!(
-        drive_message_encrypt_init(&h, Some(parameterless_mechanism(GMAC))).await,
-        CkRv::MECHANISM_PARAM_INVALID.0,
-    );
 }
 
 /// Same contract precedence for message decrypt init (see above).
@@ -790,6 +827,14 @@ site_battery!(
     CkRv::OK.0,
     CkRv::OK.0
 );
+// A NULL parameter is not a structure: it travels in the caller's pointer and length.
+site_battery!(
+    wired_message_parameter,
+    drive_message_parameter,
+    Operation::General,
+    CkRv::OK.0,
+    CkRv::MECHANISM_PARAM_INVALID.0
+);
 site_battery!(
     wired_verify_signature_init,
     drive_verify_signature_init,
@@ -813,6 +858,26 @@ site_battery!(
     CkRv::OK.0,
     CkRv::OK.0
 );
+
+#[tokio::test]
+async fn message_parameter_belongs_to_the_installed_mechanism() {
+    let fingerprint = expected_fingerprint(AES_CBC, Operation::General, 16);
+    let parameter = || flat_mechanism(AES_CBC, Operation::General, fingerprint);
+    let h = Harness::new(vec![CkMechanismType(AES_CBC), CkMechanismType(AES_CBC_PAD)]).await;
+    for (installed, mechanism, rv) in [
+        (AES_CBC, Some(parameter()), CkRv::OK),
+        (AES_CBC_PAD, Some(parameter()), CkRv::MECHANISM_PARAM_INVALID),
+        (AES_CBC, Some(parameterless_mechanism(AES_CBC)), CkRv::MECHANISM_PARAM_INVALID),
+        (AES_CBC, None, CkRv::MECHANISM_PARAM_INVALID),
+    ] {
+        assert_eq!(drive_sign_message_begin(&h, installed, mechanism).await, rv.0);
+    }
+    // The operator's exclusion counts here as well.
+    let h = Harness::with_exclusion(vec![CkMechanismType(AES_CBC_PAD)]).await;
+    let fingerprint = expected_fingerprint(AES_CBC_PAD, Operation::General, 16);
+    let excluded = flat_mechanism(AES_CBC_PAD, Operation::General, fingerprint);
+    assert_eq!(drive_message_parameter(&h, Some(excluded)).await, CkRv::MECHANISM_INVALID.0);
+}
 
 // ---------------------------------------------------------------------------
 // Message-site wired path, pinned parameterless (the contract forbids
@@ -962,6 +1027,7 @@ async fn null_and_empty_flat_do_not_conflate() {
 /// fails the inventory check).
 const WIRE_SITES: &[(&str, usize)] = &[
     ("message_crypto/mod.rs", 4),
+    ("message_crypto/classic.rs", 1),
     ("digest_cipher/digest.rs", 1),
     ("digest_cipher/cipher.rs", 2),
     ("key_ops/generation.rs", 3),
@@ -1380,6 +1446,7 @@ const BEHAVIORAL_COVERAGE: &[(&str, &[&str])] = &[
             "wired_message_verify_init",
         ],
     ),
+    ("message_crypto/classic.rs", &["wired_message_parameter"]),
     ("digest_cipher/digest.rs", &["wired_digest_init"]),
     ("digest_cipher/cipher.rs", &["wired_encrypt_init", "wired_decrypt_init"]),
     (

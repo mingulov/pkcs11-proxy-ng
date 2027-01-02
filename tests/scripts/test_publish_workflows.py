@@ -12,6 +12,7 @@ Stage C (Task 5b) extends this module for ``publish.yml`` /
 
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -112,7 +113,29 @@ class ExistingJobsPreservedTests(unittest.TestCase):
         xplat = ROOT / ".github" / "workflows" / "cross-platform.yml"
         text = xplat.read_text(encoding="utf-8")
         self.assertIn("Direct-vs-proxied comparison", text)
-        self.assertIn("KAT", text)
+        self.assertIn("run: python3 scripts/ci-direct-vs-proxy.py", text)
+
+    def test_cached_cargo_tools_have_the_installed_version(self) -> None:
+        # With a key of another version the old binary comes back and nothing is installed.
+        found = 0
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            cached = set(re.findall(r"key: .*-(cargo-(?:audit|deny))-([0-9.]+)", text))
+            installed = set(re.findall(r"cargo install (cargo-(?:audit|deny)) --version ([0-9.]+)", text))
+            self.assertEqual(cached, installed, path.name)
+            found += len(installed)
+        self.assertGreater(found, 0)
+
+    def test_the_comparison_also_runs_on_a_provider_with_the_rare_mechanisms(self):
+        """SoftHSM2 lacks most mechanisms of #87 to #94, and their tests are skipped."""
+        xplat = ROOT / ".github" / "workflows" / "cross-platform.yml"
+        job = yaml.safe_load(xplat.read_text(encoding="utf-8"))["jobs"]["compare-haskoki"]
+        self.assertNotIn("continue-on-error", job)
+        runs = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertIn('ci-direct-vs-proxy.py --haskoki "$RUNNER_TEMP/haskoki"', runs)
+        self.assertIn("sha256sum --check --strict", runs)
+        for leg in job["strategy"]["matrix"]["include"]:
+            self.assertRegex(leg["haskoki_sha256"], "^[0-9a-f]{64}$")
 
 
 class ReusableTriggerTests(unittest.TestCase):

@@ -199,14 +199,14 @@ jobs:
           python-version: '3.12'
 
       - name: Install MSRV toolchain for registry consumers
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.89.0
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Isolate Cargo build and target directories
@@ -268,13 +268,13 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/release-linux/target" >> "$GITHUB_ENV"
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned release toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
 
@@ -381,19 +381,19 @@ jobs:
           sudo apt-get install -y clang lld llvm nasm
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned toolchain with Windows MSVC target
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
           targets: x86_64-pc-windows-msvc
 
       - name: Install cargo-xwin
-        run: cargo install cargo-xwin --version 0.23.1 --locked
+        run: cargo install cargo-xwin --version 0.25.0 --locked
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -492,13 +492,13 @@ jobs:
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/release-macos/target" >> "$GITHUB_ENV"
 
       - name: Install protoc (pinned, matches mise.toml)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Install pinned release toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
 

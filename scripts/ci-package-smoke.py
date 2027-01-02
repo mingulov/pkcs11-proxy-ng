@@ -90,7 +90,7 @@ APK_NOTICE_MEMBERS = (
     "THIRD_PARTY_NOTICES",
     "notice-inventory.json",
     "build-provenance.json",
-    "license-material/ring-0.17.14/licenses/LICENSE",
+    "license-material/aws-lc-sys-0.48.0/licenses/aws-lc/LICENSE",
     "license-material/rust-std/COPYRIGHT-library.html",
 )
 # Installed-binary payload each APK must deliver (APKBUILD install

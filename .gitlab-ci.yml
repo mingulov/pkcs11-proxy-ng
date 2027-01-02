@@ -24,7 +24,7 @@ stages:
 variables:
   DOCKER_HOST: tcp://docker:2375
   DOCKER_DRIVER: overlay2
-  APP_VERSION: "0.4.0"
+  APP_VERSION: "0.4.1"
 
 workflow:
   rules:
@@ -89,4 +89,4 @@ amazon_2023:
   extends: .amazon_build_template
   variables:
     AMAZON_VERSION: "2023"
-    AMAZON_BUILD_IMAGE: "amazonlinux:2023@sha256:74c545e3e04db388b00bd31d7cc5640d4e9c12058a6d72af938d113da3c82893"
+    AMAZON_BUILD_IMAGE: "amazonlinux:2023@sha256:e07470f44106801bb05869f234fb902712e1aaf5dc6c55d57bfe0c098caab92c"

@@ -31,8 +31,8 @@ CUT_YML = ROOT / ".github" / "workflows" / "cut-release.yml"
 RELEASE_RUST = "1.101.0"
 MSRV = "1.89.0"
 MISE_ACTION = "jdx/mise-action@"
-AUDIT_VERSION = "0.22.2"
-DENY_VERSION = "0.20.2"
+AUDIT_VERSION = "0.23.0"
+DENY_VERSION = "0.22.3"
 GATES = ("fmt", "check", "test", "clippy", "msrv", "audit", "deny",
          "release_dry_run")
 

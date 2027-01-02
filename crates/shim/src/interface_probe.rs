@@ -1836,6 +1836,7 @@ mod backend_abi_tests {
 
     #[test]
     fn message_parameter_capability_is_cleared_before_reprobe() {
+        let _guard = crate::tests::shim_state_test_guard();
         record_pointer_safe_message_parameters(true);
         clear_pointer_safe_message_parameters();
         assert!(!pointer_safe_message_parameters());

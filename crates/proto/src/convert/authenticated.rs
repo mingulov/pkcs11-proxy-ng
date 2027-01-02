@@ -150,6 +150,19 @@ pub fn decode_parameters(
     Ok(parameter)
 }
 
+/// [`decode_parameters`] for a wrap, which also uses the generator and the
+/// fixed bits of the IV or nonce.
+pub fn decode_wrap_parameters(
+    mechanism: &CkMechanism,
+    wire: &wire::AuthenticatedParameters,
+) -> CkResult<Option<MessageParameter>> {
+    let parameter = decode_parameters(mechanism, wire)?;
+    if let Some(parameter) = &parameter {
+        parameter.validate_generator()?;
+    }
+    Ok(parameter)
+}
+
 impl AuthenticatedOutput {
     pub fn validate_exact_for(
         &self,

@@ -437,7 +437,7 @@ async fn every_wrap_route_remaps_owned_and_rejects_foreign_embedded_handles() {
             let before = f.backend.wrap_observations().len();
             assert_eq!(
                 invoke(&mut c, route, mechanism(handle), output_spec()).await.unwrap().rv,
-                CkRv::OBJECT_HANDLE_INVALID.0,
+                CkRv::KEY_HANDLE_INVALID.0,
                 "{route:?}"
             );
             assert_eq!(f.backend.wrap_observations().len(), before);
@@ -469,7 +469,7 @@ async fn every_wrap_route_enforces_class_only_embedded_policy() {
         let before = f.backend.wrap_observations().len();
         assert_eq!(
             invoke(&mut c, route, mechanism(denied), output_spec()).await.unwrap().rv,
-            CkRv::OBJECT_HANDLE_INVALID.0,
+            CkRv::KEY_HANDLE_INVALID.0,
             "{route:?}"
         );
         assert_eq!(f.backend.wrap_observations().len(), before);
@@ -605,7 +605,7 @@ async fn wrap_preparation_preserves_session_then_mechanism_then_policy_precedenc
         );
         // W1-C1-13 (permitted-before-remap): the GOST wrap type is not in
         // the AES-KW-only grant, so the gate's MECHANISM_INVALID wins over
-        // the unknown embedded handle's OBJECT_HANDLE_INVALID.
+        // the unknown embedded handle's KEY_HANDLE_INVALID.
         assert_eq!(
             invoke(&mut c, route, mechanism(u64::MAX), output_spec()).await.unwrap().rv,
             CkRv::MECHANISM_INVALID.0,

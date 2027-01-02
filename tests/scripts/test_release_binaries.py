@@ -198,7 +198,7 @@ class ControlledBinaryBuildTests(unittest.TestCase):
         if command[:2] == ["cargo", "+1.101.0"] and "--version" in command:
             return subprocess.CompletedProcess(command, 0, "cargo 1.101.0 (test)\n", "")
         if command[:2] == ["cargo", "xwin"] and "--version" in command:
-            return subprocess.CompletedProcess(command, 0, "cargo-xwin-xwin 0.23.1\n", "")
+            return subprocess.CompletedProcess(command, 0, "cargo-xwin-xwin 0.25.0\n", "")
         if command[0] == "protoc":
             return subprocess.CompletedProcess(command, 0, "libprotoc 33.0\n", "")
         if command[0] == "git":

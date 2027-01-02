@@ -22,9 +22,9 @@ name = "pkcs11_proxy_ng_shim"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pkcs11-proxy-ng-types = { version = "=0.4.0", path = "../types" }
-pkcs11-proxy-ng-client = { version = "=0.4.0", path = "../client" }
-pkcs11-proxy-ng-proto = { version = "=0.4.0", path = "../proto" }
+pkcs11-proxy-ng-types = { version = "=0.4.1", path = "../types" }
+pkcs11-proxy-ng-client = { version = "=0.4.1", path = "../client" }
+pkcs11-proxy-ng-proto = { version = "=0.4.1", path = "../proto" }
 cryptoki-sys.workspace = true
 # W1-L16-15: minimal cdylib closure — current-thread runtime + sync/time/net.
 # No signal/process (verified via `cargo tree -p pkcs11-proxy-ng-shim`).
@@ -44,7 +44,7 @@ tokio-stream = "0.1"
 # Dev-only: the output-semantics test spins up an in-process `Server` and dials
 # it, so the test harness needs the full transport (server + channel). The shim
 # release cdylib does not depend on tonic — it talks to the daemon via `client`.
-tonic = { workspace = true, features = ["transport", "router", "codegen", "tls-ring"] }
+tonic = { workspace = true, features = ["transport", "router", "codegen", "tls-aws-lc"] }
 # Dev-only: the registry-drift test captures WARN output via a fmt subscriber.
 tracing-subscriber.workspace = true
 # Dev-only: the stock-SoftHSM2 test provisions an isolated token dir + config.

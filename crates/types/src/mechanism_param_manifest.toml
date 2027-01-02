@@ -232,6 +232,32 @@ ilp32p_first_unsafe = 8
 ilp32p_fingerprint = "0xc2b895354ab7305e"
 
 [[shape]]
+name = "dsa_parameter_gen"
+outer_kind = "PointerStruct"
+operations = ["General", "WrapKey"]
+virtual_handle = false
+min_transport_version = 1
+status = "complete"
+wire_messages = ["DsaParameterGenParams"]
+output_fields = []
+
+[[shape.form]]
+name = ""
+outer_kind = "PointerStruct"
+lp64_size = 32
+lp64_first_unsafe = 8
+lp64_fingerprint = "0x91d9318b9e96b251"
+ilp32_size = 16
+ilp32_first_unsafe = 4
+ilp32_fingerprint = "0xfdf4bf0fe4d8c38d"
+llp64_size = 20
+llp64_first_unsafe = 4
+llp64_fingerprint = "0x4d8fb31bab01e6bd"
+ilp32p_size = 16
+ilp32p_first_unsafe = 4
+ilp32p_fingerprint = "0xfdf4bf0fe4d8c38d"
+
+[[shape]]
 name = "ecdh1_derive"
 outer_kind = "PointerStruct"
 operations = ["General", "WrapKey"]
@@ -600,6 +626,32 @@ ilp32p_first_unsafe = 5
 ilp32p_fingerprint = "0x4554502e5805c021"
 
 [[shape]]
+name = "ike2_prf_multi_key_derive"
+outer_kind = "NestedOrOutput"
+operations = ["General", "WrapKey"]
+virtual_handle = false
+min_transport_version = 1
+status = "complete"
+wire_messages = ["Ike2PrfMultiKeyDeriveParams"]
+output_fields = []
+
+[[shape.form]]
+name = ""
+outer_kind = "NestedOrOutput"
+lp64_size = 64
+lp64_first_unsafe = 16
+lp64_fingerprint = "0xc8c0223d0035112e"
+ilp32_size = 32
+ilp32_first_unsafe = 8
+ilp32_fingerprint = "0x6ff679510e9dac46"
+llp64_size = 41
+llp64_first_unsafe = 5
+llp64_fingerprint = "0xa52f0b155319b508"
+ilp32p_size = 29
+ilp32p_first_unsafe = 5
+ilp32p_fingerprint = "0x3431049eb75c8b74"
+
+[[shape]]
 name = "ike2_prf_plus_derive"
 outer_kind = "PointerStruct"
 operations = ["General", "WrapKey"]
@@ -624,6 +676,32 @@ llp64_fingerprint = "0x3234d4d118b0b954"
 ilp32p_size = 17
 ilp32p_first_unsafe = 5
 ilp32p_fingerprint = "0x544e64323a4e5b40"
+
+[[shape]]
+name = "ike2_prf_resume_derive"
+outer_kind = "PointerStruct"
+operations = ["General", "WrapKey"]
+virtual_handle = false
+min_transport_version = 1
+status = "complete"
+wire_messages = ["Ike2PrfResumeDeriveParams"]
+output_fields = []
+
+[[shape.form]]
+name = ""
+outer_kind = "PointerStruct"
+lp64_size = 40
+lp64_first_unsafe = 8
+lp64_fingerprint = "0x3a81709ce92e05fe"
+ilp32_size = 20
+ilp32_first_unsafe = 4
+ilp32_fingerprint = "0x2f6034458cc49812"
+llp64_size = 28
+llp64_first_unsafe = 4
+llp64_fingerprint = "0xd1672ad931d3700a"
+ilp32p_size = 20
+ilp32p_first_unsafe = 4
+ilp32p_fingerprint = "0x2f6034458cc49812"
 
 [[shape]]
 name = "ike_prf_derive"

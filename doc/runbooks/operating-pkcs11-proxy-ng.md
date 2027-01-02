@@ -335,7 +335,7 @@ one address remain, and clients need no change.
 | Login, sessions, session objects | shared by all clients | each client has its own |
 | Token objects | shared | shared |
 | Provider crash | ends the daemon, all clients lose their sessions | only this client loses its sessions |
-| Memory | one provider | one provider for each client and two that wait |
+| Memory | one provider | one provider for each client and one more |
 | Connections to the HSM | those of one program | those of one program for each client |
 
 **Before you use it**
@@ -343,17 +343,20 @@ one address remain, and clients need no change.
 * Set `proxy.max_contexts` to the number of clients. The default is 1. A client over
   the limit gets `CKR_HOST_MEMORY` from `C_Initialize`. The same error comes when clients of
   one IP address call `C_Initialize` more than 600 times in a minute over TCP without
-  authentication. There is no such limit with mTLS or a Unix socket.
+  authentication. Change that with `proxy.rate_limit_initialize`. There is no such limit
+  with mTLS or a Unix socket.
 * Ask the vendor how many programs or connections the HSM and its license allow. The
-  daemon needs `max_contexts` and two more, and for a moment also those of processes
-  that are just ending.
+  daemon needs `max_contexts` and one more, and for a moment also those of processes that
+  are just ending.
+* `C_Initialize` takes as long as the provider needs to load. The daemon waits for
+  `proxy.startup_timeout_secs` (30). If you set more than 60, also raise
+  `PKCS11_PROXY_RPC_TIMEOUT_SECS` at the clients.
 * The provider must allow several processes at once. A token that a provider keeps in
   its own memory is not shared: each client sees another one.
 * SoftHSM2 with its file store is only good for tests here. While one process logs in,
   another one can read a file that is half written. The daemon lets only one client
-  log in to a token at a time, but a provider process that starts at that moment may not know
-  the token. Two such processes wait for new clients, so a client can also get one later. It
-  then does not see the token, or gets `CKR_GENERAL_ERROR` from `C_GetSlotList`,
+  log in to a token at a time, but a client that calls `C_Initialize` at that moment may not
+  see the token, or gets `CKR_GENERAL_ERROR` from `C_GetSlotList`,
   `CKR_TOKEN_NOT_RECOGNIZED` from `C_OpenSession`
   or `CKR_USER_PIN_NOT_INITIALIZED` from `C_Login`. Calling `C_Finalize` and
   `C_Initialize` helps. Without the proxy the same happens to programs that share such
@@ -378,8 +381,9 @@ one address remain, and clients need no change.
 * After a crash of its provider, a client gets an error for the running call and
   `CKR_CRYPTOKI_NOT_INITIALIZED` for the next ones. It must call `C_Initialize` and log
   in again, as after a restart of the daemon.
-* The daemon reports `NOT_SERVING` when it cannot start provider processes and none is
-  waiting for a client.
+* The daemon reports `NOT_SERVING` after the provider of a client could not be loaded,
+  until it can load one again. It tries every `proxy.eviction_interval_secs`. For this, and
+  for calls that belong to no client, it keeps one provider process that no client gets.
 * If the mechanism file is broken at a SIGHUP, new clients get the last good version.
 
 In the process list, the processes of the clients are `--worker` children of the
@@ -692,7 +696,7 @@ controls which proxy the shim connects to and how.
 | --- | --- | --- |
 | `PKCS11_PROXY_ENDPOINT` | gRPC endpoint URL, e.g. `http://daemon:7512`, `https://daemon:7512`, or `unix:/run/proxy.sock` | Canonical. Wins over `PKCS11_PROXY_SOCKET` if both are set. |
 | `PKCS11_PROXY_SOCKET` | Back-compat with the original C `pkcs11-proxy`. Accepts only `tcp://host:port`; `tls://` is **not** supported (use mTLS via `PKCS11_PROXY_ENDPOINT=https://…` + `PKCS11_PROXY_TLS_*`). | `tls://` is a loud error that fails the connection (never falls back to the default endpoint); other non-`tcp://` values log a warning and use the default. |
-| `PKCS11_PROXY_CONNECT_TIMEOUT` | Connect timeout, seconds. Default `5`. | Plain integer. |
+| `PKCS11_PROXY_CONNECT_TIMEOUT` | Limit for one connection attempt with its TLS handshake, seconds. Default `5`. | Plain integer. Before v0.4.1, values above 5 had only a partial effect. |
 | `PKCS11_PROXY_CONNECT_ATTEMPTS` | Max gRPC connect attempts per `C_Initialize` (bounded backoff + jitter). Default `10`. | Lower it to fail fast on an unreachable daemon; clamped to `1..=10` — it cannot raise the cap. |
 | `PKCS11_PROXY_RPC_TIMEOUT_SECS` | Per-RPC client deadline, seconds. Default `60`. | Positive integer; unset, unparseable, or `0` falls back to `60` with a warning. Raise it for tokens whose operations legitimately run longer — but only together with the server's `proxy.request_timeout_secs` (also default `60`): the daemon independently abandons a backend call at its own timeout, so raising the client deadline alone does not let an operation run any longer. |
 
@@ -762,7 +766,8 @@ adding a config field without a row here fails CI.
 | Knob | Default | Notes |
 | --- | --- | --- |
 | `proxy.mechanism_discovery` | `transparent` | Deprecated and ignored; any other value only logs a warning. To filter discovery, set `discovery_mode = "filtered"` in the mechanism registry file (`mechanisms.config_path`). |
-| `proxy.lease_seconds` | `3600` | Context lease, seconds since the client's last call. Must be > 0. A connected client with open sessions is exempt until it has been idle for 24 h. For a client that crashed, this is how long its sessions and login stay open on the token, unless a new client needs the slot first (`proxy.max_contexts`). |
+| `proxy.lease_seconds` | `3600` | Context lease, seconds since the client's last call. Must be > 0. A connected client with open sessions is exempt until it has been idle for `proxy.max_context_idle_secs`. For a client that crashed, this is how long its sessions and login stay open on the token, unless a new client needs the slot first (`proxy.max_contexts`). |
+| `proxy.max_context_idle_secs` | `86400` (24 h) | How long a connected client with open sessions may be idle, seconds. Then it loses its sessions and login. Has no effect below `lease_seconds`. Must be > 0. |
 | `proxy.max_message_bytes` | `67108864` (64 MiB) | gRPC per-message ceiling, both directions. Must be 1..=64 MiB; matches the client cap so no leg truncates below another. |
 | `proxy.request_timeout_secs` | `60` | Deadline pair (daemon half): backend-call and gRPC request timeout, seconds. Past it the daemon stops waiting and returns `CKR_FUNCTION_FAILED`; the backend call may still complete. Must be > 0. Raise together with the shim's `PKCS11_PROXY_RPC_TIMEOUT_SECS` (§8b) — raising the client deadline alone does not extend the daemon's abandonment. |
 | `proxy.max_concurrent_backend_calls` | `200` | Breaker cap on concurrent backend calls. Must be > 0 and ≤ `max_blocking_threads`. |
@@ -771,15 +776,22 @@ adding a config field without a row here fails CI.
 | `proxy.max_contexts` | `1` | Max active contexts; `0` = unlimited. The default `1` is the single-logical-client admission guardrail. |
 | `proxy.provider_mode` | `"single"` | `"single"`: all clients share one provider. `"separate"`: a provider process for each client, up to `max_contexts` ([many clients](#4d-many-clients)). |
 | `proxy.http2_keepalive_interval_secs` | `15` | Idle seconds before the daemon probes a TCP client with TCP keepalive. `0` = disabled. (The name is historical.) |
-| `proxy.http2_keepalive_timeout_secs` | `5` | Seconds between unanswered probes; the third one ends the connection. |
-| `proxy.startup_timeout_secs` | `30` | `populate_slots` deadline at startup; the daemon exits 1 past it. Raise for slow hardware HSMs. Must be > 0. |
+| `proxy.http2_keepalive_timeout_secs` | `5` | Seconds between unanswered probes. |
+| `proxy.tcp_keepalive_retries` | `3` | Unanswered probes that end the connection. Must be 1..=127. |
+| `proxy.tls_handshake_timeout_secs` | `10` | Limit for the TLS handshake of a new connection, seconds. Must be > 0. |
+| `proxy.startup_timeout_secs` | `30` | `populate_slots` deadline at startup; the daemon exits 1 past it. With `provider_mode = "separate"` also the limit for loading the provider of each client. Raise for slow hardware HSMs. Must be > 0. |
 | `proxy.shutdown_grace_secs` | `30` | Single overall shutdown deadline (listener drain, eviction stop, audit completion, native retirement share it). k8s `terminationGracePeriodSeconds` must exceed this plus the 10 s runtime-teardown tail. Must be > 0. |
 | `proxy.backend_health_consecutive_failures` | `3` | Consecutive backend-call failures before tonic-health flips to `NOT_SERVING` (drives k8s readiness); the next success flips it back. Must be > 0. |
 | `proxy.rate_limit_get_backend_interfaces` | `0` | Max `GetBackendInterfaces` RPCs per peer IP per `rate_limit_window_secs`. `0` = disabled. |
 | `proxy.rate_limit_window_secs` | `1` | Per-peer limiter window, seconds. Must be > 0. |
+| `proxy.rate_limit_initialize` | `600` | Max `C_Initialize` calls from one IP address per `rate_limit_initialize_window_secs`, over TCP without authentication. mTLS and Unix sockets have no such limit. Raise it if many programs start behind one address. `0` = disabled: then one client can use up `max_contexts` faster. |
+| `proxy.rate_limit_initialize_window_secs` | `60` | Window for `rate_limit_initialize`, seconds. Must be > 0. |
 | `proxy.sanitize_inputs` | `false` | Opt-in: reject spec-invalid inputs at the daemon before the module (ADR-0010; off by default). |
 | `proxy.max_stuck_backend_calls` | unset | Opt-in self-exit: the daemon exits nonzero once stuck backend calls exceed this, so a supervisor restarts it. Unset = never self-exit. Must be > 0 if set. |
 | `proxy.login_lock_timeout_secs` | `10` | Per-slot login-lock hold for in-flight `C_Login`/`C_Logout`, seconds. Must be > 0. |
+| `proxy.teardown_timeout_secs` | `5` | Limit for each provider call that closes the sessions or the login of a client that is gone, seconds. Raise it if the HSM needs longer for that. Must be > 0. |
+| `proxy.slot_event_timeout_secs` | `5` | Limit for the provider to answer `C_WaitForSlotEvent` with `CKF_DONT_BLOCK`, seconds. Past it the client gets `CKR_FUNCTION_FAILED`. Must be > 0. |
+| `proxy.token_info_cache_secs` | `5` | How long authorization may use the label and serial number of a token before it reads them again, seconds. If a token is replaced, the grants of the old one can apply for this long. `0` = read them for every check. |
 | `proxy.grpc_concurrency_limit_per_connection` | `256` | Transport flood bound: max in-flight gRPC requests per connection (TCP and Unix). Must be > 0. |
 | `proxy.grpc_max_concurrent_streams` | `256` | Transport flood bound: HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` per connection. Must be > 0. |
 | `proxy.grpc_load_shed` | `true` | Reject (vs buffer) requests past the per-connection cap with `RESOURCE_EXHAUSTED`. |
@@ -847,6 +859,7 @@ another program replaces such an object, end the client's login afterwards.
 | --- | --- | --- |
 | `resilience.find_result_warn_threshold` | unset (unbounded) | `C_FindObjects` result size above which a pathological-population event is counted and logged; also bounds each filter scan (loud failure past it instead of draining unboundedly). |
 | `resilience.metrics_socket` | unset | Unix-domain metrics endpoint path (mode 0600), serving Prometheus text on `GET /metrics`. Besides the request counters it exports `pkcs11_proxy_backend_timeouts_total`, `pkcs11_proxy_breaker_trips_total`, `pkcs11_proxy_backend_stuck_calls`, `pkcs11_proxy_backend_in_flight` and `pkcs11_proxy_breaker_open`; the full list is in the [health contract](../release/health-contract.md). |
+| `resilience.metrics_max_connections` | unset (`32`) | Connections that the metrics endpoint serves at the same time. Further ones are closed. Must be > 0. |
 | `resilience.coalesce_attributes` | `false` | Opt-in session-scoped cache of repeated non-secret `C_GetAttributeValue` results. Read-heavy single-writer workloads only — a second writer's mutations are not invalidated. Secret attributes are never cached. Hits/misses surface as `pkcs11_proxy_attr_coalesce_{hits,misses}_total`. |
 
 ### [audit]
@@ -858,6 +871,7 @@ another program replaces such an object, end the client's login afterwards.
 | `audit.rotate_max_bytes` | `67108864` (64 MiB) | Rotation size trigger. Must be > 0. |
 | `audit.rotate_keep_files` | `10` | Retained rotated files. Must be > 0. |
 | `audit.checkpoint_interval_secs` | `300` | Time-triggered signed checkpoint, seconds. `0` disables. Only effective with `signing_key`. |
+| `audit.checkpoint_interval_records` | `100` | Signed checkpoint after this many records. Only effective with `signing_key`. Must be > 0. |
 | `audit.data_plane` | `false` | Emit DataPlane-class records (fail-open admission: dropped near capacity rather than blocking). |
 | `audit.channel_capacity` | `4096` | Emitter→writer channel slots. Must be > 0. |
 | `audit.fail_closed_reserve` | `256` | Slots reserved for fail-closed classes (Auth, KeyMgmt, System, Deny). Must be strictly < `channel_capacity`. |

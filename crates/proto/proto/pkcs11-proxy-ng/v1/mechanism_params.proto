@@ -622,6 +622,35 @@ message Ike2PrfPlusDeriveParams {
   optional uint64 seed_data_null_len = 5;
 }
 
+// CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS (PKCS#11 3.3 draft)
+message Ike2PrfMultiKeyDeriveParams {
+  uint64 prf_mechanism = 1;
+  bool prf_plus = 2;
+  bytes ni = 3;
+  bytes nr = 4;
+  repeated uint64 key_handles = 5;
+  optional uint64 ni_null_len = 6;
+  optional uint64 nr_null_len = 7;
+  optional uint64 key_handles_null_count = 8;
+}
+
+// CK_IKE2_PRF_RESUME_DERIVE_PARAMS (PKCS#11 3.3 draft)
+message Ike2PrfResumeDeriveParams {
+  uint64 prf_mechanism = 1;
+  bytes ni = 2;
+  bytes nr = 3;
+  optional uint64 ni_null_len = 4;
+  optional uint64 nr_null_len = 5;
+}
+
+// CK_DSA_PARAMETER_GEN_PARAM. C_GenerateKey returns the seed in it.
+message DsaParameterGenParams {
+  uint64 hash = 1;
+  bytes seed = 2;
+  uint64 index = 3;
+  optional uint64 seed_null_len = 4;
+}
+
 // ---------------------------------------------------------------------------
 // SP800-108 KDF
 // ---------------------------------------------------------------------------

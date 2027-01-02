@@ -19,6 +19,7 @@ use tokio_stream::{Stream, StreamExt as _};
 use super::transport::server_tls_config;
 use crate::config::TcpListenerConfig;
 
+/// Default for `proxy.tls_handshake_timeout_secs`.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The TLS settings in service for one listener. Clones share them.
@@ -31,6 +32,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct ListenerTls {
     files: Arc<TcpListenerConfig>,
     current: Arc<RwLock<Arc<ServerConfig>>>,
+    handshake_timeout: Duration,
 }
 
 impl ListenerTls {
@@ -39,7 +41,13 @@ impl ListenerTls {
         Ok(server_tls_config(tcp)?.map(|config| Self {
             files: Arc::new(tcp.clone()),
             current: Arc::new(RwLock::new(Arc::new(config))),
+            handshake_timeout: HANDSHAKE_TIMEOUT,
         }))
+    }
+
+    pub fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
+        self.handshake_timeout = timeout;
+        self
     }
 
     /// Read the same files again, with the same checks as at startup, and use
@@ -60,7 +68,7 @@ impl ListenerTls {
     where
         IO: AsyncRead + AsyncWrite + Unpin,
     {
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, TlsAcceptor::from(self.current()).accept(io))
+        tokio::time::timeout(self.handshake_timeout, TlsAcceptor::from(self.current()).accept(io))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timeout"))?
     }

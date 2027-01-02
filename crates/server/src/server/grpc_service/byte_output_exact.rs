@@ -853,6 +853,7 @@ mod sanitize_inputs_tests {
                 session_handle: session,
                 key_handle: 0,
                 mechanism: None,
+                otp_signature_abi: 0,
             }),
         )
         .await
@@ -883,6 +884,7 @@ mod sanitize_inputs_tests {
                 session_handle: session,
                 key_handle: 0,
                 mechanism: None,
+                otp_signature_abi: 0,
             }),
         )
         .await

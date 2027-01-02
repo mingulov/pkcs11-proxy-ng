@@ -240,9 +240,10 @@ Exception — intentionally undocumented mechanisms need no TOML entry:
 `CK_CMS_SIG_PARAMS` / `CK_X3DH_*` / `CK_X2RATCHET_*` shapes carry
 unbounded caller pointers the shim must not parse
 (`do_not_parse_unbounded_caller_pointers_in_shim`), and working-spec
-names without published `CKM_*` values (`CKM_KMAC128/256`,
-`CKM_ML_DSA_EXTERNAL_MU[_GEN]`, `CKM_SHAKE_128/256`) must not get
-project-local numbers (`do_not_assign_project_local_ckm_values`).
+names to which OASIS has given no `CKM_*` value must not get project-local
+numbers (`do_not_assign_project_local_ckm_values`).
+Numbers of the OASIS 3.3 working draft may be bound; list them in
+`doc/oasis-profile-coverage.md`, because they can change.
 Record any new intentional omission in
 `doc/oasis-profile-coverage.md` instead of adding a TOML shape.
 
@@ -278,7 +279,7 @@ Record any new intentional omission in
 - **6 `C_DigestXof*` spec-only functions** tracked as explicit ABI gaps because
   the current published function-list headers and `cryptoki-sys` bindings do
   not expose standard slots for them.
-- **79 mechanism parameter shapes** and **3 message parameter shapes** in the
+- **82 mechanism parameter shapes** and **3 message parameter shapes** in the
   historical coverage snapshot; local shape and driver checks are part of the
   standalone test suite.
 - **Exact output semantics**: 27 output-bearing functions use the exact/raw
