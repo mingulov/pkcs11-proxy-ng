@@ -454,10 +454,10 @@ one gets no TOML entry and no reader work:
    `CKR_MECHANISM_PARAM_INVALID` instead of guessing pointer
    lengths.
 2. `do_not_assign_project_local_ckm_values` — working-spec
-   names to which OASIS has given no `CKM_*` value
-   (`CKM_SHAKE_128/256`) must not get project-local numbers
-   that could collide with future OASIS assignments. Numbers
-   of the OASIS 3.3 working draft may be bound; list them in
+   names to which OASIS has given no `CKM_*` value must not
+   get project-local numbers that could collide with future
+   OASIS assignments. Numbers of the OASIS 3.3 working draft
+   may be bound; list them in
    [oasis-profile-coverage.md](oasis-profile-coverage.md),
    because they can change.
 

@@ -296,9 +296,11 @@ published:
 | `CKM_ML_DSA_EXTERNAL_MU` | `0x403C` | none, or `CK_SIGN_ADDITIONAL_CONTEXT` |
 
 If a provider uses one of these numbers for something else, exclude or rebind
-it in the daemon's registry file. `CKM_SHAKE_128` and `CKM_SHAKE_256` have no
-number and stay intentional `mechanism_params_default.toml` omissions under
-the AGENTS.md §12 exception.
+it in the daemon's registry file. The draft also numbers `CKM_SHAKE_128` (`0x2F`)
+and `CKM_SHAKE_256` (`0x35`). They go with the `C_DigestXof*` functions, which the
+shim does not have, so they stay intentional `mechanism_params_default.toml`
+omissions under the AGENTS.md §12 exception. So do the composite signature and
+KEM mechanisms of the draft (`CKM_COMP_*`), whose parameters are not modeled.
 
 The inverse discrepancy is also explicit: 119 mechanism names or aliases have
 published OASIS header values but are not named by the external working
@@ -366,9 +368,9 @@ parallel execution.
 The following are intentional omissions from the default mechanism registry
 under [the contributor rules](../AGENTS.md#12-mechanism-parameter-rules):
 
-- Working-spec names to which OASIS has given no number, published or draft:
-  `CKM_SHAKE_128` and `CKM_SHAKE_256`.
-  They receive no project-local mechanism numbers.
+- Mechanisms of the 3.3 working draft that the proxy does not support:
+  `CKM_SHAKE_128`, `CKM_SHAKE_256` and `CKM_COMP_*`. No name gets a
+  project-local number.
 - `CK_CMS_SIG_PARAMS`, `CK_X3DH_*`, and `CK_X2RATCHET_*` parameter
   shapes whose caller pointers have no usable length bounds. Their typed
   transport/FFI representations do not make a generic C pointer read safe.

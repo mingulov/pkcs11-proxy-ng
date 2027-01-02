@@ -240,8 +240,8 @@ Exception — intentionally undocumented mechanisms need no TOML entry:
 `CK_CMS_SIG_PARAMS` / `CK_X3DH_*` / `CK_X2RATCHET_*` shapes carry
 unbounded caller pointers the shim must not parse
 (`do_not_parse_unbounded_caller_pointers_in_shim`), and working-spec
-names to which OASIS has given no `CKM_*` value (`CKM_SHAKE_128/256`) must
-not get project-local numbers (`do_not_assign_project_local_ckm_values`).
+names to which OASIS has given no `CKM_*` value must not get project-local
+numbers (`do_not_assign_project_local_ckm_values`).
 Numbers of the OASIS 3.3 working draft may be bound; list them in
 `doc/oasis-profile-coverage.md`, because they can change.
 Record any new intentional omission in
