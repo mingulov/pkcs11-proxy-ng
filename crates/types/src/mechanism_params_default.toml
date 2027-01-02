@@ -65,6 +65,7 @@ parameterless = [
 
     # EC / ECDSA
     0x1040,  # CKM_EC_KEY_PAIR_GEN
+    0x140B,  # CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS
     0x1041,  # CKM_ECDSA
     0x1042,  # CKM_ECDSA_SHA1
     0x1043,  # CKM_ECDSA_SHA224
@@ -83,7 +84,28 @@ parameterless = [
     0x1010,  # CKM_KEA_KEY_PAIR_GEN
 
     # GOST (historical)
+    0x1200,  # CKM_GOSTR3410_KEY_PAIR_GEN
     0x1201,  # CKM_GOSTR3410
+    0x1220,  # CKM_GOST28147_KEY_GEN
+    0x1221,  # CKM_GOST28147_ECB
+
+    # Blowfish / Twofish (historical)
+    0x1090,  # CKM_BLOWFISH_KEY_GEN
+    0x1092,  # CKM_TWOFISH_KEY_GEN
+
+    # TPM 1.1 RSA (historical)
+    0x4001,  # CKM_RSA_PKCS_TPM_1_1
+    0x4002,  # CKM_RSA_PKCS_OAEP_TPM_1_1
+
+    # Stateful hash-based signatures
+    0x4032,  # CKM_HSS_KEY_PAIR_GEN
+    0x4033,  # CKM_HSS
+    0x4034,  # CKM_XMSS_KEY_PAIR_GEN
+    0x4035,  # CKM_XMSSMT_KEY_PAIR_GEN
+    0x4036,  # CKM_XMSS
+    0x4037,  # CKM_XMSSMT
+
+    0x400B,  # CKM_NULL
 
     # Generic secret
     0x0350,  # CKM_GENERIC_SECRET_KEY_GEN
@@ -440,6 +462,33 @@ mechanisms = [
     0x2107,  # CKM_AES_CFB128
     0x2108,  # CKM_AES_CFB1
     0x1071,  # CKM_AES_XTS
+    # Blowfish takes an 8-byte IV, Twofish a 16-byte one (issue #90).
+    0x1091,  # CKM_BLOWFISH_CBC
+    0x1094,  # CKM_BLOWFISH_CBC_PAD
+    0x1093,  # CKM_TWOFISH_CBC
+    0x1095,  # CKM_TWOFISH_CBC_PAD
+    # Other parameters that are a plain byte string (historical).
+    0x1001,  # CKM_SKIPJACK_ECB64
+    0x1002,  # CKM_SKIPJACK_CBC64
+    0x1003,  # CKM_SKIPJACK_OFB64
+    0x1004,  # CKM_SKIPJACK_CFB64
+    0x1005,  # CKM_SKIPJACK_CFB32
+    0x1006,  # CKM_SKIPJACK_CFB16
+    0x1007,  # CKM_SKIPJACK_CFB8
+    0x1031,  # CKM_BATON_ECB128
+    0x1032,  # CKM_BATON_ECB96
+    0x1033,  # CKM_BATON_CBC128
+    0x1034,  # CKM_BATON_COUNTER
+    0x1035,  # CKM_BATON_SHUFFLE
+    0x1061,  # CKM_JUNIPER_ECB128
+    0x1062,  # CKM_JUNIPER_CBC128
+    0x1063,  # CKM_JUNIPER_COUNTER
+    0x1064,  # CKM_JUNIPER_SHUFFLE
+    0x1202,  # CKM_GOSTR3410_WITH_GOSTR3411 (object identifier)
+    0x1222,  # CKM_GOST28147
+    0x1223,  # CKM_GOST28147_MAC
+    0x1224,  # CKM_GOST28147_KEY_WRAP
+    0x03D0,  # CKM_WTLS_PRE_MASTER_KEY_GEN (one version byte)
 ]
 
 # AES-CCM: CK_CCM_PARAMS (data_len, nonce, aad, mac_len)
@@ -577,6 +626,9 @@ mechanisms = [
     0x401D,  # CKM_BLAKE2B_512_HMAC_GENERAL
     # The digest length t in bits.
     0x0050,  # CKM_SHA512_T
+    0x0051,  # CKM_SHA512_T_HMAC
+    0x0052,  # CKM_SHA512_T_HMAC_GENERAL
+    0x0053,  # CKM_SHA512_T_KEY_DERIVATION
 ]
 
 # Object handle parameter: CK_OBJECT_HANDLE (single handle value)
@@ -638,6 +690,7 @@ mechanisms = [
 shape = "rc5_cbc"
 mechanisms = [
     0x0332,  # CKM_RC5_CBC
+    0x0335,  # CKM_RC5_CBC_PAD
 ]
 
 # RC5 MAC general: CK_RC5_MAC_GENERAL_PARAMS (word_size, rounds, mac_length)
@@ -877,6 +930,7 @@ mechanisms = [
 shape = "kea_derive"
 mechanisms = [
     0x1011,  # CKM_KEA_KEY_DERIVE
+    0x1012,  # CKM_KEA_DERIVE
 ]
 
 # IKE PRF Derive: CK_IKE_PRF_DERIVE_PARAMS
@@ -946,4 +1000,40 @@ mechanisms = [
     0x0282,  # CKM_SECURID
     0x0291,  # CKM_HOTP
     0x02A0,  # CKM_ACTI
+]
+
+# KIP: CK_KIP_PARAMS (nested mechanism, key handle, seed)
+[[params]]
+shape = "kip"
+mechanisms = [
+    0x0510,  # CKM_KIP_DERIVE
+    0x0511,  # CKM_KIP_WRAP
+    0x0512,  # CKM_KIP_MAC
+]
+
+# WTLS PRF: CK_WTLS_PRF_PARAMS
+[[params]]
+shape = "wtls_prf"
+mechanisms = [
+    0x03D3,  # CKM_WTLS_PRF
+]
+
+# X9.42 MQV derive: CK_X9_42_MQV_DERIVE_PARAMS
+[[params]]
+shape = "x942_mqv_derive"
+mechanisms = [
+    0x0033,  # CKM_X9_42_MQV_DERIVE
+]
+
+# Skipjack key wrapping (historical)
+[[params]]
+shape = "skipjack_private_wrap"
+mechanisms = [
+    0x1009,  # CKM_SKIPJACK_PRIVATE_WRAP
+]
+
+[[params]]
+shape = "skipjack_relayx"
+mechanisms = [
+    0x100A,  # CKM_SKIPJACK_RELAYX
 ]

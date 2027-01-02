@@ -6541,6 +6541,43 @@ fn matrix_salsa20_chacha20_poly1305() {
     assert_present_secret(&p.aad_presence, &aad);
 }
 
+/// Issue #91: a nonce length in bits must not be read as bytes. The nonce sits
+/// at the end of a readable array; what follows belongs to the caller and must
+/// not reach the wire. The declared length still does.
+#[test]
+fn salsa20_chacha20_poly1305_nonce_length_in_bits_reads_only_the_nonce() {
+    let registry = pointer_shape_matrix_registry();
+    for (declared, real) in [(64usize, 8usize), (96, 12), (192, 24), (8, 8), (12, 12), (24, 24)] {
+        let mut memory = [0xEEu8; 256];
+        memory[..real].fill(0x51);
+        let mut expected = vec![0x51u8; real];
+        expected.resize(declared, 0);
+        let mut sp = CK_SALSA20_CHACHA20_POLY1305_PARAMS {
+            pNonce: memory.as_mut_ptr(),
+            ulNonceLen: declared as CK_ULONG,
+            pAAD: std::ptr::null_mut(),
+            ulAADLen: 0,
+        };
+        let size = std::mem::size_of::<CK_SALSA20_CHACHA20_POLY1305_PARAMS>() as CK_ULONG;
+        let parameter = &mut sp as *mut _ as CK_VOID_PTR;
+        let v1 = unsafe {
+            read_v1_pointer_shape(&registry, "salsa20_chacha20_poly1305", parameter, size)
+        };
+        let mechanism =
+            CK_MECHANISM { mechanism: 0x4021, pParameter: parameter, ulParameterLen: size };
+        let legacy =
+            unsafe { read_mechanism_with_shape(&mechanism, Some("salsa20_chacha20_poly1305")) };
+        for read in [v1, legacy] {
+            match read.expect("typed").params {
+                Some(CkMechanismParams::Salsa20ChaCha20Poly1305(p)) => {
+                    assert_present(&p.nonce_presence, &expected);
+                }
+                other => panic!("must stay typed, got {other:?}"),
+            }
+        }
+    }
+}
+
 /// R17 embedded-field matrix for `mu_gen`.
 #[test]
 fn matrix_mu_gen() {

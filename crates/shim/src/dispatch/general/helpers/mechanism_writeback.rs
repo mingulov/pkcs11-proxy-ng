@@ -30,9 +30,9 @@ use cryptoki_sys::{
     CK_MECHANISM_PTR, CK_OBJECT_HANDLE, CK_OBJECT_HANDLE_PTR, CK_PBE_PARAMS, CK_RV,
     CK_SP800_108_FEEDBACK_KDF_PARAMS, CK_SP800_108_KDF_PARAMS, CK_SSL3_KEY_MAT_OUT,
     CK_SSL3_KEY_MAT_PARAMS, CK_SSL3_MASTER_KEY_DERIVE_PARAMS, CK_TLS_PRF_PARAMS,
-    CK_TLS12_MASTER_KEY_DERIVE_PARAMS, CK_ULONG, CK_ULONG_PTR, CK_VERSION, CK_VOID_PTR,
-    CK_WTLS_KEY_MAT_OUT, CK_WTLS_KEY_MAT_PARAMS, CK_WTLS_MASTER_KEY_DERIVE_PARAMS,
-    CK_WTLS_PRF_PARAMS,
+    CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS, CK_TLS12_MASTER_KEY_DERIVE_PARAMS, CK_ULONG,
+    CK_ULONG_PTR, CK_VERSION, CK_VOID_PTR, CK_WTLS_KEY_MAT_OUT, CK_WTLS_KEY_MAT_PARAMS,
+    CK_WTLS_MASTER_KEY_DERIVE_PARAMS, CK_WTLS_PRF_PARAMS,
 };
 use pkcs11_proxy_ng_types::{
     CkMechanismParams, CkObjectHandle, CkOutputBufferResult, CkOutputBufferSpec, CkResult, CkRv,
@@ -294,6 +294,21 @@ fn prepare_tls12_master(
         std::mem::size_of::<CK_TLS12_MASTER_KEY_DERIVE_PARAMS>(),
     )?;
     let params = p_parameter as *mut CK_TLS12_MASTER_KEY_DERIVE_PARAMS;
+    let p_version = unsafe { std::ptr::addr_of!((*params).pVersion).read_unaligned() };
+    plan_version_bytes(p_version, out.version_major, out.version_minor)
+}
+
+fn prepare_tls12_extended_master(
+    p_parameter: *mut u8,
+    param_len: CK_ULONG,
+    out: &pkcs11_proxy_ng_types::Tls12ExtendedMasterKeyDeriveParams,
+) -> CkResult<Vec<MechanismOutWrite>> {
+    shape_gate(
+        p_parameter as CK_VOID_PTR,
+        param_len,
+        std::mem::size_of::<CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS>(),
+    )?;
+    let params = p_parameter as *mut CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS;
     let p_version = unsafe { std::ptr::addr_of!((*params).pVersion).read_unaligned() };
     plan_version_bytes(p_version, out.version_major, out.version_minor)
 }
@@ -592,6 +607,9 @@ pub(crate) unsafe fn prepare_mechanism_output_params(
         CkMechanismParams::GcmWrap(out) => prepare_gcm_wrap(base, param_len, out)?,
         CkMechanismParams::CcmWrap(out) => prepare_ccm_wrap(base, param_len, out)?,
         CkMechanismParams::Tls12MasterKeyDerive(out) => prepare_tls12_master(base, param_len, out)?,
+        CkMechanismParams::Tls12ExtendedMasterKeyDerive(out) => {
+            prepare_tls12_extended_master(base, param_len, out)?
+        }
         CkMechanismParams::Ssl3MasterKeyDerive(out) => prepare_ssl3_master(base, param_len, out)?,
         CkMechanismParams::WtlsMasterKeyDerive(out) => prepare_wtls_master(base, param_len, out)?,
         CkMechanismParams::TlsPrf(out) => prepare_tls_prf(base, param_len, out)?,

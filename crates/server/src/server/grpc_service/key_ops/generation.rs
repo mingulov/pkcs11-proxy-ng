@@ -1057,7 +1057,7 @@ async fn resolve_sp800_108_key_handle_slot(
         })
         .await
         .flatten()
-        .ok_or(CkRv::OBJECT_HANDLE_INVALID)?;
+        .ok_or(CkRv::KEY_HANDLE_INVALID)?;
 
     // D6(1): the byte-encoded input key is a USE of the embedded key —
     // refuse while the caller is logically logged out (before the
@@ -1094,7 +1094,7 @@ async fn resolve_sp800_108_key_handle_slot(
     // A denied nonzero key must not become a different parameter (zero).
     // Match shared embedded-handle denial before any provider dispatch.
     if virtual_handle != 0 && final_handle.0 == 0 {
-        return Err(CkRv::OBJECT_HANDLE_INVALID);
+        return Err(CkRv::KEY_HANDLE_INVALID);
     }
     Ok(final_handle.0)
 }
@@ -1118,10 +1118,9 @@ fn read_sp800_108_key_handle_value(value: &[u8]) -> Result<(u64, usize), CkRv> {
 fn write_sp800_108_key_handle_value(handle: u64, width: usize) -> Result<Vec<u8>, CkRv> {
     match width {
         8 => Ok(handle.to_ne_bytes().to_vec()),
-        4 => Ok(u32::try_from(handle)
-            .map_err(|_| CkRv::OBJECT_HANDLE_INVALID)?
-            .to_ne_bytes()
-            .to_vec()),
+        4 => {
+            Ok(u32::try_from(handle).map_err(|_| CkRv::KEY_HANDLE_INVALID)?.to_ne_bytes().to_vec())
+        }
         _ => Err(CkRv::MECHANISM_PARAM_INVALID),
     }
 }
@@ -1472,7 +1471,7 @@ mod tests {
             )
             .await
             .map(|_| ()),
-            Err(CkRv::OBJECT_HANDLE_INVALID)
+            Err(CkRv::KEY_HANDLE_INVALID)
         );
         // Failure yields no mechanism value at all (consume/return), so a
         // truncated handle cannot be serialized by construction; the former

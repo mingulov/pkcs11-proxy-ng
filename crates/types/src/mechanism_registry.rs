@@ -1957,7 +1957,7 @@ mod tests {
         let mut names: Vec<&str> = reg.param_shapes_view().values().map(|s| s.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 57, "embedded registry shape count pin");
+        assert_eq!(names.len(), 62, "embedded registry shape count pin");
         for name in names {
             assert!(
                 ShapeResolver::descriptor(name).is_some(),
@@ -1988,19 +1988,46 @@ mod tests {
         assert_eq!(
             unbound,
             [
-                "ccm_wrap",              // operation-selected
-                "ecdh2_derive",          // reader-only
-                "gcm_wrap",              // operation-selected
-                "kip",                   // reader-only
-                "kmac",                  // reader-only
-                "mu_gen",                // reader-only
-                "parameterless",         // synthetic marker
-                "skipjack_private_wrap", // reader-only
-                "skipjack_relayx",       // reader-only
-                "wtls_prf",              // reader-only
-                "x942_mqv_derive",       // reader-only
+                "ccm_wrap",      // operation-selected
+                "ecdh2_derive",  // reader-only
+                "gcm_wrap",      // operation-selected
+                "kmac",          // reader-only
+                "mu_gen",        // reader-only
+                "parameterless", // synthetic marker
             ]
         );
+    }
+
+    /// Issue #90: a published mechanism that nobody listed is refused with its
+    /// parameter, although the proxy knows the shape. Every official mechanism
+    /// is listed, or named here with the reason.
+    #[test]
+    fn every_official_mechanism_is_listed_or_left_out_on_purpose() {
+        const LEFT_OUT: &[u64] = &[
+            // Caller pointers without a bound (doc/oasis-profile-coverage.md).
+            0x0500, // CKM_CMS_SIG
+            0x4023, // CKM_X3DH_INITIALIZE
+            0x4024, // CKM_X3DH_RESPOND
+            0x4025, // CKM_X2RATCHET_INITIALIZE
+            0x4026, // CKM_X2RATCHET_RESPOND
+            0x4027, // CKM_X2RATCHET_ENCRYPT
+            0x4028, // CKM_X2RATCHET_DECRYPT
+            // Header names without a parameter description.
+            0x03D6,      // CKM_TLS10_MAC_SERVER
+            0x03D7,      // CKM_TLS10_MAC_CLIENT
+            0x8000_0000, // CKM_VENDOR_DEFINED, not a mechanism
+        ];
+        let reg = MechanismRegistry::load_with_override_str(None).unwrap();
+        let missing: Vec<String> = crate::mechanism_official::PKCS11_3_2_OFFICIAL_MECHANISMS
+            .iter()
+            .filter(|m| reg.param_shape(m.0).is_none() && !reg.is_parameterless(m.0))
+            .filter(|m| !LEFT_OUT.contains(&m.0))
+            .map(|m| format!("{:#x}", m.0))
+            .collect();
+        assert!(missing.is_empty(), "not in the default registry: {missing:?}");
+        for mech in [0x1091, 0x1093, 0x1094, 0x1095] {
+            assert_eq!(reg.param_shape(mech), Some("iv"), "{mech:#x}");
+        }
     }
 
     // S2 §4 TOML rule (negative pin): an unknown shape name in an

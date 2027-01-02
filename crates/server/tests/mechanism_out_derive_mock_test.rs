@@ -555,5 +555,5 @@ async fn derive_key_rejects_invalid_sp800_108_key_handle_data_param() {
 
     let err = client.derive_key_with_mechanism_out(session, &mechanism, base_key, Some(&[])).await;
 
-    assert_eq!(err.unwrap_err(), CkRv::OBJECT_HANDLE_INVALID);
+    assert_eq!(err.unwrap_err(), CkRv::KEY_HANDLE_INVALID);
 }

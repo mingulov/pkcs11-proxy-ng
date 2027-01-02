@@ -1838,8 +1838,9 @@ mod output_params_equal_tests {
         CkAttribute, CkAttributeType, CkAttributeValue, CkMechanism, CkMechanismParams,
         CkMechanismType, CkObjectHandle, GcmParams, PbeParams, PointerArray, PointerBytes,
         PrfDataParam, Sp800108DerivedKey, Sp800108FeedbackKdfParams, Sp800108KdfParams,
-        Ssl3KeyMatParams, Ssl3MasterKeyDeriveParams, SslRandomData, Tls12MasterKeyDeriveParams,
-        TlsPrfParams, WtlsKeyMatParams, WtlsMasterKeyDeriveParams, WtlsPrfParams, WtlsRandomData,
+        Ssl3KeyMatParams, Ssl3MasterKeyDeriveParams, SslRandomData,
+        Tls12ExtendedMasterKeyDeriveParams, Tls12MasterKeyDeriveParams, TlsPrfParams,
+        WtlsKeyMatParams, WtlsMasterKeyDeriveParams, WtlsPrfParams, WtlsRandomData,
     };
 
     fn convert(mechanism_type: CkMechanismType, params: CkMechanismParams) -> super::FfiMechanism {
@@ -1879,6 +1880,19 @@ mod output_params_equal_tests {
                     version_is_null: false,
                 }),
                 "Tls12MasterKeyDerive",
+            ),
+            (
+                CkMechanismType(cryptoki_sys::CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE as u64),
+                CkMechanismParams::Tls12ExtendedMasterKeyDerive(
+                    Tls12ExtendedMasterKeyDeriveParams {
+                        prf_hash_mechanism: CkMechanismType::SHA256,
+                        version_major: 3,
+                        version_minor: 3,
+                        session_hash_presence: PointerBytes::present_copy(&[0x05; 32]),
+                        version_is_null: false,
+                    },
+                ),
+                "Tls12ExtendedMasterKeyDerive",
             ),
             (
                 CkMechanismType::WTLS_MASTER_KEY_DERIVE,

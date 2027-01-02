@@ -76,6 +76,18 @@ pub fn salsa_nonce_extent(value: u64, extent: u64) -> Option<u64> {
     salsa_nonce_len(value).filter(|len| *len == extent)
 }
 
+/// Bytes to read behind `CK_SALSA20_CHACHA20_POLY1305_PARAMS.pNonce` for a
+/// declared `ulNonceLen` (issue #91).
+///
+/// The specification counts the nonce in bits, several providers and callers
+/// count it in bytes. Reading the declared number as bytes ran past a nonce
+/// given in bits. No nonce is shorter than 64 bits or as long as 64 bytes, so
+/// the value itself tells the unit. Other values are read the same way and
+/// left to the provider to refuse: the declared length is always forwarded.
+pub fn classic_salsa_nonce_read_len(declared: u64) -> u64 {
+    if declared < 64 { declared } else { declared.div_ceil(8) }
+}
+
 /// CK_ASYNC_DATA — result structure for C_AsyncComplete.
 ///
 /// `value` is `SecretBytes` (ADR-0013): `AsyncData.value` is classified

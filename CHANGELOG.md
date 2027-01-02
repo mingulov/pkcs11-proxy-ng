@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `CKM_SALSA20_POLY1305` and `CKM_CHACHA20_POLY1305`: with the nonce length in bits, as
+  the specification has it, the shim read eight times too many bytes. The program could
+  crash, and up to 168 bytes of its memory after the nonce went to the daemon and the
+  provider. All earlier versions are affected. Update the shim. (#91)
+- `CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE` (and `_DH`) return the protocol version that the
+  provider writes to `pVersion`. (#88)
+- A key handle inside a mechanism parameter that is unknown, or that the client may not
+  use, gets `CKR_KEY_HANDLE_INVALID`. Before, it was `CKR_OBJECT_HANDLE_INVALID`. (#93)
+- `CKM_BLOWFISH_CBC`, `CKM_TWOFISH_CBC` and their `_PAD` variants work (#90). So do other
+  older mechanisms that were missing from the default list, among them
+  `CKM_RC5_CBC_PAD`, `CKM_KEA_DERIVE`, `CKM_KIP_*`, `CKM_GOST28147`, `CKM_WTLS_PRF` and
+  `CKM_SHA512_T_HMAC`. With `mechanism_discovery = "filtered"`, clients now also see the
+  HSS and XMSS mechanisms and the Blowfish and Twofish key generation.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

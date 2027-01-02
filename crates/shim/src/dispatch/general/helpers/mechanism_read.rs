@@ -4,6 +4,7 @@
 //! auditability), plus the shared raw-parameter utilities.
 
 use super::*;
+use pkcs11_proxy_ng_proto::convert::message_params::classic_salsa_nonce_read_len;
 use pkcs11_proxy_ng_types::PointerArray;
 use pkcs11_proxy_ng_types::PointerBytes;
 use pkcs11_proxy_ng_types::shape_descriptors::{
@@ -182,6 +183,45 @@ pub(crate) unsafe fn read_pointer_field_v1(
     // returns empty for zero length without constructing a slice.
     let bytes = unsafe { payload_bytes(ptr, len)? };
     Ok(PointerBytes::present_copy(&bytes))
+}
+
+/// Largest `ulNonceLen` whose nonce is read at all. Far above any real nonce
+/// in either unit; it bounds the padding in [`salsa_nonce_bytes`].
+const MAX_SALSA_NONCE_LEN: usize = 64 * 1024;
+
+/// Read the nonce of a `CK_SALSA20_CHACHA20_POLY1305_PARAMS` (issue #91).
+///
+/// `declared` may count bits or bytes. Only the bytes the nonce really has are
+/// read from the caller; the result is then filled with zeros up to `declared`
+/// bytes. The wire carries the nonce length as the payload length, so this
+/// hands the provider the caller's `ulNonceLen` unchanged, over a buffer that
+/// is at least that long.
+///
+/// # Safety
+///
+/// `ptr` must be null or readable for
+/// `classic_salsa_nonce_read_len(declared)` bytes.
+unsafe fn salsa_nonce_bytes(ptr: *const u8, declared: CK_ULONG) -> CkResult<Vec<u8>> {
+    let padded = declared as usize;
+    if padded > MAX_SALSA_NONCE_LEN {
+        return Err(CkRv::MECHANISM_PARAM_INVALID);
+    }
+    let read_len = classic_salsa_nonce_read_len(declared as u64) as CK_ULONG;
+    let mut nonce = unsafe { payload_bytes(ptr, read_len)? };
+    nonce.resize(padded, 0);
+    Ok(nonce)
+}
+
+/// v1 edition of [`salsa_nonce_bytes`]: NULL keeps its declared length.
+///
+/// # Safety
+///
+/// Same contract as [`salsa_nonce_bytes`].
+unsafe fn read_salsa_nonce_v1(ptr: *const u8, declared: CK_ULONG) -> CkResult<PointerBytes> {
+    if ptr.is_null() {
+        return Ok(PointerBytes::null_len(declared as u64));
+    }
+    Ok(PointerBytes::present_copy(&unsafe { salsa_nonce_bytes(ptr, declared)? }))
 }
 
 /// Read one C `CK_MECHANISM` for transport in a single snapshot (S2 §5).
@@ -1074,7 +1114,7 @@ unsafe fn read_v1_typed_params(
                 read_param_struct(param_ptr as *const CK_SALSA20_CHACHA20_POLY1305_PARAMS)?
             };
             let nonce_presence =
-                unsafe { read_pointer_field_v1(sp.pNonce as *const u8, sp.ulNonceLen)? };
+                unsafe { read_salsa_nonce_v1(sp.pNonce as *const u8, sp.ulNonceLen)? };
             let aad_presence = unsafe { read_pointer_field_v1(sp.pAAD as *const u8, sp.ulAADLen)? };
             Ok(CkMechanismParams::Salsa20ChaCha20Poly1305(Salsa20ChaCha20Poly1305Params {
                 nonce_presence,
@@ -2782,7 +2822,7 @@ pub(crate) unsafe fn read_mechanism_with_shape_budgeted(
                     let nonce = if sp.pNonce.is_null() || sp.ulNonceLen == 0 {
                         Vec::new()
                     } else {
-                        unsafe { payload_bytes(sp.pNonce as *const u8, sp.ulNonceLen)? }
+                        unsafe { salsa_nonce_bytes(sp.pNonce as *const u8, sp.ulNonceLen)? }
                     };
                     let aad = if sp.pAAD.is_null() || sp.ulAADLen == 0 {
                         Vec::new()

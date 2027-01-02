@@ -272,6 +272,26 @@ impl FfiMechanism {
                     && e.aad_presence
                         == presence_from_ffi(gcm.pAAD.is_null(), gcm.ulAADLen, &aad[..aad_len])
             }
+            FfiParamBacking::Tls12ExtendedMasterKeyDerive(ext, session_hash, version) => {
+                let Some(CkMechanismParams::Tls12ExtendedMasterKeyDerive(e)) = expected else {
+                    return false;
+                };
+                // SAFETY: backing is borrowed alive; the copy carries no provenance.
+                let ext = unsafe { ext.snapshot() };
+                // SAFETY: backing is borrowed alive; the copy carries no provenance.
+                let version = version.as_ref().map(|cell| unsafe { cell.snapshot() });
+                let (major, minor) = version.map_or((0, 0), |v| (v.major as u32, v.minor as u32));
+                e.session_hash_presence
+                    == presence_from_ffi(
+                        ext.pSessionHash.is_null(),
+                        ext.ulSessionHashLen,
+                        session_hash.as_slice(),
+                    )
+                    && e.version_major == major
+                    && e.version_minor == minor
+                    && e.prf_hash_mechanism == CkMechanismType(ext.prfHashMechanism as u64)
+                    && e.version_is_null == ext.pVersion.is_null()
+            }
             FfiParamBacking::Tls12MasterKeyDerive(tls12, client_random, server_random, version) => {
                 let Some(CkMechanismParams::Tls12MasterKeyDerive(e)) = expected else {
                     return false;
@@ -676,6 +696,28 @@ impl FfiMechanism {
                         &aad[..aad_len],
                     ),
                 }))
+            }
+            FfiParamBacking::Tls12ExtendedMasterKeyDerive(ext, session_hash, version) => {
+                // SAFETY: backing is borrowed alive; the copy carries no provenance.
+                let ext = unsafe { ext.snapshot() };
+                // SAFETY: backing is borrowed alive; the copy carries no provenance.
+                let version = version.as_ref().map(|cell| unsafe { cell.snapshot() });
+                // `pVersion` is the only OUT field (see the plain TLS 1.2
+                // arm); a NULL cell echoes zeroed scalars.
+                let (major, minor) = version.map_or((0, 0), |v| (v.major as u32, v.minor as u32));
+                Some(CkMechanismParams::Tls12ExtendedMasterKeyDerive(
+                    Tls12ExtendedMasterKeyDeriveParams {
+                        prf_hash_mechanism: CkMechanismType(ext.prfHashMechanism as u64),
+                        version_major: major,
+                        version_minor: minor,
+                        session_hash_presence: presence_from_ffi(
+                            ext.pSessionHash.is_null(),
+                            ext.ulSessionHashLen,
+                            session_hash.as_slice(),
+                        ),
+                        version_is_null: ext.pVersion.is_null(),
+                    },
+                ))
             }
             FfiParamBacking::Tls12MasterKeyDerive(tls12, client_random, server_random, version) => {
                 // SAFETY: backing is borrowed alive; the copy carries no provenance.

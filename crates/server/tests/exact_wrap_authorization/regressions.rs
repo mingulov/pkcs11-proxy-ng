@@ -141,7 +141,7 @@ async fn authenticated_unwrap_rejects_foreign_and_class_denied_embedded_handles(
                 .await
                 .unwrap()
                 .rv,
-            CkRv::OBJECT_HANDLE_INVALID.0
+            CkRv::KEY_HANDLE_INVALID.0
         );
     }
     assert!(f.backend.wrap_observations().is_empty());

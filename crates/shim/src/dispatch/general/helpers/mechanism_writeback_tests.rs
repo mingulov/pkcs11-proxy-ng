@@ -75,6 +75,40 @@ fn transactional_version_valid_writes_both_bytes() {
     assert_eq!((version.major, version.minor), (3, 3));
 }
 
+/// Issue #88: the extended derive reports the version as the plain one does.
+#[test]
+fn tls12_extended_version_is_written_back() {
+    let out = CkMechanismParams::Tls12ExtendedMasterKeyDerive(
+        pkcs11_proxy_ng_types::Tls12ExtendedMasterKeyDeriveParams {
+            prf_hash_mechanism: CkMechanismType::SHA256,
+            version_major: 3,
+            version_minor: 3,
+            session_hash_presence: PointerBytes::present_copy(&[]),
+            version_is_null: false,
+        },
+    );
+    let mut version = CK_VERSION { major: 9, minor: 9 };
+    for p_version in [&mut version as *mut CK_VERSION, std::ptr::null_mut()] {
+        let mut params = CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS {
+            prfHashMechanism: 0,
+            pSessionHash: std::ptr::null_mut(),
+            ulSessionHashLen: 0,
+            pVersion: p_version,
+        };
+        let mut mechanism = CK_MECHANISM {
+            mechanism: CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE,
+            pParameter: &mut params as *mut _ as CK_VOID_PTR,
+            ulParameterLen: std::mem::size_of_val(&params) as CK_ULONG,
+        };
+        unsafe {
+            prepare_mechanism_output_params(&mut mechanism, &out)
+                .expect("valid version prepares")
+                .commit();
+        }
+    }
+    assert_eq!((version.major, version.minor), (3, 3));
+}
+
 const SENTINEL_A: CK_OBJECT_HANDLE = 0xA5A5_5A5A;
 const SENTINEL_B: CK_OBJECT_HANDLE = 0x5A5A_A5A5;
 const SENTINEL_CELL: CK_OBJECT_HANDLE = 0xF0F0_0F0F;
