@@ -127,7 +127,7 @@ RUN <<EOF
       license_dir="/usr/share/licenses/$pkg"
       for item in LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES \
                   notice-inventory.json build-provenance.json \
-                  license-material/ring-0.17.14/licenses/LICENSE \
+                  license-material/aws-lc-sys-0.48.0/licenses/aws-lc/LICENSE \
                   license-material/rust-std/COPYRIGHT-library.html; do
         test -s "$license_dir/$item"
       done

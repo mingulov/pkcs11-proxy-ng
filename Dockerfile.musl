@@ -60,7 +60,7 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 # musl-tools ships `musl-gcc` (there is no triplet-prefixed
 # x86_64-linux-musl-gcc on Debian/Ubuntu — that name was the freeze-gate
 # failure): it is both the Rust target linker and the C compiler that
-# ring's build script needs (via the CC_<target> env). Set here so the
+# aws-lc-sys's build script needs (via the CC_<target> env). Set here so the
 # CI leg and manual runs share the exact same settings.
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="musl-gcc"
 ENV CC_x86_64_unknown_linux_musl="musl-gcc"

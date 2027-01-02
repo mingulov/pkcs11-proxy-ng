@@ -20,9 +20,7 @@ from .package_registry import read_inventory
 
 LICENSE_NAME = re.compile(r"(?:LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT|UNLICENSE)(?:[-_.].*)?\Z", re.I)
 HEX = re.compile(r"[0-9a-f]{64}\Z")
-RING_REQUIRED = ("LICENSE", "LICENSE-other-bits", "LICENSE-BoringSSL",
-                 "third_party/fiat/LICENSE", "src/polyfill/once_cell/LICENSE-APACHE",
-                 "src/polyfill/once_cell/LICENSE-MIT")
+AWS_LC_REQUIRED = ("LICENSE", "aws-lc/LICENSE", "aws-lc/third_party/fiat/LICENSE")
 WEBPKI_REQUIRED = ("src/crl/mod.rs", "src/subject_name/mod.rs")
 WORKSPACE_TARGETS = ("x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu",
                      "x86_64-pc-windows-msvc")
@@ -124,10 +122,10 @@ def collect_material(name: str, version: str, entries: dict[str, bytes],
                      reviewed_sibling: dict[str, bytes] | None = None) -> dict[str, bytes]:
     """Select exact upstream license files and per-file copyright headers.
 
-    ring's reviewed 0.17.14 source is copied in full as a conservative
-    supplement because its ISC and BoringSSL notices are distributed among
-    many source files, including bundled C and assembly. This is not an
-    assertion that every included source file is linked into every artifact.
+    aws-lc-sys bundles C and assembly from AWS-LC, BoringSSL, OpenSSL, fiat,
+    s2n-bignum and jitterentropy. Its license files name them all, and the
+    header of every source file is kept too. This is not an assertion that
+    every source file is linked into every artifact.
     """
     require(isinstance(entries, dict) and entries, f"empty upstream archive: {name} {version}")
     for relative, data in entries.items():
@@ -151,13 +149,10 @@ def collect_material(name: str, version: str, entries: dict[str, bytes],
             material[f"licenses-from-reviewed-sibling/{relative}"] = data
     require(any(path.startswith(("licenses/", "licenses-from-reviewed-sibling/")) for path in material),
             f"missing upstream license material: {name} {version}")
-    if name == "ring":
-        require(version == "0.17.14", "ring subcomponent review requires refresh for a new version")
-        for relative in RING_REQUIRED:
-            require(entries.get(relative, b"").strip(), f"ring subcomponent material missing: {relative}")
-        for relative, data in sorted(entries.items()):
-            if relative != ".cargo_vcs_info.json":
-                material[f"source-supplement/{relative}"] = data
+    if name == "aws-lc-sys":
+        require(version == "0.48.0", "aws-lc-sys subcomponent review requires refresh for a new version")
+        for relative in AWS_LC_REQUIRED:
+            require(entries.get(relative, b"").strip(), f"aws-lc-sys subcomponent material missing: {relative}")
     if name == "rustls-webpki":
         require(version == "0.103.17", "rustls-webpki notice review requires refresh for a new version")
         lib = entries.get("src/lib.rs", b"")
@@ -605,8 +600,8 @@ def generate_notices(build_inputs_path: Path, output: Path) -> dict:
         lines.append(f"  source SHA-256: {record['source_sha256']}")
         for root, labels in record["scopes"].items():
             lines.append(f"  {root}: {', '.join(labels)}")
-        if record["name"] == "ring":
-            lines.append("  conservative-extra: full pinned source supplement preserves per-file ISC/BoringSSL notices")
+        if record["name"] == "aws-lc-sys":
+            lines.append("  bundles AWS-LC, BoringSSL, OpenSSL, fiat, s2n-bignum and jitterentropy code; see aws-lc/LICENSE")
         if record["name"] == "rustls-webpki":
             lines.append("  Chromium test fixtures/references are cfg(test) in this published version; normal dependency builds exclude them")
         if record["reviewed_sibling_license"]:

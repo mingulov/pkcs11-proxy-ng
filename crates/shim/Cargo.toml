@@ -44,7 +44,7 @@ tokio-stream = "0.1"
 # Dev-only: the output-semantics test spins up an in-process `Server` and dials
 # it, so the test harness needs the full transport (server + channel). The shim
 # release cdylib does not depend on tonic — it talks to the daemon via `client`.
-tonic = { workspace = true, features = ["transport", "router", "codegen", "tls-ring"] }
+tonic = { workspace = true, features = ["transport", "router", "codegen", "tls-aws-lc"] }
 # Dev-only: the registry-drift test captures WARN output via a fmt subscriber.
 tracing-subscriber.workspace = true
 # Dev-only: the stock-SoftHSM2 test provisions an isolated token dir + config.

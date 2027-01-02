@@ -348,7 +348,7 @@ class ApkSetTests(unittest.TestCase):
         "usr/share/licenses/{pkg}/THIRD_PARTY_NOTICES",
         "usr/share/licenses/{pkg}/notice-inventory.json",
         "usr/share/licenses/{pkg}/build-provenance.json",
-        "usr/share/licenses/{pkg}/license-material/ring-0.17.14/licenses/LICENSE",
+        "usr/share/licenses/{pkg}/license-material/aws-lc-sys-0.48.0/licenses/aws-lc/LICENSE",
         "usr/share/licenses/{pkg}/license-material/rust-std/COPYRIGHT-library.html",
     )
 

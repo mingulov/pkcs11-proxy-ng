@@ -18,9 +18,9 @@ targets = ["x86_64-unknown-linux-gnu"]
 [dependencies]
 pkcs11-proxy-ng-types = { version = "=0.4.1", path = "../types" }
 pkcs11-proxy-ng-proto = { version = "=0.4.1", path = "../proto" }
-# Client side only: `channel` transport + `codegen` + `tls-ring` (mTLS client
+# Client side only: `channel` transport + `codegen` + `tls-aws-lc` (mTLS client
 # config). No server stack.
-tonic = { workspace = true, features = ["channel", "codegen", "tls-ring"] }
+tonic = { workspace = true, features = ["channel", "codegen", "tls-aws-lc"] }
 # W1-L16-15: client async surface only (UnixStream dial, sync/time, spawn).
 tokio = { workspace = true, features = ["rt", "sync", "time", "net", "macros"] }
 tracing.workspace = true

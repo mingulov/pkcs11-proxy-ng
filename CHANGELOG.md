@@ -41,7 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Updated dependencies: `tokio` 1.55.1 and `thiserror` 2.0.28.
+- TLS connections use the hybrid post-quantum key exchange `X25519MLKEM768`. Traffic that
+  someone records today cannot be decrypted later with a quantum computer. Shims and
+  daemons of older versions still connect, with the key exchange they know. For this the
+  TLS library is now `aws-lc-rs` instead of `ring`. The shim file grows from 6.4 to
+  8.8 MB. (#75)
+- Updated dependencies: `tokio` 1.55.1, `thiserror` 2.0.28 and `base64` 0.23.1.
 
 ## [0.4.0] - 2026-12-25
 
