@@ -43,12 +43,12 @@ ENV CARGO_INCREMENTAL=0
 # Deferred T22 F6: versioned rustup bootstrap (not the floating
 # install pipe) installing the receipted toolchain, with the init
 # binary's SHA256 verified before execute. Hashes below are the
-# published static.rust-lang.org rustup-init.sha256 values for 1.29.1
+# published static.rust-lang.org rustup-init.sha256 values for 1.29.4
 # (musl triples for Alpine).
-ARG RUSTUP_VERSION=1.29.1
+ARG RUSTUP_VERSION=1.29.4
 ARG RUST_TOOLCHAIN=1.101.0
-ARG RUSTUP_SHA256_AMD64=331228566cc931f32cd684f9bebc5956a5e5d7394c8d5de595f196a658ab98e6
-ARG RUSTUP_SHA256_ARM64=1ddf36182ac5d1782dbeefcb9bea7f5f9412d88f4a0d5047b1564a223624e8c6
+ARG RUSTUP_SHA256_AMD64=a397e77f0ad7c5238e11a33ac1b3dfe93afe226fe58eea5193b137046c9e1fce
+ARG RUSTUP_SHA256_ARM64=d1a89ace81f633bc00a712e34a95fb4131609ac7f1f1719657742709b18116c7
 RUN <<EOF
   set -eux
   apk add --no-cache alpine-sdk sudo protoc protobuf-dev curl gcc musl-dev openssl-dev bash python3

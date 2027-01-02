@@ -1,20 +1,17 @@
 # Tier 1 — Cross-platform transparency gate
 #
-# Runs the SAME pkcs11-check suite (from PyPI, version-pinned) twice per
-# platform -- once against SoftHSM2 directly, once through the proxy --
-# and fails unless both runs exit 0 AND the deterministic-KAT verdicts
-# agree (``pkcs11-check differential`` default scope, NOT every node-id;
-# non-KAT exit-0-preserving outcome transitions are a known residual --
-# see scripts/ci-direct-vs-proxy.py, Review-A M-1). The per-OS setup
-# lives here; the shared run-compare logic is scripts/ci-direct-vs-proxy.py
-# (stdlib only, so the identical gate runs on a developer box and on all
-# three runner OSes).
+# Runs the SAME pkcs11-check suite (from PyPI, version-pinned) against
+# SoftHSM2 directly and through the proxy, and fails when a test fails
+# through the proxy and not directly. On Linux the proxied run is done for
+# both provider modes. The per-OS setup lives here; the rule and the shared
+# run-compare logic are in scripts/ci-direct-vs-proxy.py (stdlib only, so the
+# identical gate runs on a developer box and on all three runner OSes).
 #
 # Cadence: daily schedule (staggered off the nightly provider matrix),
 # pushes to main, manual dispatch, and every pull request (2026-09-20:
 # ARM/x64 legs re-admitted to PRs on the Ubuntu 26.04 images; hosted
 # macOS/Windows minutes plus a full pkcs11-check double-run per leg make
-# this the slowest PR gate — keep the tuned subset current).
+# this the slowest PR gate).
 #
 # Legs: linux-x64, linux-arm64 (full direct-vs-proxied comparison since
 # the 2026-09-20 native-FFI qualification extended the stop/load set to
@@ -58,14 +55,11 @@ env:
   CARGO_TERM_COLOR: always
   # Deliberately pinned: bump only after the new pkcs11-check release has
   # been qualified against the current proxy (its suite is the gate).
-  # 0.3.0 qualified 2026-11-19 by a local direct-vs-proxied run on
-  # SoftHSM 2.6.1 (83,166 nodes; 10 direct-phase provider reds, 0
-  # direct/proxied divergences — identical 10-fail sets plus differential
-  # 0 disagreements across 46,318 comparable KAT node-ids; the 10 reds
-  # are excluded as atoms 27-30). The macOS leg adds atoms 31-34: brew
-  # SoftHSM runs byte-KDF/unique-id tests Linux skips (mechanism
-  # unsupported), and 31 fail direct there with identical proxied sets.
-  P11CHECK_VERSION: "0.3.0"
+  # 0.5.1 qualified 2027-01-02 by local runs on SoftHSM 2.6.1 (Ubuntu 26.04)
+  # with all third-party vectors, 89,934 tests: with provider_mode "separate"
+  # no test failed proxied that did not fail directly. With "single" one did,
+  # because a killed test process had left its login in the shared provider.
+  P11CHECK_VERSION: "0.5.1"
 
 jobs:
   compare:
@@ -100,7 +94,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
           # Match rust-toolchain.toml before restoring build artifacts so
@@ -108,9 +102,9 @@ jobs:
           components: rustfmt,clippy
 
       - name: Install protoc (all OSes)
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Set up Python 3.12
@@ -119,11 +113,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install pkcs11-check (pinned)
-        # pytest>=9.2 removed the private `_nodeid` attribute that the
-        # latest pytest-benchmark (5.3.0) relies on, which errors every
-        # test_benchmark setup (run 40627243360). Hold pytest below 9.2
-        # until benchmark ships a fix, then drop the upper bound.
-        run: pip install "pkcs11-check==${P11CHECK_VERSION}" "pytest<9.2"
+        run: pip install "pkcs11-check==${P11CHECK_VERSION}"
         shell: bash
 
       - name: Install SoftHSM2 (Linux)
@@ -195,110 +185,23 @@ jobs:
           cargo test --locked -p pkcs11-proxy-ng-shim --lib
         shell: bash
 
-      # T2-1 tuned subset (landed T2run-fix1 F1): -k selection excluding
-      # provider/framework-side un-runnable nodes. Owner rule: every
-      # exclusion is provider/framework-side only — proven red WITHOUT the
-      # proxy in the loop (direct-phase red, provider crash, or
-      # direct==proxied parity); proxy bugs are never excluded.
-      # W1-L17-09: this list is gated — local_quality_gate_test
-      # xplat_exclusion_list_matches_pinned_record pins all 34 atoms, so
-      # any add/remove fails until the pinned record + justification move
-      # together (exclusion edits trip review). The KAT-only residual stays
-      # narrowed explicitly (see scripts/ci-direct-vs-proxy.py); the
-      # silent-pass class must shrink, never widen.
-      # Per-item record (what + why + provider-side evidence):
-      # - test_ckr_digest/_keygen/_sign/_verify, test_arithmetic_overflow,
-      #   test_cve_regression, test_ffi_length_boundary, test_padding_oracle,
-      #   test_parameter_validation, test_tookan, test_mech_negative,
-      #   test_operation_termination, test_verify_operability: baseline-red
-      #   files (SoftHSM strictness the framework rejects). Run 35443044655
-      #   ubuntu direct phase (job 105897117947): 14-file/66-FAILED baseline
-      #   group, no proxy in loop (commit dddbdec; CI review item 3).
-      # - test_scalar_attr_length_extended: baseline CRASHER (5 SoftHSM
-      #   crashes pre-proxy, dddbdec) — un-runnable, not just red.
-      # - test_set_attribute (minus 2 rescues): baseline-red file, except
-      #   test_set_attribute_after_destroy and
-      #   test_set_attribute_token_object_in_ro_fails stay admitted (green).
-      # - 5 win-only nodes (run-6 win64 direct exit 1 on disig 2.5.0
-      #   provider behavior; unix SoftHSM 2.6/2.7 pass — commit e04c186):
-      #   test_ckr_decrypt+test_key_type_inconsistent,
-      #   test_ckr_encrypt+test_key_size_range,
-      #   test_bad_mechanism_with_bad_key_size (mechanism/key strictness
-      #   rejections); test_dh_rejects_tiny_prime (DH tiny-prime
-      #   acceptance); test_null_template_nonzero_count+C_GenerateKey
-      #   (NULL-template provider crash, C_GenerateKey param only).
-      # - 5 EdDSA nodes, new in pkcs11-check 0.2.3 (atoms 21-25):
-      #   test_eddsa_context_mismatch_does_not_verify,
-      #   test_eddsa_pure_and_ctx_modes_do_not_cross_verify,
-      #   test_eddsa_ph_mode_does_not_cross_verify,
-      #   test_edwards25519_ctx_null_pointer_roundtrip,
-      #   test_edwards25519_ctx_empty_bytes_roundtrip.
-      #   SoftHSM 2.6.1 ignores CK_EDDSA_PARAMS context ("signature
-      #   verified under a different context"), so all 5 fail direct with
-      #   no proxy in the loop; the 2026-10-06 qualification run showed
-      #   the identical 5 red in both phases with 0 other divergences
-      #   across 82,434 nodes (provider conformance, not proxy behavior).
-      # Re-admitted by trial (left in the suite, NOT in the -k below):
-      # - test_aead: trial 1 green in-suite on all 3 legs, both phases
-      #   (0 failed/crashed; run 35470347373, ubuntu job 105970049189).
-      # - test_access_levels: trial 2 green in-suite on all 3 legs, both
-      #   phases (22 passed / 0 failed direct==proxied; run 35471555621,
-      #   ubuntu job 105973304853). Supersedes the 7027433 parity
-      #   exclusion and the CI review M-1 /tmp-only citation.
-      # - test_decrypt_garbage: provider-flaky on native SoftHSM 2.6.1,
-      #   fails the gate in EITHER lane without the proxy (direct-lane
-      #   local repro: CKR_OK + out_len=0 for the RSA-PKCS decrypt-zero
-      #   edge, ~1/50 lane-runs; the norm is CKR_OK + deterministic
-      #   nonzero, xfailed as honest_deviation). Killed main xplat run
-      #   40371481094 (ubuntu-X64, proxied exit 1) on a tree identical
-      #   to green run 40364748954. Excluded from the parity gate until
-      #   pkcs11-check/SoftHSM disposes the edge; the proxy forwards the
-      #   backend bytes verbatim either way. Revisited at the 0.3.0 bump
-      #   (2026-11-19: one direct single-file run green, 1 xfailed) — a
-      #   ~1/50 flake needs an in-suite trial to re-admit, so the
-      #   exclusion stays.
-      # - 4 nodes, new in pkcs11-check 0.3.0 (atoms 27-30, qualified
-      #   2026-11-19 on SoftHSM 2.6.1 — 10 red direct, identical 10 red
-      #   proxied, 0 other divergences across 83,166 nodes):
-      #   (test_create_malformed_template and missing): SoftHSM refuses
-      #   C_CreateObject with CKR_TEMPLATE_INCOMPLETE yet leaks the
-      #   object ("1 new object(s) appeared", HIGH/lifecycle) for the 4
-      #   ec/rsa missing-attribute params; the atom also matches the
-      #   pqc-missing_params instance, which skips on SoftHSM (mechanism
-      #   unsupported) — no passing instance excluded.
-      #   test_omitted_extractable_defaults_true_and_wrappable: SoftHSM
-      #   defaults omitted CKA_EXTRACTABLE to False, specified default
-      #   CK_TRUE (MEDIUM/policy; operational wrap refused
-      #   CKR_KEY_UNEXTRACTABLE).
-      #   test_create_with_modulus_bits_rejected: SoftHSM refuses the
-      #   forbidden CKA_MODULUS_BITS with CKR_ATTRIBUTE_READ_ONLY but
-      #   leaves an object behind (HIGH/metadata; both params).
-      #   (test_sealed_components_unavailable and edwards and gen):
-      #   SoftHSM returns an impossible reported length for readable
-      #   CKA_ECDSA_PARAMS on generated Edwards keys (MEDIUM/metadata;
-      #   the edwards-gen-sensitive-only/both/extractable-only params).
-      #   The conjunction keeps the other 27 passing matrix instances
-      #   admitted, including edwards-import-*.
-      # - 4 macOS-only nodes, new in pkcs11-check 0.3.0 (atoms 31-34;
-      #   Linux SoftHSM 2.6.1 skips every instance — mechanism
-      #   unsupported — while brew SoftHSM runs them: 31 red direct,
-      #   identical 31 red proxied, 0 other divergences):
-      #   test_inheritance_base_and_key (whole name): the corrected 0.3.0
-      #   sensitivity verdicts catch brew SoftHSM contradicting derived
-      #   sensitivity histories / accepting downgrade (HIGH/metadata,
-      #   23/27 red). The 4 passing params share every substring token
-      #   with failing ones, so no -k conjunction isolates them — the
-      #   whole name goes, with the 4 passes as documented collateral.
-      #   (test_inheritance_single_source and downgrade): downgrade
-      #   requests accepted (HIGH/metadata, 6 red); the atom also matches
-      #   EXTRACT/XOR downgrade instances, which skip on SoftHSM.
-      #   test_unique_id_override_rejected_on_create and
-      #   test_unique_id_override_rejected_on_generate_and_copy: refusal
-      #   CKR_ATTRIBUTE_TYPE_INVALID leaves an object behind (same leak
-      #   shape as atom 29; single instances).
+      # Failures of the provider need no exclusion: the gate only fails for
+      # what fails through the proxy and not directly. Owner rule: an exclusion
+      # is for a test whose result changes from run to run WITHOUT the proxy;
+      # proxy bugs are never excluded. local_quality_gate_test
+      # xplat_exclusion_list_matches_pinned_record pins the list, so that a
+      # change needs a reason there too.
+      # - test_decrypt_garbage: about 1 of 50 direct runs on SoftHSM 2.6.1
+      #   returns CKR_OK with an empty output for the RSA-PKCS decrypt edge
+      #   (main run 40371481094 failed by it).
+      # - test_several_processes: with 10 processes at once, SoftHSM 2.6.1
+      #   returns CKR_GENERAL_ERROR from time to time; 2 of 3 direct runs
+      #   failed on 2027-01-02. It also kills programs that are logged in. In
+      #   the "single" mode such a login stays until the lease ends (known
+      #   limit) and disturbs the files after it.
       - name: Direct-vs-proxied comparison
         env:
-          EXTRA_P11CHECK_ARGS: '--match "(not test_ckr_digest) and (not test_ckr_keygen) and (not test_ckr_sign) and (not test_ckr_verify) and (not test_arithmetic_overflow) and (not test_cve_regression) and (not test_ffi_length_boundary) and (not test_padding_oracle) and (not test_parameter_validation) and (not test_scalar_attr_length_extended) and (not test_tookan) and (not test_mech_negative) and (not test_operation_termination) and (not test_set_attribute or test_set_attribute_after_destroy or test_set_attribute_token_object_in_ro_fails) and (not test_verify_operability) and (not (test_ckr_decrypt and test_key_type_inconsistent)) and (not (test_ckr_encrypt and test_key_size_range)) and (not test_bad_mechanism_with_bad_key_size) and (not (test_null_template_nonzero_count and C_GenerateKey)) and (not test_dh_rejects_tiny_prime) and (not test_eddsa_context_mismatch_does_not_verify) and (not test_eddsa_pure_and_ctx_modes_do_not_cross_verify) and (not test_eddsa_ph_mode_does_not_cross_verify) and (not test_edwards25519_ctx_null_pointer_roundtrip) and (not test_edwards25519_ctx_empty_bytes_roundtrip) and (not test_decrypt_garbage) and (not (test_create_malformed_template and missing)) and (not test_omitted_extractable_defaults_true_and_wrappable) and (not test_create_with_modulus_bits_rejected) and (not (test_sealed_components_unavailable and edwards and gen)) and (not test_inheritance_base_and_key) and (not (test_inheritance_single_source and downgrade)) and (not test_unique_id_override_rejected_on_create) and (not test_unique_id_override_rejected_on_generate_and_copy)"'
+          EXTRA_P11CHECK_ARGS: '--match "(not test_decrypt_garbage) and (not test_several_processes)"'
         run: python3 scripts/ci-direct-vs-proxy.py
         shell: bash
 
@@ -310,9 +213,10 @@ jobs:
           path: |
             ${{ runner.temp }}/ci-compare-*/direct/results.json
             ${{ runner.temp }}/ci-compare-*/direct/report.jsonl
-            ${{ runner.temp }}/ci-compare-*/proxied/results.json
-            ${{ runner.temp }}/ci-compare-*/proxied/report.jsonl
-            ${{ runner.temp }}/ci-compare-*/daemon.log
+            ${{ runner.temp }}/ci-compare-*/*/run.log
+            ${{ runner.temp }}/ci-compare-*/proxied-*/results.json
+            ${{ runner.temp }}/ci-compare-*/proxied-*/report.jsonl
+            ${{ runner.temp }}/ci-compare-*/proxied-*/daemon.log
           retention-days: 14
 
   # ── win32 (i686-pc-windows-msvc) ──────────────────────────────────────────
@@ -348,16 +252,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install pinned Rust toolchain with i686 target
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
           components: rustfmt,clippy
           targets: i686-pc-windows-msvc
 
       - name: Install protoc
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Cache cargo registry and build artifacts
@@ -503,16 +407,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install pinned Rust toolchain with ARM64 target
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.101.0
           components: rustfmt,clippy
           targets: aarch64-pc-windows-msvc
 
       - name: Install protoc
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.10.17
+          version: 2026.12.20
           install_args: "protoc"
 
       - name: Cache cargo registry and build artifacts
