@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2027-01-02
+
 ### Fixed
 
 - `C_Sign` generates one-time passwords with `CKM_HOTP`, `CKM_SECURID` and `CKM_ACTI`. Shim
@@ -34,8 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CKR_MECHANISM_PARAM_INVALID`. (#89)
 - Mechanisms of the PKCS#11 3.3 working draft work with their parameters: `CKM_KMAC128`,
   `CKM_KMAC256`, `CKM_IKE2_PRF_MULTI_KEY_DERIVE`, `CKM_IKE2_PRF_RESUME_DERIVE`,
-  `CKM_ML_DSA_EXTERNAL_MU_GEN` and `CKM_ML_DSA_EXTERNAL_MU`. Shim and daemon must both have this version. Their numbers
-  can change until 3.3 is published. (#94)
+  `CKM_ML_DSA_EXTERNAL_MU_GEN` and `CKM_ML_DSA_EXTERNAL_MU`. Shim and daemon must both
+  have this version. Their numbers can change until 3.3 is published. (#94)
+
+### Changed
+
+- Updated dependencies: `tokio` 1.55.1 and `thiserror` 2.0.28.
 
 ## [0.4.0] - 2026-12-25
 
