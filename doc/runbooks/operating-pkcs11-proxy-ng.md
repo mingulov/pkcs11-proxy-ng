@@ -349,7 +349,8 @@ one address remain, and clients need no change.
   daemon needs `max_contexts` and one more, and for a moment also those of processes that
   are just ending.
 * `C_Initialize` takes as long as the provider needs to load. The daemon waits for
-  `proxy.startup_timeout_secs`.
+  `proxy.startup_timeout_secs` (30). If you set more than 60, also raise
+  `PKCS11_PROXY_RPC_TIMEOUT_SECS` at the clients.
 * The provider must allow several processes at once. A token that a provider keeps in
   its own memory is not shared: each client sees another one.
 * SoftHSM2 with its file store is only good for tests here. While one process logs in,
@@ -778,7 +779,7 @@ adding a config field without a row here fails CI.
 | `proxy.http2_keepalive_timeout_secs` | `5` | Seconds between unanswered probes. |
 | `proxy.tcp_keepalive_retries` | `3` | Unanswered probes that end the connection. Must be 1..=127. |
 | `proxy.tls_handshake_timeout_secs` | `10` | Limit for the TLS handshake of a new connection, seconds. Must be > 0. |
-| `proxy.startup_timeout_secs` | `30` | `populate_slots` deadline at startup; the daemon exits 1 past it. Raise for slow hardware HSMs. Must be > 0. |
+| `proxy.startup_timeout_secs` | `30` | `populate_slots` deadline at startup; the daemon exits 1 past it. With `provider_mode = "separate"` also the limit for loading the provider of each client. Raise for slow hardware HSMs. Must be > 0. |
 | `proxy.shutdown_grace_secs` | `30` | Single overall shutdown deadline (listener drain, eviction stop, audit completion, native retirement share it). k8s `terminationGracePeriodSeconds` must exceed this plus the 10 s runtime-teardown tail. Must be > 0. |
 | `proxy.backend_health_consecutive_failures` | `3` | Consecutive backend-call failures before tonic-health flips to `NOT_SERVING` (drives k8s readiness); the next success flips it back. Must be > 0. |
 | `proxy.rate_limit_get_backend_interfaces` | `0` | Max `GetBackendInterfaces` RPCs per peer IP per `rate_limit_window_secs`. `0` = disabled. |
