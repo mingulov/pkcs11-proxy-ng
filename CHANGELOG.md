@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   classic calls, for example for `CKM_AES_CTR` and `CKM_RSA_PKCS_OAEP`. The same structure
   as the parameter of a single message is still refused with
   `CKR_MECHANISM_PARAM_INVALID`. (#89)
+- Message calls work with a provider that has these functions only in its PKCS#11 3.1 or
+  3.2 function list. Before, most of them returned `CKR_FUNCTION_NOT_SUPPORTED`.
+- The message init calls wait for a concurrent `C_CloseSession` of their session, as all
+  other calls do.
 - Mechanisms of the PKCS#11 3.3 working draft work with their parameters: `CKM_KMAC128`,
   `CKM_KMAC256`, `CKM_IKE2_PRF_MULTI_KEY_DERIVE`, `CKM_IKE2_PRF_RESUME_DERIVE`,
   `CKM_ML_DSA_EXTERNAL_MU_GEN` and `CKM_ML_DSA_EXTERNAL_MU`. Shim and daemon must both

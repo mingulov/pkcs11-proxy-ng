@@ -3,7 +3,7 @@ use super::native_allocation::NativeAllocation;
 use super::output_buffer::OutputBuffer;
 #[cfg(test)]
 use super::validated_mechanism_for_tests;
-use super::{FfiBackend, call_3x_fn, native_domain::OrdinaryGuard};
+use super::{FfiBackend, call_3x_fn, native_domain::OrdinaryGuard, resolve_3_0_fn};
 use pkcs11_proxy_ng_proto::convert::message_effects::ParameterEffectCallMode;
 use pkcs11_proxy_ng_proto::convert::message_effects::{MessageEffectContext, MessageEffects};
 use pkcs11_proxy_ng_proto::convert::message_params::{
@@ -14,7 +14,7 @@ use pkcs11_proxy_ng_types::*;
 /// Two-call FFI pattern for message operations that return
 /// `(parameter_out, output_bytes)`.
 ///
-/// Resolves the function pointer from the 3.0 function list, performs
+/// Resolves the function pointer with `resolve_3_0_fn!`, performs
 /// a size-query call (null output buffer), allocates, calls again,
 /// and reads back the parameter.
 ///
@@ -31,15 +31,7 @@ macro_rules! two_call_message {
         // B2 admission proof (TF01b): ascribed like `call_3x_fn!` — the
         // two-call shape keeps its bespoke sizing/fill inline.
         let _admission: &crate::ffi::native_domain::OrdinaryGuard = $admission;
-        // Issue #28 review finding 1: same 3.0 → 3.1 → 3.2 slot
-        // fallback as `call_3x_fn!` (Task 1.5 Step 3) — message
-        // functions resolve from the lowest-version table serving
-        // them.
-        let f = [$self.func_list_3_0, $self.func_list_3_1, $self.func_list_3_2_as_3_0_prefix()]
-            .into_iter()
-            .flatten()
-            .find_map(|fl| unsafe { (*fl).$func_name })
-            .ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!($self, $func_name)?;
 
         let mut out_len: cryptoki_sys::CK_ULONG = 0;
         let rv = unsafe {
@@ -536,6 +528,7 @@ impl FfiBackend {
             }
             (Some(mech), None) => {
                 let ffi_mech = mechanism_to_ffi(mech)?;
+                let _session_fence = self.session_fences.enter(&admission, session)?;
                 call_3x_fn!(
                     &admission,
                     self,
@@ -548,6 +541,7 @@ impl FfiBackend {
             }
             (None, _) => {
                 // NULL mechanism = cancel active message-encrypt state
+                let _session_fence = self.session_fences.enter(&admission, session)?;
                 call_3x_fn!(
                     &admission,
                     self,
@@ -609,6 +603,7 @@ impl FfiBackend {
             } else {
                 return Err(CkRv::MECHANISM_PARAM_INVALID);
             }
+            let _session_fence = self.session_fences.enter(&admission, session)?;
             call_3x_fn!(
                 &admission,
                 self,
@@ -666,6 +661,7 @@ impl FfiBackend {
             }
             (Some(mech), None) => {
                 let ffi_mech = mechanism_to_ffi(mech)?;
+                let _session_fence = self.session_fences.enter(&admission, session)?;
                 call_3x_fn!(
                     &admission,
                     self,
@@ -678,6 +674,7 @@ impl FfiBackend {
             }
             (None, _) => {
                 // NULL mechanism = cancel active message-decrypt state
+                let _session_fence = self.session_fences.enter(&admission, session)?;
                 call_3x_fn!(
                     &admission,
                     self,
@@ -739,6 +736,7 @@ impl FfiBackend {
             } else {
                 return Err(CkRv::MECHANISM_PARAM_INVALID);
             }
+            let _session_fence = self.session_fences.enter(&admission, session)?;
             call_3x_fn!(
                 &admission,
                 self,
@@ -794,6 +792,7 @@ impl FfiBackend {
             }
             None => {
                 // NULL mechanism = cancel active message-sign state
+                let _session_fence = self.session_fences.enter(&admission, session)?;
                 call_3x_fn!(
                     &admission,
                     self,
@@ -844,6 +843,7 @@ impl FfiBackend {
             }
             None => {
                 // NULL mechanism = cancel active message-verify state
+                let _session_fence = self.session_fences.enter(&admission, session)?;
                 call_3x_fn!(
                     &admission,
                     self,
@@ -910,8 +910,7 @@ impl FfiBackend {
         aad: CkInBuf<'_>,
     ) -> CkResult<SecretBytes> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_EncryptMessageBegin }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_EncryptMessageBegin)?;
 
         let (aad_ptr, aad_len) = native_message_input(aad)?;
         let h_session = Self::session_handle(session)?;
@@ -936,8 +935,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_EncryptMessageBegin }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_EncryptMessageBegin)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
         self.ffi_message_begin_empty_exact(
             &admission,
@@ -1021,8 +1019,7 @@ impl FfiBackend {
         aad: CkInBuf<'_>,
     ) -> CkResult<SecretBytes> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_DecryptMessageBegin }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_DecryptMessageBegin)?;
 
         let (aad_ptr, aad_len) = native_message_input(aad)?;
         let h_session = Self::session_handle(session)?;
@@ -1047,8 +1044,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_DecryptMessageBegin }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_DecryptMessageBegin)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
         self.ffi_message_begin_empty_exact(
             &admission,
@@ -1127,8 +1123,7 @@ impl FfiBackend {
         parameter: &mut [u8],
     ) -> CkResult<SecretBytes> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_SignMessageBegin }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_SignMessageBegin)?;
 
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
@@ -1145,8 +1140,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_SignMessageBegin }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_SignMessageBegin)?;
         let (parameter, parameter_len) = empty_only_parameter_pointer(provider_spec)?;
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
@@ -1168,8 +1162,7 @@ impl FfiBackend {
         request_signature: bool,
     ) -> CkResult<(SecretBytes, SecretBytes)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_SignMessageNext }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_SignMessageNext)?;
 
         let (dp_ptr, dp_len) = native_message_input(data_part)?;
 
@@ -1217,8 +1210,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_SignMessageNext }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_SignMessageNext)?;
         let (parameter, parameter_len) = empty_only_parameter_pointer(provider_spec)?;
         let (data, data_len) = native_message_input(data_part)?;
         let h_session = Self::session_handle(session)?;
@@ -1274,8 +1266,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_VerifyMessage }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_VerifyMessage)?;
         let (parameter, parameter_len) = empty_only_parameter_pointer(provider_spec)?;
         let (data, data_len) = native_message_input(data)?;
         let (signature, signature_len) = native_message_input(signature)?;
@@ -1322,8 +1313,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_VerifyMessageBegin }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_VerifyMessageBegin)?;
         let (parameter, parameter_len) = empty_only_parameter_pointer(provider_spec)?;
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
@@ -1347,8 +1337,7 @@ impl FfiBackend {
         signature: CkInBuf<'_>,
     ) -> CkResult<()> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_VerifyMessageNext }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_VerifyMessageNext)?;
 
         let (dp_ptr, dp_len) = native_message_input(data_part)?;
         let (raw_sig_ptr, raw_sig_len) = signature.as_ptr_len();
@@ -1394,8 +1383,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_VerifyMessageNext }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_VerifyMessageNext)?;
         let (parameter, parameter_len) = empty_only_parameter_pointer(provider_spec)?;
         let (data, data_len) = native_message_input(data_part)?;
         let (raw_signature, raw_signature_len) = signature.as_ptr_len();
@@ -1439,8 +1427,7 @@ impl FfiBackend {
         param_out_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<(CkOutputBufferResult, CkParameterRoundtripResult)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_EncryptMessage }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_EncryptMessage)?;
 
         let (aad_ptr, aad_len) = native_message_input(aad)?;
         let (pt_ptr, pt_len) = native_message_input(plaintext)?;
@@ -1477,8 +1464,7 @@ impl FfiBackend {
         param_out_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<(CkOutputBufferResult, CkParameterRoundtripResult)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_DecryptMessage }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_DecryptMessage)?;
 
         let (aad_ptr, aad_len) = native_message_input(aad)?;
         let (ct_ptr, ct_len) = native_message_input(ciphertext)?;
@@ -1518,8 +1504,7 @@ impl FfiBackend {
             return Err(CkRv::MECHANISM_PARAM_INVALID);
         }
         validate_empty_only_parameter_spec(param_out_spec)?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_SignMessage }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_SignMessage)?;
 
         let (data_ptr, data_len) = native_message_input(data)?;
         let h_session = Self::session_handle(session)?;
@@ -1553,8 +1538,7 @@ impl FfiBackend {
         param_out_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<(CkOutputBufferResult, CkParameterRoundtripResult)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_EncryptMessageNext }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_EncryptMessageNext)?;
 
         let (pt_ptr, pt_len) = native_message_input(plaintext_part)?;
         let flags = native_message_flags(flags)?;
@@ -1590,8 +1574,7 @@ impl FfiBackend {
         param_out_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<(CkOutputBufferResult, CkParameterRoundtripResult)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_DecryptMessageNext }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_DecryptMessageNext)?;
 
         let (ct_ptr, ct_len) = native_message_input(ciphertext_part)?;
         let flags = native_message_flags(flags)?;
@@ -1630,8 +1613,7 @@ impl FfiBackend {
             return Err(CkRv::MECHANISM_PARAM_INVALID);
         }
         validate_empty_only_parameter_spec(param_out_spec)?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_SignMessageNext }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_SignMessageNext)?;
 
         let (dp_ptr, dp_len) = native_message_input(data_part)?;
         let h_session = Self::session_handle(session)?;
@@ -2091,8 +2073,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<(CkParameterRoundtripResult, MessageEffects)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_EncryptMessageBegin }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_EncryptMessageBegin)?;
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
         self.ffi_message_begin_msg_impl(
@@ -2113,8 +2094,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<(CkParameterRoundtripResult, MessageEffects)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_DecryptMessageBegin }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_DecryptMessageBegin)?;
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
         self.ffi_message_begin_msg_impl(
@@ -2138,8 +2118,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<(CkOutputBufferResult, CkParameterRoundtripResult, MessageEffects)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_EncryptMessage }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_EncryptMessage)?;
         let acknowledgement = message_parameter_ack(msg_param, provider_spec, CkRv::OK)?;
         let (input_ptr, input_len) = native_message_input(plaintext)?;
         let (aad_ptr, aad_len) = native_message_input(aad)?;
@@ -2187,8 +2166,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<(CkOutputBufferResult, CkParameterRoundtripResult, MessageEffects)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_DecryptMessage }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_DecryptMessage)?;
         let acknowledgement = message_parameter_ack(msg_param, provider_spec, CkRv::OK)?;
         let (input_ptr, input_len) = native_message_input(ciphertext)?;
         let (aad_ptr, aad_len) = native_message_input(aad)?;
@@ -2234,8 +2212,7 @@ impl FfiBackend {
         output_spec: &CkOutputBufferSpec,
     ) -> CkResult<(CkOutputBufferResult, MessageParameter)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_SignMessage }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_SignMessage)?;
 
         let (data_ptr, data_len) = native_message_input(data)?;
         let h_session = Self::session_handle(session)?;
@@ -2308,8 +2285,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<(CkOutputBufferResult, CkParameterRoundtripResult, MessageEffects)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_EncryptMessageNext }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_EncryptMessageNext)?;
         let acknowledgement = message_parameter_ack(msg_param, provider_spec, CkRv::OK)?;
         let (input_ptr, input_len) = native_message_input(plaintext_part)?;
         let flags = native_message_flags(flags)?;
@@ -2356,8 +2332,7 @@ impl FfiBackend {
         provider_spec: &CkParameterRoundtripSpec,
     ) -> CkResult<(CkOutputBufferResult, CkParameterRoundtripResult, MessageEffects)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_DecryptMessageNext }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_DecryptMessageNext)?;
         let acknowledgement = message_parameter_ack(msg_param, provider_spec, CkRv::OK)?;
         let (input_ptr, input_len) = native_message_input(ciphertext_part)?;
         let flags = native_message_flags(flags)?;
@@ -2402,8 +2377,7 @@ impl FfiBackend {
         output_spec: &CkOutputBufferSpec,
     ) -> CkResult<(CkOutputBufferResult, MessageParameter)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        let fl = self.func_list_3_0.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
-        let f = unsafe { (*fl).C_SignMessageNext }.ok_or(CkRv::FUNCTION_NOT_SUPPORTED)?;
+        let f = resolve_3_0_fn!(self, C_SignMessageNext)?;
 
         let (dp_ptr, dp_len) = native_message_input(data_part)?;
         let h_session = Self::session_handle(session)?;
@@ -5072,5 +5046,89 @@ mod tests {
             )
         };
         assert_eq!(direct_rv, cryptoki_sys::CKR_OK);
+    }
+
+    /// A provider may have the message functions in its 3.1 or 3.2 table only (issue #28).
+    #[cfg(unix)]
+    #[test]
+    fn message_calls_fall_back_to_the_3_1_and_3_2_tables() {
+        let _guard = SIGN_VERIFY_TEST_LOCK.lock().unwrap();
+        let mut base = Box::new(cryptoki_sys::CK_FUNCTION_LIST::default());
+        let empty_3_0 = Box::new(cryptoki_sys::CK_FUNCTION_LIST_3_0::default());
+        let mut table_3_1 = Box::new(cryptoki_sys::CK_FUNCTION_LIST_3_0::default());
+        table_3_1.C_SignMessageBegin = Some(counted_sign_message_begin);
+        let mut table_3_2 = Box::new(cryptoki_sys::CK_FUNCTION_LIST_3_2::default());
+        table_3_2.C_SignMessageBegin = Some(counted_sign_message_begin);
+        let spec = CkParameterRoundtripSpec { buffer_present: false, buffer_len: 0, value: None };
+        let only_3_1 =
+            FfiBackend::test_backend_with_tables(base.as_mut(), Some(empty_3_0.as_ref()), None)
+                .with_3_1_table(Some(table_3_1.as_ref()));
+        let only_3_2 =
+            FfiBackend::test_backend_with_tables(base.as_mut(), None, Some(table_3_2.as_ref()));
+        for backend in [only_3_1, only_3_2] {
+            SIGN_VERIFY_PROVIDER_CALLS.store(0, Ordering::SeqCst);
+            backend.lifecycle_domain.open_for_tests();
+            backend.ffi_sign_message_begin_exact(CkSessionHandle(7), &spec).unwrap();
+            assert_eq!(SIGN_VERIFY_PROVIDER_CALLS.load(Ordering::SeqCst), 1);
+            // No table has it.
+            assert_eq!(
+                backend.ffi_verify_message_begin_exact(CkSessionHandle(7), &spec).unwrap_err(),
+                CkRv::FUNCTION_NOT_SUPPORTED
+            );
+        }
+    }
+
+    /// No form of a message init reaches the provider while its session closes.
+    #[cfg(unix)]
+    #[test]
+    fn message_inits_respect_the_session_fence() {
+        let _guard = MUTATING_INIT_TEST_LOCK.lock().unwrap();
+        let mut base = Box::new(cryptoki_sys::CK_FUNCTION_LIST::default());
+        let mut functions = Box::new(cryptoki_sys::CK_FUNCTION_LIST_3_0::default());
+        functions.C_MessageEncryptInit = Some(mutating_encrypt_init);
+        functions.C_MessageDecryptInit = Some(mutating_decrypt_init);
+        functions.C_MessageSignInit = Some(mutating_encrypt_init);
+        functions.C_MessageVerifyInit = Some(mutating_encrypt_init);
+        let backend =
+            FfiBackend::test_backend_with_tables(base.as_mut(), Some(functions.as_ref()), None);
+        backend.lifecycle_domain.open_for_tests();
+        let (session, key) = (CkSessionHandle(7), CkObjectHandle(9));
+        let mechanism = validated_mechanism_for_tests(&CkMechanism {
+            mechanism_type: CkMechanismType::AES_GCM,
+            params: None,
+        });
+        let spec = CkParameterRoundtripSpec { buffer_present: false, buffer_len: 0, value: None };
+        MUTATING_INIT_CALLS.store(0, Ordering::SeqCst);
+        let closing = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let admission = backend.lifecycle_domain.admit_ordinary().unwrap();
+                let close = backend.session_fences.enter_write(&admission, session).unwrap();
+                closing.wait();
+                closing.wait();
+                backend.session_fences.reopen(&close);
+            });
+            closing.wait();
+            let mut results = vec![
+                backend
+                    .ffi_message_encrypt_init_contract(session, &mechanism, None, key, &spec)
+                    .map(|_| ()),
+                backend
+                    .ffi_message_decrypt_init_contract(session, &mechanism, None, key, &spec)
+                    .map(|_| ()),
+            ];
+            for mechanism in [Some(&mechanism), None] {
+                results.extend([
+                    backend.ffi_message_encrypt_init(session, mechanism, None, key),
+                    backend.ffi_message_decrypt_init(session, mechanism, None, key),
+                    backend.ffi_message_sign_init(session, mechanism, key),
+                    backend.ffi_message_verify_init(session, mechanism, key),
+                ]);
+            }
+            closing.wait();
+            results
+        });
+        assert_eq!(results, vec![Err(CkRv::SESSION_HANDLE_INVALID); 10]);
+        assert_eq!(MUTATING_INIT_CALLS.load(Ordering::SeqCst), 0);
     }
 }
