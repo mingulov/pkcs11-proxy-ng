@@ -997,10 +997,9 @@ async fn front_main(
         audit.as_ref().map(|audit| audit.sink.clone()),
         Duration::from_secs(config.proxy.login_lock_timeout_secs),
         config.auth.anonymous_principal.clone(),
-        config.proxy.spare_providers,
     );
     // A provider that does not load stops the daemon here.
-    front.refill(1).await?;
+    front.check_provider().await?;
 
     let (_shutdown_tx, shutdown_rx) = shutdown_on_signal();
     let calls = server::active_calls::ActiveCalls::default();

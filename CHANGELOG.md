@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `rate_limit_initialize` and `rate_limit_initialize_window_secs` (600 `C_Initialize` calls
   per minute from one IP address without authentication), `max_context_idle_secs`,
   `teardown_timeout_secs`, `slot_event_timeout_secs`, `token_info_cache_secs`,
-  `tls_handshake_timeout_secs`, `tcp_keepalive_retries` and `spare_providers`. Also
+  `tls_handshake_timeout_secs` and `tcp_keepalive_retries`. Also
   `resilience.metrics_max_connections` and `audit.checkpoint_interval_records`. The operator
   runbook describes them.
 
@@ -66,6 +66,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   listed as mechanisms without a parameter. The structure went to the provider with the
   application's own pointer in it, and the provider could read or write at that address in
   the daemon and crash it. Shim and daemon must both have this version.
+- With `provider_mode = "separate"`, the provider of a client is loaded when the client calls
+  `C_Initialize`, as in a program that loads the provider itself. Before, the daemon loaded
+  providers in advance, and a client could get one that did not know a token that had been
+  created or changed since. With SoftHSM2 it could also miss a token for good, and the client
+  got `CKR_TOKEN_NOT_RECOGNIZED`. `C_Initialize` now takes as long as the provider needs, and
+  there is one provider process for calls without a client instead of two that wait.
 - `PKCS11_PROXY_CONNECT_TIMEOUT` works for values above 5 seconds. Before, the TCP connection
   still had to be there after 5 seconds and the TLS handshake after 10. Update the shim.
 

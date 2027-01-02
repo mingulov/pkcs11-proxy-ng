@@ -2136,7 +2136,6 @@ fn operational_limits_have_the_values_of_before_as_defaults() {
     assert_eq!(proxy.slot_event_timeout_secs, 5);
     assert_eq!(proxy.tls_handshake_timeout_secs, 10);
     assert_eq!(proxy.tcp_keepalive_retries, 3);
-    assert_eq!(proxy.spare_providers, 2);
     assert_eq!(cfg.audit.checkpoint_interval_records, 100);
     assert_eq!(cfg.resilience.metrics_max_connections, None);
 }
@@ -2151,7 +2150,6 @@ fn operational_limits_refuse_values_that_cannot_work() {
         ("proxy", "tls_handshake_timeout_secs", 0),
         ("proxy", "tcp_keepalive_retries", 0),
         ("proxy", "tcp_keepalive_retries", 128),
-        ("proxy", "spare_providers", 0),
         ("resilience", "metrics_max_connections", 0),
         ("audit", "checkpoint_interval_records", 0),
     ] {

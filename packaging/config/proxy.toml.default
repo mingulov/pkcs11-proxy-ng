@@ -70,7 +70,6 @@ backend_health_consecutive_failures = 3
 # "separate" = a provider process for each client. For more than one client use
 # "separate" and raise max_contexts. See runbook §4d "Many clients".
 # provider_mode = "single"
-# spare_providers = 2
 # max_message_bytes = 67108864
 # max_concurrent_backend_calls = 200
 # max_blocking_threads = 512

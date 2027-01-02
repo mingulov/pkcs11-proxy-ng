@@ -91,7 +91,6 @@ pub const OPERATOR_KNOBS: &[&str] = &[
     "proxy.sanitize_inputs",
     "proxy.shutdown_grace_secs",
     "proxy.slot_event_timeout_secs",
-    "proxy.spare_providers",
     "proxy.startup_timeout_secs",
     "proxy.tcp_keepalive_retries",
     "proxy.teardown_timeout_secs",
@@ -681,10 +680,6 @@ pub struct ProxyConfig {
     /// Unanswered TCP keepalive probes that end a connection.
     #[serde(default = "default_tcp_keepalive_retries")]
     pub tcp_keepalive_retries: u32,
-    /// With `provider_mode = "separate"`: provider processes that are started
-    /// before a client needs them.
-    #[serde(default = "default_spare_providers")]
-    pub spare_providers: usize,
 }
 
 /// Whether the daemon should self-exit given the stuck-call gauge and the
@@ -727,7 +722,6 @@ impl Default for ProxyConfig {
             slot_event_timeout_secs: default_slot_event_timeout_secs(),
             tls_handshake_timeout_secs: default_tls_handshake_timeout_secs(),
             tcp_keepalive_retries: default_tcp_keepalive_retries(),
-            spare_providers: default_spare_providers(),
         }
     }
 }
@@ -811,9 +805,6 @@ fn default_tls_handshake_timeout_secs() -> u64 {
 }
 fn default_tcp_keepalive_retries() -> u32 {
     3
-}
-fn default_spare_providers() -> usize {
-    2
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -1412,7 +1403,6 @@ impl DaemonConfig {
             ("slot_event_timeout_secs", self.proxy.slot_event_timeout_secs),
             ("tls_handshake_timeout_secs", self.proxy.tls_handshake_timeout_secs),
             ("tcp_keepalive_retries", self.proxy.tcp_keepalive_retries.into()),
-            ("spare_providers", self.proxy.spare_providers as u64),
         ] {
             if value == 0 {
                 return Err(format!("proxy.{name} must be > 0"));

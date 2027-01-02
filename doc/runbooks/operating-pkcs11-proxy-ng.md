@@ -335,7 +335,7 @@ one address remain, and clients need no change.
 | Login, sessions, session objects | shared by all clients | each client has its own |
 | Token objects | shared | shared |
 | Provider crash | ends the daemon, all clients lose their sessions | only this client loses its sessions |
-| Memory | one provider | one provider for each client and two that wait |
+| Memory | one provider | one provider for each client and one more |
 | Connections to the HSM | those of one program | those of one program for each client |
 
 **Before you use it**
@@ -346,15 +346,16 @@ one address remain, and clients need no change.
   authentication. Change that with `proxy.rate_limit_initialize`. There is no such limit
   with mTLS or a Unix socket.
 * Ask the vendor how many programs or connections the HSM and its license allow. The
-  daemon needs `max_contexts` and `proxy.spare_providers` (2) more, and for a moment also those of processes
-  that are just ending.
+  daemon needs `max_contexts` and one more, and for a moment also those of processes that
+  are just ending.
+* `C_Initialize` takes as long as the provider needs to load. The daemon waits for
+  `proxy.startup_timeout_secs`.
 * The provider must allow several processes at once. A token that a provider keeps in
   its own memory is not shared: each client sees another one.
 * SoftHSM2 with its file store is only good for tests here. While one process logs in,
   another one can read a file that is half written. The daemon lets only one client
-  log in to a token at a time, but a provider process that starts at that moment may not know
-  the token. Two such processes wait for new clients, so a client can also get one later. It
-  then does not see the token, or gets `CKR_GENERAL_ERROR` from `C_GetSlotList`,
+  log in to a token at a time, but a client that calls `C_Initialize` at that moment may not
+  see the token, or gets `CKR_GENERAL_ERROR` from `C_GetSlotList`,
   `CKR_TOKEN_NOT_RECOGNIZED` from `C_OpenSession`
   or `CKR_USER_PIN_NOT_INITIALIZED` from `C_Login`. Calling `C_Finalize` and
   `C_Initialize` helps. Without the proxy the same happens to programs that share such
@@ -379,8 +380,9 @@ one address remain, and clients need no change.
 * After a crash of its provider, a client gets an error for the running call and
   `CKR_CRYPTOKI_NOT_INITIALIZED` for the next ones. It must call `C_Initialize` and log
   in again, as after a restart of the daemon.
-* The daemon reports `NOT_SERVING` when it cannot start provider processes and none is
-  waiting for a client.
+* The daemon reports `NOT_SERVING` after the provider of a client could not be loaded,
+  until it can load one again. It tries every `proxy.eviction_interval_secs`. For this, and
+  for calls that belong to no client, it keeps one provider process that no client gets.
 * If the mechanism file is broken at a SIGHUP, new clients get the last good version.
 
 In the process list, the processes of the clients are `--worker` children of the
@@ -772,7 +774,6 @@ adding a config field without a row here fails CI.
 | `proxy.eviction_interval_secs` | `5` | Eviction-task sweep period, seconds. Must be > 0. |
 | `proxy.max_contexts` | `1` | Max active contexts; `0` = unlimited. The default `1` is the single-logical-client admission guardrail. |
 | `proxy.provider_mode` | `"single"` | `"single"`: all clients share one provider. `"separate"`: a provider process for each client, up to `max_contexts` ([many clients](#4d-many-clients)). |
-| `proxy.spare_providers` | `2` | With `provider_mode = "separate"`: provider processes that are started before a client needs them. Each can hold a connection to the HSM. Raise it if many clients start at once and a provider starts slowly. Must be > 0. |
 | `proxy.http2_keepalive_interval_secs` | `15` | Idle seconds before the daemon probes a TCP client with TCP keepalive. `0` = disabled. (The name is historical.) |
 | `proxy.http2_keepalive_timeout_secs` | `5` | Seconds between unanswered probes. |
 | `proxy.tcp_keepalive_retries` | `3` | Unanswered probes that end the connection. Must be 1..=127. |
