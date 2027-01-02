@@ -112,7 +112,7 @@ class ExistingJobsPreservedTests(unittest.TestCase):
         xplat = ROOT / ".github" / "workflows" / "cross-platform.yml"
         text = xplat.read_text(encoding="utf-8")
         self.assertIn("Direct-vs-proxied comparison", text)
-        self.assertIn("KAT", text)
+        self.assertIn("run: python3 scripts/ci-direct-vs-proxy.py", text)
 
 
 class ReusableTriggerTests(unittest.TestCase):

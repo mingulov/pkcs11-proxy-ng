@@ -2,8 +2,7 @@
 
 Covers the logic that is unit-testable without a provider: EXTRA-args
 parsing, ZipSlip guard, download timeout wiring, token-provisioning
-helpers, and differential argv construction (incl. the M-1 KAT-scope
-decision). Provider-dependent paths -- softhsm2-util init, daemon start,
+helpers, the comparison rule and the daemon restart. Provider-dependent paths -- softhsm2-util init, daemon start,
 pkcs11-check runs, PyPI fetch, Windows disig URL/SHA -- are NOT unit
 tested here; T2run proves them at runtime on first green dispatch.
 """
@@ -11,9 +10,11 @@ tested here; T2run proves them at runtime on first green dispatch.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 import zipfile
@@ -141,24 +142,26 @@ class TokenProvisioningTests(unittest.TestCase):
             run.return_value = types.SimpleNamespace(returncode=3)
             with self.assertRaises(SystemExit):
                 mod.init_scratch_token("softhsm2-util")
-            run.assert_called_once_with(mod.init_token_argv("softhsm2-util"))
+            run.assert_called_once_with(mod.init_token_argv("softhsm2-util"), env=None)
 
-    def test_reset_wipes_then_reinits_identically(self) -> None:
-        # M-2: DIRECT-phase token-persistent objects must not leak into the
-        # PROXIED phase; the reset wipes the dir and re-inits with the same
-        # helper/params as the initial provisioning.
+    def test_each_run_gets_a_fresh_token_of_its_own(self) -> None:
+        # M-2: token objects of one run must not leak into another one.
         with tempfile.TemporaryDirectory() as tmp:
-            token_dir = os.path.join(tmp, "tokens")
-            os.makedirs(token_dir)
-            polluted = os.path.join(token_dir, "persistent-object.db")
-            with open(polluted, "w") as f:
-                f.write("direct-phase residue")
-            with mock.patch.object(mod, "run") as run:
-                run.return_value = types.SimpleNamespace(returncode=0)
-                mod.reset_token_state(token_dir, "softhsm2-util")
-            self.assertFalse(os.path.exists(polluted))
-            self.assertTrue(os.path.isdir(token_dir))
-            run.assert_called_once_with(mod.init_token_argv("softhsm2-util"))
+            envs = []
+            for name in ("direct", "proxied"):
+                run_dir = os.path.join(tmp, name)
+                polluted = os.path.join(run_dir, "tokens", "persistent-object.db")
+                os.makedirs(os.path.dirname(polluted))
+                Path(polluted).write_text("residue")
+                with mock.patch.object(mod, "run") as run:
+                    run.return_value = types.SimpleNamespace(returncode=0)
+                    env = mod.prepare_token(run_dir, "softhsm2-util")
+                run.assert_called_once_with(mod.init_token_argv("softhsm2-util"), env=env)
+                self.assertEqual(os.listdir(os.path.dirname(polluted)), [])
+                conf = Path(env["SOFTHSM2_CONF"]).read_text()
+                self.assertIn(f"directories.tokendir = {os.path.dirname(polluted)}\n", conf)
+                envs.append(env)
+            self.assertNotEqual(envs[0], envs[1])
 
 
 class ProxyConfigTests(unittest.TestCase):
@@ -173,28 +176,177 @@ class ProxyConfigTests(unittest.TestCase):
         self.assertEqual(config["proxy"]["max_contexts"], 32)
         self.assertEqual(config["backend"]["module"], "/tmp/libsofthsm2.so")
         self.assertEqual(config["listener"]["remote"]["bind"], "127.0.0.1:4433")
+        self.assertEqual(config["proxy"]["provider_mode"], "single")
+        # A killed test process must not keep the shared login for an hour.
+        self.assertLessEqual(config["proxy"]["lease_seconds"], 60)
+
+    def test_provider_mode_is_written(self) -> None:
+        import tomllib
+
+        config = tomllib.loads(mod.proxy_config_text("/m.so", 1, "separate"))
+        self.assertEqual(config["proxy"]["provider_mode"], "separate")
 
 
-class DifferentialArgvTests(unittest.TestCase):
-    def test_argv_shape(self) -> None:
-        argv = mod.differential_argv("/w/direct/report.jsonl", "/w/proxied/report.jsonl")
+PLACE = "/v/lib/pkcs11_check/testcases/"
+
+
+def results(*tests, file="test_a.py", status="failed", incomplete=False):
+    """A results.json with one file; a test is (name, outcome[, text])."""
+    return {
+        "summary": {"passed": 10, "incomplete": incomplete},
+        "units": [
+            {
+                "target": PLACE + file,
+                "status": status,
+                "tests": [
+                    {
+                        "nodeid": f"{PLACE}{file}::{test[0]}",
+                        "outcome": test[1],
+                        "longrepr": test[2] if len(test) > 2 else None,
+                    }
+                    for test in tests
+                ],
+            }
+        ],
+    }
+
+
+class JudgeTests(unittest.TestCase):
+    def judge(self, direct, proxied, before=None, after=None, exits=()):
+        return mod.judge("proxied", direct, proxied, before or {}, after or {}, list(exits))
+
+    def test_same_failures_pass(self) -> None:
+        red = results(("t1", "failed"), ("t2", "xfailed"))
+        self.assertEqual(self.judge(red, red), [])
+
+    def test_failure_only_through_the_proxy_fails(self) -> None:
+        for outcome in ("failed", "error", "crashed", "timeout"):
+            with self.subTest(outcome):
+                reasons = self.judge(results(("t1", "failed")), results(("t2", outcome)))
+                self.assertEqual(reasons, [f"red proxied only ({outcome}): test_a.py::t2"])
+
+    def test_failure_only_directly_passes(self) -> None:
         self.assertEqual(
-            argv,
-            [
-                "pkcs11-check",
-                "differential",
-                "direct=/w/direct/report.jsonl",
-                "proxied=/w/proxied/report.jsonl",
-            ],
+            self.judge(results(("t1", "crashed")), results(status="passed")), []
         )
 
-    def test_no_all_flag_m1_decision(self) -> None:
-        # M-1 decision (b): KAT-default scope, honestly documented in the
-        # script docstring + workflow comments. If --all is ever wired it
-        # must come with a margin story + updated contract text; this test
-        # forces that to be a deliberate change, not drift.
-        argv = mod.differential_argv("d", "p")
-        self.assertNotIn("--all", argv)
+    def test_red_file_without_a_red_test_fails(self) -> None:
+        reasons = self.judge(results(status="passed"), results(status="timeout"))
+        self.assertEqual(reasons, ["red proxied only (timeout): test_a.py"])
+
+    def test_place_of_the_framework_does_not_matter(self) -> None:
+        self.assertEqual(
+            mod.test_name("D:\\x\\testcases\\security\\test_a.py::t[a/b]"),
+            mod.test_name("/v/testcases/security/test_a.py::t[a/b]"),
+        )
+
+    def test_names_keep_their_parameters(self) -> None:
+        self.assertNotEqual(
+            mod.test_name("/v/testcases/a.py::t[\\x06]"), mod.test_name("/v/testcases/a.py::t[/x06]")
+        )
+        self.assertEqual(
+            mod.test_name("/v/testcases/a.py::t[testcases/b]"), "a.py::t[testcases/b]"
+        )
+
+    def test_incomplete_or_empty_results_fail(self) -> None:
+        good = results(status="passed")
+        self.assertTrue(self.judge(good, results(status="passed", incomplete=True)))
+        self.assertTrue(self.judge(results(status="passed", incomplete=True), good))
+        empty = results(status="passed")
+        empty["summary"]["passed"] = 0
+        self.assertTrue(self.judge(good, empty))
+
+    def test_many_lost_passes_fail(self) -> None:
+        good = results(status="passed")
+        few = {f"t{i}": "passed" for i in range(mod.MAX_LOST_PASSES)}
+        skipped = dict.fromkeys(few, "skipped")
+        self.assertEqual(self.judge(good, good, few, few), [])
+        self.assertEqual(self.judge(good, good, few, skipped), [])
+        self.assertEqual(self.judge(good, good, few, {}), [])
+        self.assertTrue(self.judge(good, good, {**few, "one more": "passed"}, skipped))
+
+    def test_known_answers_may_not_change_at_all(self) -> None:
+        good = results(status="passed")
+        for name in ("wycheproof/a.py::t", "acvp/a.py::t", "test_cctv_a.py::t"):
+            with self.subTest(name):
+                self.assertEqual(self.judge(good, good, {name: "xfailed"}, {name: "xfailed"}), [])
+                self.assertEqual(
+                    self.judge(good, good, {name: "xfailed"}, {name: "passed"}),
+                    [f"known answer differs (xfailed direct, passed proxied): {name}"],
+                )
+        other = "test_a.py::t"
+        self.assertEqual(self.judge(good, good, {other: "xfailed"}, {other: "passed"}), [])
+
+    def test_outcomes_are_read_from_the_report(self) -> None:
+        def record(name, when, outcome, **more):
+            return json.dumps(
+                {"$report_type": "TestReport", "nodeid": PLACE + name, "when": when, "outcome": outcome, **more}
+            )
+
+        lines = [
+            record("a.py::ok", "setup", "passed"),
+            record("a.py::ok", "call", "passed"),
+            record("a.py::ok", "teardown", "passed"),
+            record("a.py::skip", "setup", "skipped"),
+            record("a.py::x", "call", "skipped", wasxfail="reason"),
+            json.dumps({"$report_type": "CollectReport", "nodeid": ""}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "report.jsonl")
+            path.write_text("\n".join(lines) + "\n")
+            self.assertEqual(
+                mod.load_outcomes(path),
+                {"a.py::ok": "passed", "a.py::skip": "skipped", "a.py::x": "xfailed"},
+            )
+
+    def test_daemon_may_end_only_as_often_as_the_provider_crashes(self) -> None:
+        good = results(status="passed")
+        self.assertTrue(self.judge(good, good, exits=[-11]))
+        helper = results(("t1", "failed", "x: module crashed with signal 11"))
+        self.assertEqual(self.judge(helper, helper, exits=[-11]), [])
+        self.assertTrue(self.judge(helper, helper, exits=[-11, -11]))
+        twice = results(("t1", "crashed"))
+        self.assertEqual(self.judge(twice, twice, exits=[-11, -11]), [])
+
+    def test_teardown_is_excused_only_where_the_provider_crashes(self) -> None:
+        def with_teardown(data):
+            data["units"][0]["tests"].append(
+                {"nodeid": "C_Finalize::teardown", "outcome": "error", "lifecycle": "session-teardown"}
+            )
+            return data
+
+        crash = results(("t1", "crashed"))
+        self.assertEqual(self.judge(crash, with_teardown(results())), [])
+        failure = results(("t1", "failed"))
+        self.assertEqual(
+            self.judge(failure, with_teardown(results(("t1", "failed")))),
+            ["red proxied only (error): test_a.py::C_Finalize::teardown"],
+        )
+
+
+class DaemonTests(unittest.TestCase):
+    def test_it_is_started_again_and_stopped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            server = mod.Daemon(sys.executable, "-c", 1, os.path.join(tmp, "log"))
+            mark = os.path.join(tmp, "mark")
+            # The first process ends with 3, the next one stays.
+            server.argv = [
+                sys.executable,
+                "-c",
+                "import os, sys, time\n"
+                f"m = {mark!r}\n"
+                "if not os.path.exists(m):\n    open(m, 'w').close(); sys.exit(3)\n"
+                "time.sleep(60)",
+            ]
+            with mock.patch.object(mod, "wait_for_port", return_value=True):
+                server.start()
+            deadline = time.time() + 20
+            while not server.exits and time.time() < deadline:
+                time.sleep(0.05)
+            server.stop()
+            self.assertEqual(server.exits, [3])
+            self.assertFalse(server._thread.is_alive())
+            self.assertIsNotNone(server._proc.poll())
 
 
 if __name__ == "__main__":
