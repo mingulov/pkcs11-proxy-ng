@@ -1702,6 +1702,26 @@ fn ike1_extended_derive_round_trip() {
     }
 }
 
+#[test]
+fn dsa_parameter_gen_round_trips_and_keeps_null_states() {
+    for seed_presence in [
+        PointerBytes::null_len(0),
+        PointerBytes::null_len(32),
+        PointerBytes::present_copy(&[]),
+        PointerBytes::present_copy(&[1, 2, 3]),
+    ] {
+        let mechanism = make_mechanism(Some(CkMechanismParams::DsaParameterGen(
+            pkcs11_proxy_ng_types::DsaParameterGenParams {
+                hash: CkMechanismType::SHA256,
+                seed_presence,
+                index: 7,
+            },
+        )));
+        let wire = to_wire_with_transport_version(&mechanism, 1).unwrap();
+        assert_eq!(CkMechanism::try_from(&wire).unwrap(), mechanism);
+    }
+}
+
 /// Issue #94: the two IKEv2 shapes of the PKCS#11 3.3 draft keep every field
 /// and the NULL/length states in both directions.
 #[test]

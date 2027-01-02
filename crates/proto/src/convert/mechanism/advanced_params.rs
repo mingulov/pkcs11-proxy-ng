@@ -13,13 +13,14 @@ use super::{
 use crate::secret_boundary::{secret_to_plain, secret_to_plain_string};
 use pkcs11_proxy_ng_types::{
     AesCmacKeyDerivationParams, CkAttribute, CkAttributeType, CkAttributeValue, CkKdf, CkMechanism,
-    CkMechanismType, CkObjectHandle, CkRv, CmsSigParams, DilithiumParams, EciesParams,
-    HdKeyDeriveParams, Ike1ExtendedDeriveParams, Ike1PrfDeriveParams, Ike2PrfMultiKeyDeriveParams,
-    Ike2PrfPlusDeriveParams, Ike2PrfResumeDeriveParams, IkePrfDeriveParams, KipParams, KyberParams,
-    OtpParam, OtpParams, PointerArray, PointerBytes, PrfDataParam, SecretBytes,
-    SkipjackPrivateWrapParams, SkipjackRelayxParams, Sp800108DerivedKey, Sp800108FeedbackKdfParams,
-    Sp800108KdfParams, VendorObjectExtractParams, VendorObjectInsertParams,
-    X2RatchetInitializeParams, X2RatchetRespondParams, X3dhInitiateParams, X3dhRespondParams,
+    CkMechanismType, CkObjectHandle, CkRv, CmsSigParams, DilithiumParams, DsaParameterGenParams,
+    EciesParams, HdKeyDeriveParams, Ike1ExtendedDeriveParams, Ike1PrfDeriveParams,
+    Ike2PrfMultiKeyDeriveParams, Ike2PrfPlusDeriveParams, Ike2PrfResumeDeriveParams,
+    IkePrfDeriveParams, KipParams, KyberParams, OtpParam, OtpParams, PointerArray, PointerBytes,
+    PrfDataParam, SecretBytes, SkipjackPrivateWrapParams, SkipjackRelayxParams, Sp800108DerivedKey,
+    Sp800108FeedbackKdfParams, Sp800108KdfParams, VendorObjectExtractParams,
+    VendorObjectInsertParams, X2RatchetInitializeParams, X2RatchetRespondParams,
+    X3dhInitiateParams, X3dhRespondParams,
 };
 
 // ---------------------------------------------------------------------------
@@ -302,6 +303,41 @@ impl FromWire<v1_proto::Ike2PrfResumeDeriveParams> for Ike2PrfResumeDeriveParams
             prf_mechanism: CkMechanismType(p.prf_mechanism),
             ni_presence: pointer_from_wire(&p.ni, p.ni_null_len, version)?,
             nr_presence: pointer_from_wire(&p.nr, p.nr_null_len, version)?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DSA domain parameter generation
+// ---------------------------------------------------------------------------
+
+impl From<&DsaParameterGenParams> for v1_proto::DsaParameterGenParams {
+    fn from(p: &DsaParameterGenParams) -> Self {
+        // v0-shaped: no NULL envelope.
+        let mut wire = p.to_wire_v1();
+        wire.seed_null_len = None;
+        wire
+    }
+}
+
+impl ToWireV1<v1_proto::DsaParameterGenParams> for DsaParameterGenParams {
+    fn to_wire_v1(&self) -> v1_proto::DsaParameterGenParams {
+        let (seed, seed_null_len) = pointer_to_wire(&self.seed_presence);
+        v1_proto::DsaParameterGenParams {
+            hash: self.hash.0,
+            seed,
+            index: self.index,
+            seed_null_len,
+        }
+    }
+}
+
+impl FromWire<v1_proto::DsaParameterGenParams> for DsaParameterGenParams {
+    fn from_wire(p: &v1_proto::DsaParameterGenParams, version: u32) -> Result<Self, CkRv> {
+        Ok(Self {
+            hash: CkMechanismType(p.hash),
+            seed_presence: pointer_from_wire(&p.seed, p.seed_null_len, version)?,
+            index: p.index,
         })
     }
 }

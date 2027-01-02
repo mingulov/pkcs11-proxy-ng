@@ -111,7 +111,7 @@ const fn bind(
     ShapeBinding { shape, wire_messages, status, output_fields, min_transport_version }
 }
 
-/// Reviewed bindings for all 68 compiled shapes, sorted by shape name (same
+/// Reviewed bindings for all 71 compiled shapes, sorted by shape name (same
 /// order as `SHAPE_DESCRIPTORS`). Group comments cite the S2 §8 family each
 /// row belongs to; the family-coverage test pins this mapping exactly.
 pub const SHAPE_BINDINGS: &[ShapeBinding] = &[
@@ -127,6 +127,8 @@ pub const SHAPE_BINDINGS: &[ShapeBinding] = &[
     // S2 §8 "ChaCha20".
     bind("chacha20", &["ChaCha20Params"], Complete, &[], V1),
     bind("des_cbc_encrypt_data", &["DesCbcEncryptDataParams"], Complete, &[], V1),
+    // The seed can be an output (`C_GenerateKey` returns the parameter).
+    bind("dsa_parameter_gen", &["DsaParameterGenParams"], Complete, &[], V1),
     // S2 §8 "ECDH1/2".
     bind("ecdh1_derive", &["Ecdh1DeriveParams"], Complete, &[], V1),
     bind("ecdh2_derive", &["Ecdh2DeriveParams"], Complete, &[], V1),
@@ -758,6 +760,7 @@ mod manifest_tests {
         ),
         ("scalar misc", &["extract", "mac_general", "object_handle"]),
         ("byte-buffer", &["iv"]),
+        ("DSA parameters", &["dsa_parameter_gen"]),
         ("PQ/local", &["mu_gen", "sign_additional_context"]),
         ("parameterless marker", &["parameterless"]),
         // Output/nested tail (pending until R21).
@@ -1223,6 +1226,13 @@ mod manifest_tests {
             "Ike2PrfResumeDeriveParams",
             3,
             &[("ni", "ni_null_len", 4), ("nr", "nr_null_len", 5)],
+        ),
+        (
+            "DSA parameters",
+            "dsa_parameter_gen",
+            "DsaParameterGenParams",
+            3,
+            &[("seed", "seed_null_len", 4)],
         ),
         // S2 §8 "KDF string-data".
         (
@@ -2197,7 +2207,7 @@ mod manifest_tests {
         union.insert("parameterless");
         let in_manifest: BTreeSet<&str> =
             super::manifest().shape.iter().map(|entry| entry.name.as_str()).collect();
-        assert_eq!(in_manifest.len(), 70, "manifest shape count pin");
+        assert_eq!(in_manifest.len(), 71, "manifest shape count pin");
         assert_eq!(union, in_manifest, "envelope union must equal the manifest exactly");
         // Every S2 §8 family is fully classified (MGF keeps its vacuous pin).
         for (family, shapes) in S2_SECTION_8_FAMILIES {
@@ -2303,7 +2313,7 @@ mod manifest_tests {
                 );
             }
         }
-        assert_eq!(messages, 70, "per-row wire-message count pin (68 distinct + gcm_compat dual)");
+        assert_eq!(messages, 71, "per-row wire-message count pin (69 distinct + gcm_compat dual)");
         // Override map exact in both directions: each override is
         // necessary (default name absent both halves) and sufficient
         // (override present both halves — already asserted above); every
@@ -2453,7 +2463,7 @@ mod manifest_tests {
                 );
             }
         }
-        assert_eq!(variants, 70, "per-row variant count pin (68 distinct + gcm_compat dual)");
+        assert_eq!(variants, 71, "per-row variant count pin (69 distinct + gcm_compat dual)");
         // parameterless rides None (current arm form via the R12
         // mechanism_to_ffi rework; origin pre-campaign).
         assert!(
@@ -2504,7 +2514,10 @@ mod manifest_tests {
     /// existing entry changed, so the transport version stays 1. Older peers
     /// do not have the shapes in their registry and refuse the mechanisms
     /// before anything is sent.
-    const MANIFEST_DIGEST: u64 = 0x883155d86262fc3;
+    ///
+    /// Re-frozen for `dsa_parameter_gen`, an added shape. Its mechanisms were
+    /// listed without a parameter before. No existing entry changed.
+    const MANIFEST_DIGEST: u64 = 0x8fbc405ed46e191d;
 
     #[test]
     fn manifest_digest_freeze() {

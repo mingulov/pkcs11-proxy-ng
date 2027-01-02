@@ -26,13 +26,14 @@ use super::{
     write_object_handle_output,
 };
 use cryptoki_sys::{
-    CK_BYTE, CK_BYTE_PTR, CK_CCM_WRAP_PARAMS, CK_DERIVED_KEY, CK_GCM_PARAMS, CK_GCM_WRAP_PARAMS,
-    CK_MECHANISM_PTR, CK_OBJECT_HANDLE, CK_OBJECT_HANDLE_PTR, CK_PBE_PARAMS, CK_RV,
-    CK_SP800_108_FEEDBACK_KDF_PARAMS, CK_SP800_108_KDF_PARAMS, CK_SSL3_KEY_MAT_OUT,
-    CK_SSL3_KEY_MAT_PARAMS, CK_SSL3_MASTER_KEY_DERIVE_PARAMS, CK_TLS_PRF_PARAMS,
-    CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS, CK_TLS12_MASTER_KEY_DERIVE_PARAMS, CK_ULONG,
-    CK_ULONG_PTR, CK_VERSION, CK_VOID_PTR, CK_WTLS_KEY_MAT_OUT, CK_WTLS_KEY_MAT_PARAMS,
-    CK_WTLS_MASTER_KEY_DERIVE_PARAMS, CK_WTLS_PRF_PARAMS,
+    CK_BYTE, CK_BYTE_PTR, CK_CCM_WRAP_PARAMS, CK_DERIVED_KEY, CK_DSA_PARAMETER_GEN_PARAM,
+    CK_GCM_PARAMS, CK_GCM_WRAP_PARAMS, CK_MECHANISM_PTR, CK_OBJECT_HANDLE, CK_OBJECT_HANDLE_PTR,
+    CK_PBE_PARAMS, CK_RV, CK_SP800_108_FEEDBACK_KDF_PARAMS, CK_SP800_108_KDF_PARAMS,
+    CK_SSL3_KEY_MAT_OUT, CK_SSL3_KEY_MAT_PARAMS, CK_SSL3_MASTER_KEY_DERIVE_PARAMS,
+    CK_TLS_PRF_PARAMS, CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS,
+    CK_TLS12_MASTER_KEY_DERIVE_PARAMS, CK_ULONG, CK_ULONG_PTR, CK_VERSION, CK_VOID_PTR,
+    CK_WTLS_KEY_MAT_OUT, CK_WTLS_KEY_MAT_PARAMS, CK_WTLS_MASTER_KEY_DERIVE_PARAMS,
+    CK_WTLS_PRF_PARAMS,
 };
 use pkcs11_proxy_ng_types::{
     CkMechanismParams, CkObjectHandle, CkOutputBufferResult, CkOutputBufferSpec, CkResult, CkRv,
@@ -414,6 +415,34 @@ fn prepare_pbe(
     Ok(vec![plan_byte_copy(p_iv, iv, 8)?])
 }
 
+fn prepare_dsa_seed(
+    p_parameter: *mut u8,
+    param_len: CK_ULONG,
+    out: &pkcs11_proxy_ng_types::DsaParameterGenParams,
+) -> CkResult<Vec<MechanismOutWrite>> {
+    shape_gate(
+        p_parameter as CK_VOID_PTR,
+        param_len,
+        std::mem::size_of::<CK_DSA_PARAMETER_GEN_PARAM>(),
+    )?;
+    let params = p_parameter as *mut CK_DSA_PARAMETER_GEN_PARAM;
+    let p_seed = unsafe { std::ptr::addr_of!((*params).pSeed).read_unaligned() };
+    let capacity = unsafe { std::ptr::addr_of!((*params).ulSeedLen).read_unaligned() };
+    let Some(seed) = out.seed_presence.as_present() else { return Ok(Vec::new()) };
+    if p_seed.is_null() {
+        return Ok(Vec::new());
+    }
+    let seed = seed.expose(|bytes| bytes.to_vec());
+    let length = seed.len() as u64;
+    let mut writes = vec![plan_byte_copy(p_seed, seed, capacity as usize)?];
+    // Natively the structure is the application's own, so a provider that
+    // changes the length changes it there.
+    if length != capacity as u64 {
+        writes.push(plan_ulong(unsafe { std::ptr::addr_of_mut!((*params).ulSeedLen) }, length)?);
+    }
+    Ok(writes)
+}
+
 fn prepare_wtls_keymat(
     p_parameter: *mut u8,
     param_len: CK_ULONG,
@@ -621,6 +650,7 @@ pub(crate) unsafe fn prepare_mechanism_output_params(
             prepare_sp800_feedback_kdf(base, param_len, out)?
         }
         CkMechanismParams::Pbe(out) => prepare_pbe(base, param_len, out)?,
+        CkMechanismParams::DsaParameterGen(out) => prepare_dsa_seed(base, param_len, out)?,
         _ => Vec::new(),
     };
     Ok(PreparedMechanismOutput { writes })

@@ -232,6 +232,32 @@ ilp32p_first_unsafe = 8
 ilp32p_fingerprint = "0xc2b895354ab7305e"
 
 [[shape]]
+name = "dsa_parameter_gen"
+outer_kind = "PointerStruct"
+operations = ["General", "WrapKey"]
+virtual_handle = false
+min_transport_version = 1
+status = "complete"
+wire_messages = ["DsaParameterGenParams"]
+output_fields = []
+
+[[shape.form]]
+name = ""
+outer_kind = "PointerStruct"
+lp64_size = 32
+lp64_first_unsafe = 8
+lp64_fingerprint = "0x91d9318b9e96b251"
+ilp32_size = 16
+ilp32_first_unsafe = 4
+ilp32_fingerprint = "0xfdf4bf0fe4d8c38d"
+llp64_size = 20
+llp64_first_unsafe = 4
+llp64_fingerprint = "0x4d8fb31bab01e6bd"
+ilp32p_size = 16
+ilp32p_first_unsafe = 4
+ilp32p_fingerprint = "0xfdf4bf0fe4d8c38d"
+
+[[shape]]
 name = "ecdh1_derive"
 outer_kind = "PointerStruct"
 operations = ["General", "WrapKey"]

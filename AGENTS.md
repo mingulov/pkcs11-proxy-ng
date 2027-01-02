@@ -279,7 +279,7 @@ Record any new intentional omission in
 - **6 `C_DigestXof*` spec-only functions** tracked as explicit ABI gaps because
   the current published function-list headers and `cryptoki-sys` bindings do
   not expose standard slots for them.
-- **81 mechanism parameter shapes** and **3 message parameter shapes** in the
+- **82 mechanism parameter shapes** and **3 message parameter shapes** in the
   historical coverage snapshot; local shape and driver checks are part of the
   standalone test suite.
 - **Exact output semantics**: 27 output-bearing functions use the exact/raw

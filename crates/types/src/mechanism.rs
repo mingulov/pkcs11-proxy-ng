@@ -1170,6 +1170,16 @@ pub struct Ike2PrfPlusDeriveParams {
     pub seed_data_presence: PointerBytes,
 }
 
+/// CK_DSA_PARAMETER_GEN_PARAM
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DsaParameterGenParams {
+    pub hash: CkMechanismType,
+    /// An output for the mechanisms that generate P and Q, an input for
+    /// `CKM_DSA_FIPS_G_GEN`.
+    pub seed_presence: PointerBytes,
+    pub index: u64,
+}
+
 /// CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS (PKCS#11 3.3 draft)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ike2PrfMultiKeyDeriveParams {
@@ -1912,6 +1922,7 @@ impl CkMechanismParams {
             P::Ike2PrfPlusDerive(_) => Some("ike2_prf_plus_derive"),
             P::Ike2PrfMultiKeyDerive(_) => Some("ike2_prf_multi_key_derive"),
             P::Ike2PrfResumeDerive(_) => Some("ike2_prf_resume_derive"),
+            P::DsaParameterGen(_) => Some("dsa_parameter_gen"),
             P::Sp800108Kdf(_) => Some("sp800_108_kdf"),
             P::Sp800108FeedbackKdf(_) => Some("sp800_108_feedback_kdf"),
             P::X3dhInitiate(_) => Some("x3dh_initiate"),
@@ -2268,6 +2279,7 @@ impl ValidatedMechanismParams {
                 | P::Ike2PrfPlusDerive(_)
                 | P::Ike2PrfMultiKeyDerive(_)
                 | P::Ike2PrfResumeDerive(_)
+                | P::DsaParameterGen(_)
                 | P::Sp800108Kdf(_)
                 | P::Sp800108FeedbackKdf(_)
                 | P::X3dhInitiate(_)
@@ -2550,6 +2562,7 @@ fn typed_has_nonzero_embedded_null(
         P::Ike2PrfResumeDerive(p) => {
             is_nonzero_null(&p.ni_presence) || is_nonzero_null(&p.nr_presence)
         }
+        P::DsaParameterGen(p) => is_nonzero_null(&p.seed_presence),
         P::Sp800108Kdf(p) => {
             sp800_108_data_has_nonzero_null(&p.data_params_presence)
                 || sp800_108_keys_has_nonzero_null(&p.additional_derived_keys_presence)
@@ -2754,6 +2767,7 @@ fn check_typed_presence(params: &CkMechanismParams) -> Result<(), CkRv> {
         | CkMechanismParams::Ike2PrfPlusDerive(_)
         | CkMechanismParams::Ike2PrfMultiKeyDerive(_)
         | CkMechanismParams::Ike2PrfResumeDerive(_)
+        | CkMechanismParams::DsaParameterGen(_)
         | CkMechanismParams::KeyDerivationString(_)
         | CkMechanismParams::Kmac(_)
         | CkMechanismParams::Pbe(_)
@@ -2960,6 +2974,7 @@ fn zero_embedded_handles(params: &mut CkMechanismParams) {
         | P::ChaCha20(_)
         | P::Salsa20(_)
         | P::Ike2PrfResumeDerive(_)
+        | P::DsaParameterGen(_)
         | P::Salsa20ChaCha20Poly1305(_)
         | P::GcmWrap(_)
         | P::CcmWrap(_)
@@ -3148,6 +3163,7 @@ pub enum CkMechanismParams {
     Ike2PrfPlusDerive(Ike2PrfPlusDeriveParams),
     Ike2PrfMultiKeyDerive(Ike2PrfMultiKeyDeriveParams),
     Ike2PrfResumeDerive(Ike2PrfResumeDeriveParams),
+    DsaParameterGen(DsaParameterGenParams),
     // SP800-108 KDF
     Sp800108Kdf(Sp800108KdfParams),
     Sp800108FeedbackKdf(Sp800108FeedbackKdfParams),

@@ -110,6 +110,7 @@ message Mechanism {
     // 83 is parameter_encoding_version, below. PKCS#11 3.3 draft:
     Ike2PrfMultiKeyDeriveParams ike2_prf_multi_key_derive_params = 84;
     Ike2PrfResumeDeriveParams ike2_prf_resume_derive_params = 85;
+    DsaParameterGenParams dsa_parameter_gen_params = 86;
   }
   // Classic mechanism-parameter transport version (S2 §3; outside the oneof
   // so it coexists with Flat/Null). Absent/zero = legacy encoding, legacy

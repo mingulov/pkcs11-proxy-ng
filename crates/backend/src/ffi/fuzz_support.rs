@@ -297,6 +297,10 @@ unsafe fn use_as_provider(native: &ck::CK_MECHANISM, params: Option<&CkMechanism
         P::Ike2PrfPlusDerive(_) => {
             legs!(ck::CK_IKE2_PRF_PLUS_DERIVE_PARAMS: pSeedData, ulSeedDataLen)
         }
+        P::DsaParameterGen(_) => {
+            let s = load!(ck::CK_DSA_PARAMETER_GEN_PARAM);
+            unsafe { write_bytes(s.pSeed.cast(), s.ulSeedLen as usize) };
+        }
         P::Ike2PrfMultiKeyDerive(_) => {
             legs!(FfiIke2PrfMultiKeyDeriveParams: p_ni, ul_ni_len; p_nr, ul_nr_len);
             let s = load!(FfiIke2PrfMultiKeyDeriveParams);

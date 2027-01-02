@@ -754,6 +754,8 @@ pub const SHAPE_DESCRIPTORS: &[ShapeDescriptor] = {
         pointer_shape("chacha20", &[Pointer, Ulong, Pointer, Ulong]),
         // CK_DES_CBC_ENCRYPT_DATA_PARAMS: iv[8], pData, length.
         pointer_shape("des_cbc_encrypt_data", &[Bytes(8), Pointer, Ulong]),
+        // CK_DSA_PARAMETER_GEN_PARAM: hash, pSeed (in or out), ulSeedLen, ulIndex.
+        pointer_shape("dsa_parameter_gen", &[Ulong, Pointer, Ulong, Ulong]),
         // CK_ECDH1_DERIVE_PARAMS: kdf, ulSharedDataLen, pSharedData, ulPublicDataLen, pPublicData.
         pointer_shape("ecdh1_derive", &[Ulong, Ulong, Pointer, Ulong, Pointer]),
         // CK_ECDH2_DERIVE_PARAMS: + ulPrivateDataLen, hPrivateData, ulPublicDataLen2, pPublicData2.
@@ -1633,11 +1635,11 @@ mod table_tests {
     };
 
     #[test]
-    fn table_has_70_compiled_shapes() {
-        // 66 registry-bound + 3 reader-only/operation-selected + the
+    fn table_has_71_compiled_shapes() {
+        // 67 registry-bound + 3 reader-only/operation-selected + the
         // synthetic parameterless marker. A new shape must land here
         // deliberately (triage-forcing pin for R8/R21).
-        assert_eq!(SHAPE_DESCRIPTORS.len(), 70);
+        assert_eq!(SHAPE_DESCRIPTORS.len(), 71);
     }
 
     #[test]
@@ -1657,7 +1659,7 @@ mod table_tests {
         assert_eq!(count(Parameterless), 1);
         assert_eq!(count(ByteBuffer), 2);
         assert_eq!(count(ScalarStruct), 12);
-        assert_eq!(count(PointerStruct), 43);
+        assert_eq!(count(PointerStruct), 44);
         assert_eq!(count(NestedOrOutput), 12);
         // Spot members per kind.
         let kind_of = |n: &str| ShapeResolver::descriptor(n).unwrap().outer_kind;
@@ -2119,7 +2121,7 @@ mod fingerprint_tests {
                 }
             }
             // 65 struct primaries + 3 alternates.
-            assert_eq!(seen.len(), 70);
+            assert_eq!(seen.len(), 71);
         }
     }
 
@@ -2136,6 +2138,7 @@ mod fingerprint_tests {
         ("ccm_wrap", "", 0x5923_46c6_8fc0_4d0f),
         ("chacha20", "", 0xadec_b7f0_f766_a2cb),
         ("des_cbc_encrypt_data", "", 0xc8e8_9a48_e15f_4fc6),
+        ("dsa_parameter_gen", "", 0x91d9_318b_9e96_b251),
         ("ecdh1_derive", "", 0x677a_eef2_71ef_77c3),
         ("ecdh2_derive", "", 0x315b_3d67_3322_4298),
         ("ecdh_aes_key_wrap", "", 0x186b_6941_0835_edb1),
@@ -2199,7 +2202,7 @@ mod fingerprint_tests {
 
     #[test]
     fn golden_fingerprints_lp64() {
-        assert_eq!(LP64_GOLDENS.len(), 68);
+        assert_eq!(LP64_GOLDENS.len(), 69);
         for (shape, form, want) in LP64_GOLDENS {
             assert_eq!(
                 fp_of(shape, form, ParamAbi::Lp64NativeLe),
@@ -3104,6 +3107,7 @@ mod crosscheck_tests {
         assert_eq!(lp64_size("gcm"), size_of::<CK_GCM_PARAMS>());
         assert_eq!(lp64_size("ccm"), size_of::<CK_CCM_PARAMS>());
         assert_eq!(lp64_size("ecdh1_derive"), size_of::<CK_ECDH1_DERIVE_PARAMS>());
+        assert_eq!(lp64_size("dsa_parameter_gen"), size_of::<CK_DSA_PARAMETER_GEN_PARAM>());
         assert_eq!(lp64_size("ecdh2_derive"), size_of::<CK_ECDH2_DERIVE_PARAMS>());
         assert_eq!(lp64_size("aes_ctr"), size_of::<CK_AES_CTR_PARAMS>());
         assert_eq!(lp64_size("camellia_ctr"), size_of::<CK_CAMELLIA_CTR_PARAMS>());
@@ -3323,6 +3327,7 @@ mod crosscheck_tests {
         ("gcm", 24),
         ("ccm", 24),
         ("ecdh1_derive", 20),
+        ("dsa_parameter_gen", 16),
         ("ecdh2_derive", 36),
         ("aes_ctr", 20),
         ("camellia_ctr", 20),
@@ -3388,7 +3393,7 @@ mod crosscheck_tests {
 
     #[test]
     fn ilp32_native_sizes_match_published_vectors() {
-        assert_eq!(ILP32_SIZES.len(), 65);
+        assert_eq!(ILP32_SIZES.len(), 66);
         for (shape, want) in ILP32_SIZES {
             let d = ShapeResolver::descriptor(shape).unwrap();
             assert_eq!(

@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CKM_KMAC256`, `CKM_IKE2_PRF_MULTI_KEY_DERIVE`, `CKM_IKE2_PRF_RESUME_DERIVE`,
   `CKM_ML_DSA_EXTERNAL_MU_GEN` and `CKM_ML_DSA_EXTERNAL_MU`. Shim and daemon must both
   have this version. Their numbers can change until 3.3 is published. (#94)
+- `CKM_DSA_PROBABILISTIC_PARAMETER_GEN`, `CKM_DSA_SHAWE_TAYLOR_PARAMETER_GEN` and
+  `CKM_DSA_FIPS_G_GEN` work, and the seed comes back to the application. Before, they were
+  listed as mechanisms without a parameter. The structure went to the provider with the
+  application's own pointer in it, and the provider could read or write at that address in
+  the daemon and crash it. Shim and daemon must both have this version.
 
 ### Changed
 

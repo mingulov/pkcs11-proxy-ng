@@ -894,7 +894,8 @@ pub(crate) fn is_r17_v1_shape(shape: Option<&str>) -> bool {
                 | "ike1_prf_derive"
                 | "ike1_extended_derive"
                 | "ike2_prf_plus_derive"
-                | "ike2_prf_resume_derive",
+                | "ike2_prf_resume_derive"
+                | "dsa_parameter_gen",
         )
     )
 }
@@ -1690,6 +1691,21 @@ unsafe fn read_v1_typed_params(
                 has_keygxy: p.bHasKeygxy != 0,
                 keygxy_handle: CkObjectHandle(p.hKeygxy as u64),
                 extra_data_presence,
+            }))
+        }
+
+        Some("dsa_parameter_gen") => {
+            if param_len < std::mem::size_of::<CK_DSA_PARAMETER_GEN_PARAM>() {
+                return Err(CkRv::MECHANISM_PARAM_INVALID);
+            }
+            // Safety: pParameter points to a valid CK_DSA_PARAMETER_GEN_PARAM.
+            let p = unsafe { read_param_struct(param_ptr as *const CK_DSA_PARAMETER_GEN_PARAM)? };
+            Ok(CkMechanismParams::DsaParameterGen(DsaParameterGenParams {
+                hash: CkMechanismType(p.hash as u64),
+                // The provider may write it. Like every buffer that is read
+                // before the call, it is sent as the application left it.
+                seed_presence: unsafe { read_pointer_field_v1(p.pSeed, p.ulSeedLen)? },
+                index: p.ulIndex as u64,
             }))
         }
 
@@ -4688,6 +4704,10 @@ pub(crate) unsafe fn read_mechanism_with_shape_budgeted(
 
         // Newer than every daemon without the version-1 encoding.
         Some("ike2_prf_multi_key_derive") => {
+            return Err(CkRv::MECHANISM_PARAM_INVALID);
+        }
+
+        Some("dsa_parameter_gen") => {
             return Err(CkRv::MECHANISM_PARAM_INVALID);
         }
 

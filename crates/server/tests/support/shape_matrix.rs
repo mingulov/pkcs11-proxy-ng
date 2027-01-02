@@ -30,8 +30,8 @@ pub struct ShapeCase {
 }
 
 /// Number of [`CkMechanismParams`] variants (tracks the OASIS inventory
-/// `mechanism_parameter_shape_count`, currently 81).
-pub const EXPECTED_SHAPE_COUNT: usize = 81;
+/// `mechanism_parameter_shape_count`, currently 82).
+pub const EXPECTED_SHAPE_COUNT: usize = 82;
 
 pub fn all_shape_cases() -> Vec<ShapeCase> {
     vec![
@@ -940,6 +940,18 @@ pub fn all_shape_cases() -> Vec<ShapeCase> {
             },
             key: ShapeKeyHint::EcPrivate,
         },
+        ShapeCase {
+            variant: "DsaParameterGen",
+            mechanism: CkMechanism {
+                mechanism_type: CkMechanismType::DSA_PROBABILISTIC_PARAMETER_GEN,
+                params: Some(CkMechanismParams::DsaParameterGen(DsaParameterGenParams {
+                    hash: CkMechanismType::SHA256,
+                    seed_presence: PointerBytes::present_copy(&[0; 32]),
+                    index: 0,
+                })),
+            },
+            key: ShapeKeyHint::GenericSecret,
+        },
         // PKCS#11 3.3 draft; provider support decides.
         ShapeCase {
             variant: "Ike2PrfMultiKeyDerive",
@@ -1315,6 +1327,7 @@ pub fn variant_name(params: &CkMechanismParams) -> &'static str {
         CkMechanismParams::X2RatchetInitialize(_) => "X2RatchetInitialize",
         CkMechanismParams::X2RatchetRespond(_) => "X2RatchetRespond",
         CkMechanismParams::Ike2PrfMultiKeyDerive(_) => "Ike2PrfMultiKeyDerive",
+        CkMechanismParams::DsaParameterGen(_) => "DsaParameterGen",
         CkMechanismParams::Ike2PrfResumeDerive(_) => "Ike2PrfResumeDerive",
         CkMechanismParams::Otp(_) => "Otp",
         CkMechanismParams::Kip(_) => "Kip",

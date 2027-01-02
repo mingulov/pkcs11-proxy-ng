@@ -1757,6 +1757,51 @@ fn reconstruct_ike1_extended_derive() {
 // IKE2 PRF+ derive (S2 §8 "IKE")
 // ---------------------------------------------------------------------------
 
+/// The seed of a DSA parameter generation goes to the provider in the daemon's
+/// own memory and comes back from there.
+#[test]
+fn dsa_parameter_gen_seed_goes_in_and_out() {
+    use pkcs11_proxy_ng_types::DsaParameterGenParams;
+    let params = |seed_presence| {
+        CkMechanismParams::DsaParameterGen(DsaParameterGenParams {
+            hash: CkMechanismType::SHA256,
+            seed_presence,
+            index: 7,
+        })
+    };
+    let build = |seed_presence| {
+        mechanism_to_ffi(&validated_mechanism_for_tests(&CkMechanism {
+            mechanism_type: CkMechanismType::DSA_PROBABILISTIC_PARAMETER_GEN,
+            params: Some(params(seed_presence)),
+        }))
+        .unwrap()
+    };
+    let native = |ffi: &super::FfiMechanism| {
+        ffi.ck_mechanism().pParameter.cast::<cryptoki_sys::CK_DSA_PARAMETER_GEN_PARAM>()
+    };
+
+    let ffi = build(PointerBytes::present_copy(&[0; 4]));
+    let before = ffi.output_params();
+    assert!(ffi.output_params_equal(&before));
+    let mut s = unsafe { native(&ffi).read_unaligned() };
+    assert_eq!((s.hash as u64, s.ulIndex), (CkMechanismType::SHA256.0, 7));
+    assert_field("dsa/seed", s.pSeed, s.ulSeedLen, false, 4);
+    unsafe { std::ptr::copy_nonoverlapping([1u8, 2, 3, 4].as_ptr(), s.pSeed, 4) };
+    assert!(!ffi.output_params_equal(&before));
+    assert_eq!(ffi.output_params(), Some(params(PointerBytes::present_copy(&[1, 2, 3, 4]))));
+    // A provider may shorten the seed. A length over the buffer is not read.
+    for (length, seed) in [(3, &[1u8, 2, 3][..]), (99, &[1, 2, 3, 4])] {
+        s.ulSeedLen = length;
+        unsafe { native(&ffi).write_unaligned(s) };
+        assert_eq!(ffi.output_params(), Some(params(PointerBytes::present_copy(seed))));
+    }
+
+    let ffi = build(PointerBytes::null_len(32));
+    let s = unsafe { native(&ffi).read_unaligned() };
+    assert_field("dsa/seed", s.pSeed, s.ulSeedLen, true, 32);
+    assert_eq!(ffi.output_params(), None);
+}
+
 /// Issue #94: PKCS#11 3.3 draft shapes, including the array of key handles.
 #[test]
 fn reconstruct_ike2_draft_shapes() {

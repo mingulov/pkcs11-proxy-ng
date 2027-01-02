@@ -643,6 +643,14 @@ message Ike2PrfResumeDeriveParams {
   optional uint64 nr_null_len = 5;
 }
 
+// CK_DSA_PARAMETER_GEN_PARAM. C_GenerateKey returns the seed in it.
+message DsaParameterGenParams {
+  uint64 hash = 1;
+  bytes seed = 2;
+  uint64 index = 3;
+  optional uint64 seed_null_len = 4;
+}
+
 // ---------------------------------------------------------------------------
 // SP800-108 KDF
 // ---------------------------------------------------------------------------

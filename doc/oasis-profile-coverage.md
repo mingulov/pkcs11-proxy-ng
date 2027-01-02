@@ -52,7 +52,7 @@ invent missing values or extend standard function-list layouts.
 | CK_FUNCTION_LIST / 3.0 / 3.2 function fields represented by `cryptoki-sys` | 104 |
 | Represented functions with local test citations | 104 |
 | Standard `PKCS 11` interface catalog entries tracked | 3 |
-| Modeled mechanism parameter shapes | 81 |
+| Modeled mechanism parameter shapes | 82 |
 | Spec mechanism parameter structs tracked | 64 |
 | Message parameter shapes | 3 |
 | Intentional MockBackend inherited trait defaults | 2 (`C_GetFunctionStatus`, `C_CancelFunction`) |
@@ -393,6 +393,10 @@ under [the contributor rules](../AGENTS.md#12-mechanism-parameter-rules):
   transport/FFI representations do not make a generic C pointer read safe.
   Direct parameterized shim calls are rejected with
   `CKR_MECHANISM_PARAM_INVALID`.
+- `CKM_TLS10_MAC_SERVER` and `CKM_TLS10_MAC_CLIENT`. The headers give them a
+  number, but the specification does not say which parameter they take. If your
+  provider takes `CK_TLS_MAC_PARAMS`, bind them to the shape `tls_mac` in the
+  daemon's registry file.
 - Raw and vendor transport-only variants without a safe backend ABI mapping.
   Backend conversion rejects these with `CKR_MECHANISM_PARAM_INVALID`.
 
@@ -500,7 +504,7 @@ including nonblocking-only native slot waits, are in the
 
 Mechanism parameter modeling is maintained in:
 
-- `crates/types/src/mechanism.rs` (`CkMechanismParams`, currently 81 variants);
+- `crates/types/src/mechanism.rs` (`CkMechanismParams`, currently 82 variants);
 - `crates/proto/src/convert/message_params.rs` (three message-operation
   parameter shapes);
 - `crates/proto/proto/pkcs11-proxy-ng/v1/mechanism_params.proto`;

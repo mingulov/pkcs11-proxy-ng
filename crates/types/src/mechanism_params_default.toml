@@ -51,9 +51,6 @@ parameterless = [
     0x001A,  # CKM_DSA_SHA3_384
     0x001B,  # CKM_DSA_SHA3_512
     0x2000,  # CKM_DSA_PARAMETER_GEN
-    0x2003,  # CKM_DSA_PROBABILISTIC_PARAMETER_GEN
-    0x2004,  # CKM_DSA_SHAWE_TAYLOR_PARAMETER_GEN
-    0x2005,  # CKM_DSA_FIPS_G_GEN
 
     # DH
     0x0020,  # CKM_DH_PKCS_KEY_PAIR_GEN
@@ -1038,6 +1035,15 @@ mechanisms = [
 shape = "skipjack_relayx"
 mechanisms = [
     0x100A,  # CKM_SKIPJACK_RELAYX
+]
+
+# DSA domain parameters from a seed: CK_DSA_PARAMETER_GEN_PARAM
+[[params]]
+shape = "dsa_parameter_gen"
+mechanisms = [
+    0x2003,  # CKM_DSA_PROBABILISTIC_PARAMETER_GEN
+    0x2004,  # CKM_DSA_SHAWE_TAYLOR_PARAMETER_GEN
+    0x2005,  # CKM_DSA_FIPS_G_GEN
 ]
 
 # PKCS#11 3.3 working draft. The numbers are the draft's and can still change;

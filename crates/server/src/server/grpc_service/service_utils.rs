@@ -1246,6 +1246,7 @@ pub(super) fn mechanism_output_to_proto(
         | CkMechanismParams::Ike2PrfPlusDerive(_)
         | CkMechanismParams::Ike2PrfMultiKeyDerive(_)
         | CkMechanismParams::Ike2PrfResumeDerive(_)
+        | CkMechanismParams::DsaParameterGen(_)
         | CkMechanismParams::Sp800108Kdf(_)
         | CkMechanismParams::Sp800108FeedbackKdf(_)
         | CkMechanismParams::X3dhInitiate(_)

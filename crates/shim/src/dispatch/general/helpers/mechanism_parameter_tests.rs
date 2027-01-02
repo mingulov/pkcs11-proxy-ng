@@ -5338,6 +5338,7 @@ const R17_SYN_BASE: u64 = 0x0000_A000;
 const R17_SYN_SHAPES: &[&str] = &[
     "gcm_compat",
     "ike2_prf_resume_derive",
+    "dsa_parameter_gen",
     "rsa_oaep",
     "ecdh1_derive",
     "hkdf",
@@ -5381,7 +5382,7 @@ fn pointer_shape_matrix_registry() -> MechanismRegistry {
     bindings.extend(
         R17_SYN_SHAPES.iter().enumerate().map(|(i, shape)| (*shape, R17_SYN_BASE + i as u64)),
     );
-    assert_eq!(R17_SYN_SHAPES.len(), 35, "r17 registry binds 34 R16 rows + gcm_compat");
+    assert_eq!(R17_SYN_SHAPES.len(), 36, "r17 registry binds 35 R16 rows + gcm_compat");
     custom_registry(&bindings, &[], &[])
 }
 
@@ -6577,6 +6578,46 @@ fn salsa20_chacha20_poly1305_nonce_length_in_bits_reads_only_the_nonce() {
             }
         }
     }
+}
+
+/// The application's seed pointer never leaves the process. The seed that the
+/// provider generated lands in the application's buffer.
+#[test]
+fn dsa_parameter_gen_reads_the_seed_and_writes_it_back() {
+    let registry = pointer_shape_matrix_registry();
+    let mut seed = [0x11u8; 4];
+    let mut parameter = CK_DSA_PARAMETER_GEN_PARAM {
+        hash: CkMechanismType::SHA256.0 as CK_MECHANISM_TYPE,
+        pSeed: seed.as_mut_ptr(),
+        ulSeedLen: 4,
+        ulIndex: 7,
+    };
+    let length = std::mem::size_of_val(&parameter) as CK_ULONG;
+    let pointer = &mut parameter as *mut _ as CK_VOID_PTR;
+    let read = unsafe { read_v1_pointer_shape(&registry, "dsa_parameter_gen", pointer, length) };
+    let Ok(Some(CkMechanismParams::DsaParameterGen(mut p))) = read.map(|m| m.params) else {
+        panic!("DSA parameter generation must stay typed")
+    };
+    assert_eq!((p.hash, p.index), (CkMechanismType::SHA256, 7));
+    assert_present(&p.seed_presence, &seed);
+
+    let mut mechanism =
+        CK_MECHANISM { mechanism: 0x2003, pParameter: pointer, ulParameterLen: length };
+    let mut write_back = |bytes: &[u8]| {
+        p.seed_presence = PointerBytes::present_copy(bytes);
+        let out = CkMechanismParams::DsaParameterGen(p.clone());
+        unsafe { prepare_mechanism_output_params(&mut mechanism, &out) }
+            .map(|plan| unsafe { plan.commit() })
+    };
+    // More than the application has room for is refused, nothing is written.
+    assert!(write_back(&[1, 2, 3, 4, 5]).is_err());
+    assert_eq!(seed, [0x11; 4]);
+    write_back(&[1, 2, 3, 4]).unwrap();
+    assert_eq!(seed, [1, 2, 3, 4]);
+    write_back(&[9, 8, 7]).unwrap();
+    assert_eq!(seed, [9, 8, 7, 4]);
+    let seed_length = unsafe { std::ptr::addr_of!(parameter.ulSeedLen).read_unaligned() };
+    assert_eq!(seed_length, 3);
 }
 
 /// Issue #94: readers of the IKEv2 shapes of the PKCS#11 3.3 draft.
@@ -8076,7 +8117,7 @@ fn shared_length_exception_vacuous_for_v1_input_shapes() {
     v1_shapes.extend(["gcm", "ccm", "gcm_wrap", "ccm_wrap", "gcm_compat"]);
     v1_shapes.sort_unstable();
     v1_shapes.dedup();
-    assert_eq!(v1_shapes.len(), 39, "38 R16 rows + gcm_compat");
+    assert_eq!(v1_shapes.len(), 40, "39 R16 rows + gcm_compat");
     for shape in v1_shapes {
         let d = pkcs11_proxy_ng_types::shape_descriptors::ShapeResolver::descriptor(shape)
             .unwrap_or_else(|| panic!("v1 shape resolves: {shape}"));

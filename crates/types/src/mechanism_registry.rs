@@ -1122,9 +1122,6 @@ mod tests {
             0x001A, // CKM_DSA_SHA3_384
             0x001B, // CKM_DSA_SHA3_512
             0x2000, // CKM_DSA_PARAMETER_GEN
-            0x2003, // CKM_DSA_PROBABILISTIC_PARAMETER_GEN
-            0x2004, // CKM_DSA_SHAWE_TAYLOR_PARAMETER_GEN
-            0x2005, // CKM_DSA_FIPS_G_GEN
             // DH
             0x0020, // CKM_DH_PKCS_KEY_PAIR_GEN
             0x2001, // CKM_DH_PKCS_PARAMETER_GEN
@@ -1251,12 +1248,12 @@ mod tests {
             0x001D, // CKM_ML_DSA
         ];
 
-        // Verify count matches the TOML (132 parameterless mechanisms).
+        // Verify count matches the TOML (129 parameterless mechanisms).
         // Parameterized RC2 ECB/MAC and RC5 ECB/MAC mechanisms use registry shapes.
         assert_eq!(
             expected_parameterless.len(),
-            132,
-            "expected list should contain exactly 132 entries"
+            129,
+            "expected list should contain exactly 129 entries"
         );
 
         for &mech in expected_parameterless {
@@ -1957,7 +1954,7 @@ mod tests {
         let mut names: Vec<&str> = reg.param_shapes_view().values().map(|s| s.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 66, "embedded registry shape count pin");
+        assert_eq!(names.len(), 67, "embedded registry shape count pin");
         for name in names {
             assert!(
                 ShapeResolver::descriptor(name).is_some(),

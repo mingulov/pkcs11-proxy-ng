@@ -676,6 +676,7 @@ impl FfiMechanism {
                     && e.salt_presence == presence_from_ffi(pbe.pSalt.is_null(), pbe.ulSaltLen, &[])
                     && e.iteration == pbe.ulIteration as u64
             }
+            FfiParamBacking::DsaParameterGen(dsa, seed) => *expected == dsa_seed_output(dsa, seed),
             _ => expected.is_none(),
         }
     }
@@ -1124,6 +1125,7 @@ impl FfiMechanism {
                     salt_presence: presence_from_ffi(pbe.pSalt.is_null(), pbe.ulSaltLen, &[]),
                 }))
             }
+            FfiParamBacking::DsaParameterGen(dsa, seed) => dsa_seed_output(dsa, seed),
             _ => None,
         }
     }
@@ -1600,6 +1602,8 @@ enum FfiParamBacking {
         NativeAllocation<cryptoki_sys::CK_IKE1_EXTENDED_DERIVE_PARAMS>,
         Zeroizing<Vec<u8>>,
     ),
+    // The provider may write the seed.
+    DsaParameterGen(NativeAllocation<cryptoki_sys::CK_DSA_PARAMETER_GEN_PARAM>, Zeroizing<Vec<u8>>),
     Ike2PrfMultiKeyDerive(
         NativeAllocation<FfiIke2PrfMultiKeyDeriveParams>,
         Zeroizing<Vec<u8>>,
@@ -3212,6 +3216,20 @@ fn mechanism_to_ffi_at_depth(
             }))
         }
 
+        // -- DSA domain parameters: one seed, in or out --------------------------
+        CkMechanismParams::DsaParameterGen(p) => {
+            let seed = input_leg(&p.seed_presence)?;
+            let dsa = Box::new(cryptoki_sys::CK_DSA_PARAMETER_GEN_PARAM {
+                hash: narrow_wire_ulong(p.hash.0)?,
+                pSeed: seed.ptr,
+                ulSeedLen: seed.len,
+                ulIndex: narrow_wire_ulong(p.index)?,
+            });
+            Ok(FfiMechanism::from_box(mech_type, dsa, |b| {
+                FfiParamBacking::DsaParameterGen(b, seed.backing)
+            }))
+        }
+
         // -- IKE2 multi key (3.3 draft): two nonces + an array of key handles ----
         CkMechanismParams::Ike2PrfMultiKeyDerive(p) => {
             let ni = input_leg(&p.ni_presence)?;
@@ -4067,6 +4085,25 @@ fn fixed_leg(
     size_bytes: usize,
 ) -> CkResult<(Zeroizing<Vec<u8>>, *mut u8)> {
     sized_leg(presence, size_bytes, false)
+}
+
+/// The seed after the call: the buffer, up to the length the provider left.
+/// A length over the buffer is not followed.
+fn dsa_seed_output(
+    dsa: &NativeAllocation<cryptoki_sys::CK_DSA_PARAMETER_GEN_PARAM>,
+    seed: &[u8],
+) -> Option<CkMechanismParams> {
+    // SAFETY: backing is borrowed alive; the copy carries no provenance.
+    let dsa = unsafe { dsa.snapshot() };
+    if seed.is_empty() {
+        return None;
+    }
+    let length = usize::try_from(dsa.ulSeedLen).unwrap_or(usize::MAX).min(seed.len());
+    Some(CkMechanismParams::DsaParameterGen(DsaParameterGenParams {
+        hash: CkMechanismType(dsa.hash as u64),
+        seed_presence: PointerBytes::present_copy(&seed[..length]),
+        index: dsa.ulIndex as u64,
+    }))
 }
 
 /// Echo one S2 §6 input byte-leg from its post-call FFI form (shared by

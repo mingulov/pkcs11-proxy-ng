@@ -12,22 +12,22 @@ use pkcs11_proxy_ng_types::{
     AesCbcEncryptDataParams, AesCtrParams, AriaCbcEncryptDataParams, CamelliaCbcEncryptDataParams,
     CamelliaCtrParams, CcmParams, CcmWrapParams, ChaCha20Params, CkGeneratorFunction, CkKdf,
     CkMechanism, CkMechanismFlags, CkMechanismInfo, CkMechanismParams, CkMechanismType, CkMgf,
-    CkOaepSource, CkObjectHandle, CkRv, DesCbcEncryptDataParams, Ecdh1DeriveParams,
-    Ecdh2DeriveParams, EcdhAesKeyWrapParams, EcmqvDeriveParams, EddsaParams, ExtractParams,
-    FlatParams, GcmParams, GcmWrapParams, Gostr3410DeriveParams, Gostr3410KeyWrapParams,
-    HkdfParams, Ike1ExtendedDeriveParams, Ike1PrfDeriveParams, Ike2PrfMultiKeyDeriveParams,
-    Ike2PrfPlusDeriveParams, Ike2PrfResumeDeriveParams, IkePrfDeriveParams, IvParams,
-    KeaDeriveParams, KeyDerivationStringData, KeyWrapSetOaepParams, KipParams, KmacParams,
-    MECHANISM_PARAMETER_TRANSPORT_VERSION, MacGeneralParams, MuGenParams, ObjectHandleParam,
-    OtpParam, OtpParams, PbeParams, Pkcs5Pbkd2Params, PointerArray, PointerBytes, PrfDataParam,
-    RawMechanismParams, Rc2CbcParams, Rc2MacGeneralParams, Rc5CbcParams, Rc5MacGeneralParams,
-    Rc5Params, RsaAesKeyWrapParams, RsaPkcsOaepParams, RsaPkcsPssParams,
-    Salsa20ChaCha20Poly1305Params, Salsa20Params, SecretBytes, SeedCbcEncryptDataParams,
-    SignAdditionalContext, SkipjackPrivateWrapParams, SkipjackRelayxParams,
-    Sp800108FeedbackKdfParams, Sp800108KdfParams, Ssl3KeyMatParams, Ssl3MasterKeyDeriveParams,
-    Tls12ExtendedMasterKeyDeriveParams, Tls12MasterKeyDeriveParams, TlsKdfParams, TlsMacParams,
-    TlsPrfParams, WtlsKeyMatParams, WtlsMasterKeyDeriveParams, WtlsPrfParams, X942Dh1DeriveParams,
-    X942Dh2DeriveParams, X942MqvDeriveParams, XeddsaParams,
+    CkOaepSource, CkObjectHandle, CkRv, DesCbcEncryptDataParams, DsaParameterGenParams,
+    Ecdh1DeriveParams, Ecdh2DeriveParams, EcdhAesKeyWrapParams, EcmqvDeriveParams, EddsaParams,
+    ExtractParams, FlatParams, GcmParams, GcmWrapParams, Gostr3410DeriveParams,
+    Gostr3410KeyWrapParams, HkdfParams, Ike1ExtendedDeriveParams, Ike1PrfDeriveParams,
+    Ike2PrfMultiKeyDeriveParams, Ike2PrfPlusDeriveParams, Ike2PrfResumeDeriveParams,
+    IkePrfDeriveParams, IvParams, KeaDeriveParams, KeyDerivationStringData, KeyWrapSetOaepParams,
+    KipParams, KmacParams, MECHANISM_PARAMETER_TRANSPORT_VERSION, MacGeneralParams, MuGenParams,
+    ObjectHandleParam, OtpParam, OtpParams, PbeParams, Pkcs5Pbkd2Params, PointerArray,
+    PointerBytes, PrfDataParam, RawMechanismParams, Rc2CbcParams, Rc2MacGeneralParams,
+    Rc5CbcParams, Rc5MacGeneralParams, Rc5Params, RsaAesKeyWrapParams, RsaPkcsOaepParams,
+    RsaPkcsPssParams, Salsa20ChaCha20Poly1305Params, Salsa20Params, SecretBytes,
+    SeedCbcEncryptDataParams, SignAdditionalContext, SkipjackPrivateWrapParams,
+    SkipjackRelayxParams, Sp800108FeedbackKdfParams, Sp800108KdfParams, Ssl3KeyMatParams,
+    Ssl3MasterKeyDeriveParams, Tls12ExtendedMasterKeyDeriveParams, Tls12MasterKeyDeriveParams,
+    TlsKdfParams, TlsMacParams, TlsPrfParams, WtlsKeyMatParams, WtlsMasterKeyDeriveParams,
+    WtlsPrfParams, X942Dh1DeriveParams, X942Dh2DeriveParams, X942MqvDeriveParams, XeddsaParams,
 };
 
 /// Decode one bool-less (bytes, `*_null_len`) wire pair under `version`
@@ -561,6 +561,9 @@ impl TryFrom<&CkMechanism> for v1_proto::Mechanism {
             Some(CkMechanismParams::Ike2PrfResumeDerive(p)) => {
                 Some(v1_proto::mechanism::Params::Ike2PrfResumeDeriveParams(p.into()))
             }
+            Some(CkMechanismParams::DsaParameterGen(p)) => {
+                Some(v1_proto::mechanism::Params::DsaParameterGenParams(p.into()))
+            }
             // SP800-108 KDF
             Some(CkMechanismParams::Sp800108Kdf(p)) => {
                 Some(v1_proto::mechanism::Params::Sp800108KdfParams(p.try_into()?))
@@ -969,6 +972,9 @@ fn encode_r17_v1_params(params: Option<&CkMechanismParams>) -> Option<v1_proto::
         }
         Some(CkMechanismParams::Ike2PrfResumeDerive(p)) => {
             Some(v1_proto::mechanism::Params::Ike2PrfResumeDeriveParams(p.to_wire_v1()))
+        }
+        Some(CkMechanismParams::DsaParameterGen(p)) => {
+            Some(v1_proto::mechanism::Params::DsaParameterGenParams(p.to_wire_v1()))
         }
         Some(CkMechanismParams::SignAdditionalContext(p)) => {
             let (context, context_null_len) = pointer_to_wire(&p.context_presence);
@@ -1584,6 +1590,9 @@ impl TryFrom<&v1_proto::Mechanism> for CkMechanism {
                     Ike2PrfMultiKeyDeriveParams::from_wire(p, version)?,
                 ))
             }
+            Some(v1_proto::mechanism::Params::DsaParameterGenParams(p)) => Some(
+                CkMechanismParams::DsaParameterGen(DsaParameterGenParams::from_wire(p, version)?),
+            ),
             Some(v1_proto::mechanism::Params::Ike2PrfResumeDeriveParams(p)) => {
                 Some(CkMechanismParams::Ike2PrfResumeDerive(Ike2PrfResumeDeriveParams::from_wire(
                     p, version,
