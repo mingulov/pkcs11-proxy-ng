@@ -461,7 +461,14 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
             let iv_len = outer.ulIvLen as u64;
             let tag_bits = outer.ulTagBits as u64;
             let tag_len = tag_bits.div_ceil(8);
-            generating_prefix_len(outer.ivGenerator as u64, outer.ulIvFixedBits as u64, iv_len)?;
+            // Decrypt ignores the generator and the fixed bits.
+            if direction == MessageParameterDirection::Encrypt {
+                generating_prefix_len(
+                    outer.ivGenerator as u64,
+                    outer.ulIvFixedBits as u64,
+                    iv_len,
+                )?;
+            }
             if tag_bits > 128 {
                 return Err(CkRv::MECHANISM_PARAM_INVALID);
             }
@@ -523,11 +530,13 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
             if !(7..=13).contains(&nonce_len) || !matches!(mac_len, 4 | 6 | 8 | 10 | 12 | 14 | 16) {
                 return Err(CkRv::MECHANISM_PARAM_INVALID);
             }
-            generating_prefix_len(
-                outer.nonceGenerator as u64,
-                outer.ulNonceFixedBits as u64,
-                nonce_len,
-            )?;
+            if direction == MessageParameterDirection::Encrypt {
+                generating_prefix_len(
+                    outer.nonceGenerator as u64,
+                    outer.ulNonceFixedBits as u64,
+                    nonce_len,
+                )?;
+            }
             validate_message_caller_ranges(
                 memory,
                 p_parameter,

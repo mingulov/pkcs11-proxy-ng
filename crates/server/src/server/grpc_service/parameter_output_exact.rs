@@ -22,6 +22,7 @@ use super::super::context_manager::{
     ClientContextId, MessageOperation, MessageOperationTransition,
 };
 use super::super::handle_map::VirtualHandle;
+use super::message_crypto::check_generator;
 use super::message_crypto::classic::{
     accept_classic_parameter, check_parameter_spec, parameter_acknowledgement,
 };
@@ -170,7 +171,7 @@ pub(super) async fn parameter_output_exact(
                     return Ok(Err(rv));
                 }
                 use pkcs11_proxy_ng_proto::convert::authenticated::{
-                    decode_parameters, legacy_parameter_supported,
+                    decode_wrap_parameters, legacy_parameter_supported,
                 };
                 let typed = match req.authenticated_parameters.as_ref() {
                     Some(envelope) => {
@@ -180,7 +181,7 @@ pub(super) async fn parameter_output_exact(
                         {
                             return Ok(Err(CkRv::MECHANISM_PARAM_INVALID));
                         }
-                        match decode_parameters(p.mechanism.mechanism(), envelope) {
+                        match decode_wrap_parameters(p.mechanism.mechanism(), envelope) {
                             Ok(parameter) => Some(parameter),
                             Err(rv) => return Ok(Err(rv)),
                         }
@@ -398,6 +399,7 @@ pub(super) async fn parameter_output_exact(
                 // still fails `validate_structured_shape` with MPI).
                 (shape, Some(parameter)) => {
                     if parameter.validate_structured_shape(shape).is_err()
+                        || check_generator(operation_kind, Some(parameter)).is_err()
                         || req.mechanism.is_some()
                         || !param_out_spec.buffer_present
                         || param_out_spec.buffer_len == 0

@@ -219,7 +219,11 @@ impl MessageInitMechanism {
             if null.is_some() { native.is_null() } else { std::ptr::eq(native, buffer.as_ptr()) }
         };
         let prefix_unchanged = |output: &[u8], input: &[u8], fixed_bits: u64, generator: u64| {
-            if generator == cryptoki_sys::CKG_NO_GENERATE as u64 {
+            // Fixed bits beyond the buffer: only possible when decrypting,
+            // where the provider ignores them and generates nothing.
+            if generator == cryptoki_sys::CKG_NO_GENERATE as u64
+                || fixed_bits.div_ceil(8) > input.len() as u64
+            {
                 return output == input;
             }
             let bytes = (fixed_bits / 8) as usize;
@@ -4635,6 +4639,32 @@ mod tests {
             );
         }
         assert_eq!(RAW_CBC_CALLS.load(Ordering::SeqCst), 0);
+    }
+
+    /// Decryption ignores the fixed bits, so they can be more than the IV has. The
+    /// whole IV must then stay as it was.
+    #[test]
+    fn fixed_bits_beyond_the_iv_protect_the_whole_iv() {
+        let mechanism = CkMechanism { mechanism_type: CkMechanismType::AES_GCM, params: None };
+        for iv_fixed_bits in [97, 128, cryptoki_sys::CK_ULONG::MAX as u64] {
+            let parameter = MessageParameter::GcmMessage(GcmMessageParams {
+                iv: vec![0x11; 12],
+                iv_null_len: None,
+                iv_fixed_bits,
+                iv_generator: 99,
+                tag: vec![0x22; 16],
+                tag_null_len: None,
+                tag_bits: 128,
+            });
+            let mut native = build_message_init_mechanism(
+                &validated_mechanism_for_tests(&mechanism),
+                &parameter,
+            )
+            .unwrap();
+            assert_eq!(native.validate_authenticated_inputs(&parameter), Ok(()));
+            native._buffers[0][11] ^= 1;
+            assert_eq!(native.validate_authenticated_inputs(&parameter), Err(CkRv::DEVICE_ERROR));
+        }
     }
 
     /// Row-6 retained-envelope gate (C3M.6 order item 6): the GCM and CCM

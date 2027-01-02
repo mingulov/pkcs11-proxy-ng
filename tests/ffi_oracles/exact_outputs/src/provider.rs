@@ -155,7 +155,8 @@ unsafe extern "C" fn wrap(
 /// # Safety
 ///
 /// A non-null `pointer` must be readable for `length` bytes. For `CKM_CHACHA20` these
-/// must be a `CK_CHACHA20_PARAMS` with a counter of 4 and a nonce of 12 bytes.
+/// must be a `CK_CHACHA20_PARAMS` with a counter of 4 and a nonce of 12 bytes. Of a
+/// `CK_GCM_MESSAGE_PARAMS` only the fixed bits and the generator are recorded.
 unsafe fn record_parameter(pointer: CK_VOID_PTR, length: CK_ULONG) {
     let observation = &mut STATE.lock().unwrap().1;
     observation.parameter_present = u32::from(!pointer.is_null());
@@ -173,6 +174,12 @@ unsafe fn record_parameter(pointer: CK_VOID_PTR, length: CK_ULONG) {
             bytes.as_mut_ptr().copy_from_nonoverlapping(parameter.pBlockCounter, 4);
             bytes.as_mut_ptr().add(4).copy_from_nonoverlapping(parameter.pNonce, 12);
         }
+    } else if MECHANISM.load(Ordering::SeqCst) == CKM_AES_GCM as u64
+        && length as usize == std::mem::size_of::<CK_GCM_MESSAGE_PARAMS>()
+    {
+        let parameter = unsafe { pointer.cast::<CK_GCM_MESSAGE_PARAMS>().read_unaligned() };
+        bytes[..8].copy_from_slice(&(parameter.ulIvFixedBits as u64).to_le_bytes());
+        bytes[8..].copy_from_slice(&(parameter.ivGenerator as u64).to_le_bytes());
     } else {
         let len = bytes.len().min(length as usize);
         unsafe { bytes.as_mut_ptr().copy_from_nonoverlapping(pointer.cast(), len) };

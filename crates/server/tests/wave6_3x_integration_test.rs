@@ -68,6 +68,102 @@ async fn structured_init_translates_32_byte_caller_envelope_to_48_byte_native_pr
     assert_eq!(provider_spec.value, None);
 }
 
+/// Decryption ignores the generator and the fixed bits, so the daemon forwards any value.
+/// For encryption it refuses what does not fit the IV, also from a client without checks.
+#[tokio::test]
+async fn only_encryption_refuses_a_bad_generator_or_fixed_bits() {
+    const MPI: CkRv = CkRv::MECHANISM_PARAM_INVALID;
+    let mechanism = CkMechanism { mechanism_type: CkMechanismType::AES_GCM, params: None };
+    let backend = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![mechanism.mechanism_type]));
+    let (endpoint, _shutdown) = mock_daemon(backend.clone()).await;
+    let mut client = init_client(&endpoint).await;
+    let (session, key) = setup_session_with_key(&mut client).await;
+    let parameter = MessageParameter::GcmMessage(GcmMessageParams {
+        iv: vec![0x11; 12],
+        iv_null_len: None,
+        iv_fixed_bits: 97,
+        iv_generator: 99,
+        tag: vec![0; 16],
+        tag_null_len: None,
+        tag_bits: 128,
+    });
+    let (parameter, empty) = (Some(&parameter), CkInBuf::Bytes(&[]));
+    let envelope = CkParameterRoundtripSpec { buffer_present: true, buffer_len: 48, value: None };
+    let none = CkParameterRoundtripSpec { buffer_present: false, buffer_len: 0, value: None };
+    let shape = MessageParameterShape::Gcm;
+    let output =
+        CkOutputBufferSpec { buffer_present: true, buffer_len: 8, length_pointer_null: false };
+
+    let refused =
+        client.message_encrypt_init_contract(session, &mechanism, parameter, key, &envelope, shape);
+    assert_eq!(refused.await.unwrap_err().ck_rv, MPI);
+    client
+        .message_encrypt_init_contract(session, &mechanism, None, key, &none, shape)
+        .await
+        .unwrap();
+    let refused = client.encrypt_message_begin_contract(session, &envelope, None, parameter, empty);
+    assert_eq!(refused.await.unwrap_err().ck_rv, MPI);
+    client
+        .message_decrypt_init_contract(session, &mechanism, parameter, key, &envelope, shape)
+        .await
+        .unwrap();
+    assert_eq!(backend.last_message_init_contract().unwrap().0, *parameter.unwrap());
+
+    let calls = backend.message_parameter_call_count();
+    for (function, expected) in [
+        (ParameterOutputFunction::EncryptMessage, MPI),
+        (ParameterOutputFunction::EncryptMessageNext, MPI),
+        (ParameterOutputFunction::DecryptMessage, CkRv::OK),
+        (ParameterOutputFunction::DecryptMessageNext, CkRv::OK),
+    ] {
+        let decoded = client.parameter_output_exact_contract(
+            session,
+            function,
+            &output,
+            empty,
+            empty,
+            &[],
+            &envelope,
+            0,
+            None,
+            0,
+            0,
+            parameter,
+        );
+        let rv = decoded.await.map_or_else(|error| error.ck_rv, |decoded| decoded.0.ck_rv);
+        assert_eq!(rv, expected, "{function:?}");
+    }
+    assert_eq!(backend.message_parameter_call_count(), calls + 2);
+    client
+        .decrypt_message_begin_contract(session, &envelope, None, parameter, empty)
+        .await
+        .unwrap();
+    assert_eq!(backend.last_message_parameter_call().as_ref(), parameter);
+
+    let refused =
+        client.wrap_key_authenticated_typed(session, &mechanism, parameter, key, key, empty).await;
+    assert_eq!(refused.unwrap_err(), MPI);
+    let refused = client
+        .wrap_key_authenticated_exact_typed(
+            session, &mechanism, parameter, key, key, empty, &output,
+        )
+        .await;
+    assert_eq!(refused.map_or_else(|rv| rv, |(output, _)| output.ck_rv), MPI);
+    assert!(backend.wrap_observations().is_empty());
+    client
+        .unwrap_key_authenticated_typed(
+            session,
+            &mechanism,
+            parameter,
+            key,
+            CkInBuf::Bytes(&[1; 8]),
+            Some(&[]),
+            empty,
+        )
+        .await
+        .unwrap();
+}
+
 /// Open a session and create an object to get a valid key handle.
 async fn setup_session_with_key(client: &mut Pkcs11Client) -> (CkSessionHandle, CkObjectHandle) {
     let slots = client.get_slot_list(false).await.unwrap();

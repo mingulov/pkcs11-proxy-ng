@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   3.2 function list. Before, most of them returned `CKR_FUNCTION_NOT_SUPPORTED`.
 - The message init calls wait for a concurrent `C_CloseSession` of their session, as all
   other calls do.
+- Message decryption and `C_UnwrapKeyAuthenticated` with GCM or CCM accept any generator
+  and any number of fixed bits, as PKCS#11 ignores both there. Before, values that make no
+  sense for encryption were refused with `CKR_MECHANISM_PARAM_INVALID`. Shim and daemon
+  must both have this version.
 - Mechanisms of the PKCS#11 3.3 working draft work with their parameters: `CKM_KMAC128`,
   `CKM_KMAC256`, `CKM_IKE2_PRF_MULTI_KEY_DERIVE`, `CKM_IKE2_PRF_RESUME_DERIVE`,
   `CKM_ML_DSA_EXTERNAL_MU_GEN` and `CKM_ML_DSA_EXTERNAL_MU`. Shim and daemon must both

@@ -138,6 +138,19 @@ fn message_parameter_has_null_positive(parameter: &MessageParameter) -> bool {
     }
 }
 
+/// Only encryption uses the generator and the fixed bits of an IV or nonce.
+pub(super) fn check_generator(
+    operation: ServerMessageOperation,
+    parameter: Option<&MessageParameter>,
+) -> CkResult<()> {
+    match parameter {
+        Some(parameter) if operation == ServerMessageOperation::Encrypt => {
+            parameter.validate_generator()
+        }
+        _ => Ok(()),
+    }
+}
+
 fn native_message_parameter_len(parameter: &MessageParameter) -> u64 {
     match parameter {
         MessageParameter::GcmMessage(_) => {
@@ -411,6 +424,10 @@ async fn execute_message_begin(
         Ok(contract) => contract,
         Err(error) => return Ok(message_begin_error(error)),
     };
+    let parameter = contract.as_ref().and_then(|contract| contract.parameter.as_ref());
+    if let Err(error) = check_generator(operation_kind, parameter) {
+        return Ok(message_begin_error(error));
+    }
     let classic = match accept_classic_parameter(
         ctx,
         &ctx_id,
@@ -597,15 +614,18 @@ async fn message_encrypt_init_with_timeout(
             }
         };
 
-        let contract = match validate_message_init_contract(
-            ctx,
-            &registry,
-            mechanism_type,
-            mechanism_had_params,
-            wire_shape,
-            wire_spec.as_ref(),
-            init_param.as_ref(),
-        ) {
+        let contract = match check_generator(ServerMessageOperation::Encrypt, init_param.as_ref())
+            .and_then(|()| {
+                validate_message_init_contract(
+                    ctx,
+                    &registry,
+                    mechanism_type,
+                    mechanism_had_params,
+                    wire_shape,
+                    wire_spec.as_ref(),
+                    init_param.as_ref(),
+                )
+            }) {
             Ok(contract) => contract,
             Err(rv) => {
                 return Ok(Response::new(pkcs11_proxy_ng_proto::MessageEncryptInitResponse {

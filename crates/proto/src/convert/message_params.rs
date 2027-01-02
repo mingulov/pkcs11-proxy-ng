@@ -146,24 +146,29 @@ fn pointer_extent(bytes: &[u8], null_len: Option<u64>) -> Result<u64, pkcs11_pro
     pointer_extent_len(bytes.len(), null_len)
 }
 
-fn validate_generator(generator: u64) -> Result<(), pkcs11_proxy_ng_types::CkRv> {
-    if generator <= 4 { Ok(()) } else { Err(pkcs11_proxy_ng_types::CkRv::MECHANISM_PARAM_INVALID) }
+fn validate_generator(
+    generator: u64,
+    fixed_bits: u64,
+    extent: u64,
+) -> Result<(), pkcs11_proxy_ng_types::CkRv> {
+    if generator <= 4 && fixed_bits.div_ceil(8) <= extent {
+        Ok(())
+    } else {
+        Err(pkcs11_proxy_ng_types::CkRv::MECHANISM_PARAM_INVALID)
+    }
 }
 
 fn validate_gcm_fields(
     iv_len: usize,
     iv_null_len: Option<u64>,
-    iv_fixed_bits: u64,
-    iv_generator: u64,
     tag_len: usize,
     tag_null_len: Option<u64>,
     tag_bits: u64,
 ) -> Result<(), pkcs11_proxy_ng_types::CkRv> {
-    let iv_extent = pointer_extent_len(iv_len, iv_null_len)?;
-    if iv_fixed_bits.div_ceil(8) > iv_extent || tag_bits > 128 {
+    pointer_extent_len(iv_len, iv_null_len)?;
+    if tag_bits > 128 {
         return Err(pkcs11_proxy_ng_types::CkRv::MECHANISM_PARAM_INVALID);
     }
-    validate_generator(iv_generator)?;
     if pointer_extent_len(tag_len, tag_null_len)? == tag_bits.div_ceil(8) {
         Ok(())
     } else {
@@ -171,26 +176,17 @@ fn validate_gcm_fields(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn validate_ccm_fields(
     nonce_len: usize,
     nonce_null_len: Option<u64>,
-    nonce_fixed_bits: u64,
-    nonce_generator: u64,
     mac_len_bytes: usize,
     mac_null_len: Option<u64>,
     mac_len: u64,
 ) -> Result<(), pkcs11_proxy_ng_types::CkRv> {
     let nonce_extent = pointer_extent_len(nonce_len, nonce_null_len)?;
-    if !(7..=13).contains(&nonce_extent) {
+    if !(7..=13).contains(&nonce_extent) || !matches!(mac_len, 4 | 6 | 8 | 10 | 12 | 14 | 16) {
         return Err(pkcs11_proxy_ng_types::CkRv::MECHANISM_PARAM_INVALID);
     }
-    let nonce_bits =
-        nonce_extent.checked_mul(8).ok_or(pkcs11_proxy_ng_types::CkRv::MECHANISM_PARAM_INVALID)?;
-    if nonce_fixed_bits > nonce_bits || !matches!(mac_len, 4 | 6 | 8 | 10 | 12 | 14 | 16) {
-        return Err(pkcs11_proxy_ng_types::CkRv::MECHANISM_PARAM_INVALID);
-    }
-    validate_generator(nonce_generator)?;
     if pointer_extent_len(mac_len_bytes, mac_null_len)? == mac_len {
         Ok(())
     } else {
@@ -220,8 +216,6 @@ impl GcmMessageParams {
         validate_gcm_fields(
             self.iv.len(),
             self.iv_null_len,
-            self.iv_fixed_bits,
-            self.iv_generator,
             self.tag.len(),
             self.tag_null_len,
             self.tag_bits,
@@ -247,8 +241,6 @@ impl CcmMessageParams {
         validate_ccm_fields(
             self.nonce.len(),
             self.nonce_null_len,
-            self.nonce_fixed_bits,
-            self.nonce_generator,
             self.mac.len(),
             self.mac_null_len,
             self.mac_len,
@@ -347,6 +339,24 @@ impl MessageParameter {
             Self::GcmMessage(params) => params.validate_structured(),
             Self::CcmMessage(params) => params.validate_structured(),
             Self::SalaChacha(params) => params.validate_structured(),
+        }
+    }
+
+    /// Validate the generator and the fixed bits of an IV or nonce. Call this
+    /// only for encryption: PKCS#11 ignores both fields when decrypting.
+    pub fn validate_generator(&self) -> Result<(), pkcs11_proxy_ng_types::CkRv> {
+        match self {
+            Self::GcmMessage(p) => validate_generator(
+                p.iv_generator,
+                p.iv_fixed_bits,
+                pointer_extent(&p.iv, p.iv_null_len)?,
+            ),
+            Self::CcmMessage(p) => validate_generator(
+                p.nonce_generator,
+                p.nonce_fixed_bits,
+                pointer_extent(&p.nonce, p.nonce_null_len)?,
+            ),
+            Self::SalaChacha(_) | Self::Raw(_) => Ok(()),
         }
     }
 
@@ -685,23 +695,13 @@ fn validate_structured_wire_params(
         }
         v1_proto::message_parameter::Params::GcmMessageParams(p) => {
             check_wire_version(version)?;
-            validate_gcm_fields(
-                p.iv.len(),
-                p.iv_null_len,
-                p.iv_fixed_bits,
-                p.iv_generator,
-                p.tag.len(),
-                p.tag_null_len,
-                p.tag_bits,
-            )
+            validate_gcm_fields(p.iv.len(), p.iv_null_len, p.tag.len(), p.tag_null_len, p.tag_bits)
         }
         v1_proto::message_parameter::Params::CcmMessageParams(p) => {
             check_wire_version(version)?;
             validate_ccm_fields(
                 p.nonce.len(),
                 p.nonce_null_len,
-                p.nonce_fixed_bits,
-                p.nonce_generator,
                 p.mac.len(),
                 p.mac_null_len,
                 p.mac_len,
@@ -1201,6 +1201,48 @@ mod tests {
         assert!(MessageParameter::try_from(&valid).is_ok());
         assert!(MessageParameter::try_from(&bytes_form).is_ok());
         assert!(MessageParameter::try_from(&invalid).is_err());
+    }
+
+    #[test]
+    fn only_encryption_checks_the_generator_and_the_fixed_bits() {
+        let gcm = |iv_generator, iv_fixed_bits| {
+            MessageParameter::GcmMessage(GcmMessageParams {
+                iv: vec![0x11; 12],
+                iv_null_len: None,
+                iv_fixed_bits,
+                iv_generator,
+                tag: vec![0x22; 16],
+                tag_null_len: None,
+                tag_bits: 128,
+            })
+        };
+        let ccm = |nonce_generator, nonce_fixed_bits| {
+            MessageParameter::CcmMessage(CcmMessageParams {
+                data_len: 5,
+                nonce: vec![0x11; 12],
+                nonce_null_len: None,
+                nonce_fixed_bits,
+                nonce_generator,
+                mac: vec![0x22; 16],
+                mac_null_len: None,
+                mac_len: 16,
+            })
+        };
+        for (generator, fixed_bits, encrypts) in
+            [(4, 96, true), (4, 97, false), (5, 96, false), (u64::MAX, u64::MAX, false)]
+        {
+            for parameter in [gcm(generator, fixed_bits), ccm(generator, fixed_bits)] {
+                let wire = v1_proto::MessageParameter::from(&parameter);
+                assert_eq!(validate_structured_wire_parameter(&wire), Ok(()));
+                assert_eq!(MessageParameter::try_from(&wire), Ok(parameter.clone()));
+                let expected = if encrypts {
+                    Ok(())
+                } else {
+                    Err(pkcs11_proxy_ng_types::CkRv::MECHANISM_PARAM_INVALID)
+                };
+                assert_eq!(parameter.validate_generator(), expected);
+            }
+        }
     }
 
     #[test]

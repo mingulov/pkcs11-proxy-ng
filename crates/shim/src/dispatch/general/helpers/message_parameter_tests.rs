@@ -1248,6 +1248,57 @@ fn invalid_structured_scalars_reject_poison_pointers_before_reading() {
 }
 
 #[test]
+fn decrypt_forwards_the_generator_and_fixed_bits_that_it_ignores() {
+    use MessageParameterDirection::{Decrypt, Encrypt};
+    let (mut iv, mut tag) = ([0x11_u8; 12], [0x22_u8; 16]);
+    let (generator, fixed_bits) = (99 as CK_GENERATOR_FUNCTION, CK_ULONG::MAX);
+    let gcm = CK_GCM_MESSAGE_PARAMS {
+        pIv: iv.as_mut_ptr(),
+        ulIvLen: 12,
+        ulIvFixedBits: fixed_bits,
+        ivGenerator: generator,
+        pTag: tag.as_mut_ptr(),
+        ulTagBits: 128,
+    };
+    let ccm = CK_CCM_MESSAGE_PARAMS {
+        ulDataLen: 5,
+        pNonce: iv.as_mut_ptr(),
+        ulNonceLen: 12,
+        ulNonceFixedBits: fixed_bits,
+        nonceGenerator: generator,
+        pMAC: tag.as_mut_ptr(),
+        ulMACLen: 16,
+    };
+    let read = |shape, direction, stage| {
+        let (pointer, len): (*const std::ffi::c_void, _) = match shape {
+            MessageParameterShape::Gcm => ((&raw const gcm).cast(), std::mem::size_of_val(&gcm)),
+            _ => ((&raw const ccm).cast(), std::mem::size_of_val(&ccm)),
+        };
+        unsafe {
+            read_message_parameter_for_shape(pointer, len as CK_ULONG, shape, direction, stage)
+        }
+    };
+    for stage in [
+        MessageParameterStage::Init,
+        MessageParameterStage::OneShot,
+        MessageParameterStage::Begin,
+        MessageParameterStage::Next { final_part: false },
+        MessageParameterStage::Next { final_part: true },
+    ] {
+        for shape in [MessageParameterShape::Gcm, MessageParameterShape::Ccm] {
+            let refused = read(shape, Encrypt, stage);
+            assert_eq!(refused.unwrap_err(), CkRv::MECHANISM_PARAM_INVALID);
+            let (bytes, bits, function) = match read(shape, Decrypt, stage).unwrap().unwrap() {
+                MessageParameter::GcmMessage(p) => (p.iv, p.iv_fixed_bits, p.iv_generator),
+                MessageParameter::CcmMessage(p) => (p.nonce, p.nonce_fixed_bits, p.nonce_generator),
+                _ => unreachable!(),
+            };
+            assert_eq!((bytes, bits, function), (iv.to_vec(), fixed_bits as u64, 99));
+        }
+    }
+}
+
+#[test]
 fn null_gcm_extent_avoids_bit_length_overflow_without_allocating() {
     let gcm = CK_GCM_MESSAGE_PARAMS {
         pIv: std::ptr::null_mut(),

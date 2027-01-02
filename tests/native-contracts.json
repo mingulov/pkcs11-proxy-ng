@@ -194,6 +194,12 @@
           ]
         },
         {
+          "id": "loaded::message_decryption_forwards_an_ignored_generator_and_fixed_bits",
+          "markers": [
+            "native-contract-complete:loaded::message_decryption_forwards_an_ignored_generator_and_fixed_bits"
+          ]
+        },
+        {
           "id": "loaded::exact_auth_wrap_error_effects_use_typed_c2b_outputs",
           "markers": [
             "native-contract-complete:loaded::exact_auth_wrap_error_effects_use_typed_c2b_outputs"

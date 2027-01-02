@@ -676,6 +676,65 @@ async fn message_calls_give_the_provider_the_structure_of_the_classic_call() {
     );
 }
 
+/// PKCS#11 ignores `ivGenerator` and `ulIvFixedBits` when decrypting. Encryption uses
+/// them, so there the proxy still refuses values it cannot interpret.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit built shim and native oracle paths required"]
+async fn message_decryption_forwards_an_ignored_generator_and_fixed_bits() {
+    let _guard = LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let harness = Harness::start().await;
+    let functions = &harness.functions;
+    let mut iv = [0x11_u8; 12];
+    let mut tag = [0x22_u8; 16];
+    for (generator, fixed_bits) in [(99, 0), (CKG_GENERATE_RANDOM, 97), (99, CK_ULONG::MAX)] {
+        let mut parameter = CK_GCM_MESSAGE_PARAMS {
+            pIv: iv.as_mut_ptr(),
+            ulIvLen: 12,
+            ulIvFixedBits: fixed_bits,
+            ivGenerator: generator,
+            pTag: tag.as_mut_ptr(),
+            ulTagBits: 128,
+        };
+        let parameter_len = std::mem::size_of_val(&parameter) as CK_ULONG;
+        let parameter: CK_VOID_PTR = (&raw mut parameter).cast();
+        // One-shot, Begin and Next, as encryption and as decryption.
+        for index in 0..6 {
+            let encrypt = index < 3;
+            let init = if encrypt {
+                functions.C_MessageEncryptInit
+            } else {
+                functions.C_MessageDecryptInit
+            };
+            let mut mechanism = CK_MECHANISM {
+                mechanism: CKM_AES_GCM,
+                pParameter: ptr::null_mut(),
+                ulParameterLen: 0,
+            };
+            let rv = unsafe { init.unwrap()(harness.session, &mut mechanism, harness.key) };
+            assert_eq!(rv, CKR_OK, "init of case {index}");
+            let observe = |functions, session| {
+                harness.scenario(ExactOracleScenario { rv: CKR_OK as u64, ..Default::default() });
+                let rv =
+                    unsafe { message_call(functions, session, index, parameter, parameter_len) };
+                let seen = harness.observation();
+                (rv, seen.calls, seen.parameter_length, seen.parameter_bytes)
+            };
+            let proxied = observe(functions, harness.session);
+            if encrypt {
+                assert_eq!((proxied.0, proxied.1), (CKR_MECHANISM_PARAM_INVALID, 0));
+            } else {
+                let direct = observe(&harness.native, 1);
+                assert_eq!((direct.0, direct.1), (CKR_OK, 1));
+                assert_eq!(proxied, direct, "case {index}, {generator} and {fixed_bits}");
+            }
+        }
+    }
+    harness.shutdown().await;
+    println!(
+        "native-contract-complete:loaded::message_decryption_forwards_an_ignored_generator_and_fixed_bits"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit built shim and native oracle paths required"]
 async fn exact_auth_wrap_error_effects_use_typed_c2b_outputs() {
