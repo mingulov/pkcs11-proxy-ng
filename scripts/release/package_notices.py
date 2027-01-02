@@ -68,10 +68,10 @@ def dependency_archive_entries(archive: Path, name: str, version: str) -> dict[s
                     require(member.size == 0, f"dependency archive directory has content: {member.name}")
                     continue
                 require(member.isfile() and member.size <= 16 * 1024 * 1024 and
-                        relative not in entries and len(entries) < 1000,
+                        relative not in entries and len(entries) < 4000,
                         f"invalid dependency archive member: {member.name}")
                 total += member.size
-                require(total <= 64 * 1024 * 1024, f"dependency archive content too large: {archive}")
+                require(total <= 128 * 1024 * 1024, f"dependency archive content too large: {archive}")
                 reader = package.extractfile(member)
                 require(reader is not None, f"unreadable dependency archive member: {member.name}")
                 data = reader.read(member.size + 1)

@@ -87,6 +87,16 @@ class MaterialTests(unittest.TestCase):
             with self.assertRaises(ReleaseError):
                 verified_dependency_archive("example", "1.0.0", manifest, home, locked, scopes)
 
+    def test_dependency_archive_may_have_as_many_files_as_aws_lc_sys(self):
+        # aws-lc-sys 0.48.0 has 2099 files.
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = Path(temporary) / "big-1.0.0.crate"
+            with tarfile.open(archive, "w:gz") as package:
+                for index in range(2099):
+                    package.addfile(tarfile.TarInfo(f"big-1.0.0/src/{index}.c"))
+            entries = package_notices.dependency_archive_entries(archive, "big", "1.0.0")
+            self.assertEqual(len(entries), 2099)
+
     def test_missing_and_empty_upstream_material_fail(self):
         for entries in ({"src/lib.rs": b"code"}, {"LICENSE": b" \n"}):
             with self.subTest(entries=entries), self.assertRaises(ReleaseError):
