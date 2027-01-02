@@ -778,7 +778,7 @@ async fn message_sign_verify_begin_next_round_trip() {
 }
 
 #[tokio::test]
-async fn sign_begin_empty_contract_rejects_positive_before_backend_and_acks_pointer_class() {
+async fn sign_begin_contract_rejects_bytes_without_their_structure_and_acks_pointer_class() {
     let mechanism = test_mechanism();
     let backend = Arc::new(MockBackend::new(vec![CkSlotId(0)], vec![mechanism.mechanism_type]));
     let (endpoint, _shutdown) = mock_daemon(backend.clone()).await;
@@ -788,19 +788,20 @@ async fn sign_begin_empty_contract_rejects_positive_before_backend_and_acks_poin
     client.message_sign_init(session, Some(&mechanism), key).await.unwrap();
     assert_eq!(backend.message_parameter_call_count(), 0);
 
-    let positive = CkParameterRoundtripSpec { buffer_present: false, buffer_len: 1, value: None };
-    let error = client.sign_message_begin_contract(session, &positive).await.unwrap_err();
+    let bytes = CkParameterRoundtripSpec { buffer_present: true, buffer_len: 1, value: None };
+    let error = client.sign_message_begin_contract(session, &bytes, None).await.unwrap_err();
     assert_eq!(error.origin, pkcs11_proxy_ng_client::MessageCallErrorOrigin::Backend);
     assert_eq!(error.ck_rv, CkRv::MECHANISM_PARAM_INVALID);
     assert_eq!(
         backend.message_parameter_call_count(),
         0,
-        "positive parameter length must be rejected before backend invocation"
+        "the daemon must not call the provider without the caller's parameter"
     );
 
     for buffer_present in [false, true] {
         let empty = CkParameterRoundtripSpec { buffer_present, buffer_len: 0, value: None };
-        let acknowledgement = client.sign_message_begin_contract(session, &empty).await.unwrap();
+        let acknowledgement =
+            client.sign_message_begin_contract(session, &empty, None).await.unwrap();
         assert_eq!(acknowledgement.returned_len, 0);
         assert_eq!(acknowledgement.value, buffer_present.then(Vec::new).map(SecretBytes::new));
     }

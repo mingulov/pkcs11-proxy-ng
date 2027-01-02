@@ -717,24 +717,6 @@ pub(crate) unsafe fn message_parameter_roundtrip_spec(
     })
 }
 
-/// Sign/Verify message parameters are empty-only. Reject a positive length
-/// before touching the caller address, then preserve the two legal zero-length
-/// pointer classes in the shared roundtrip envelope.
-///
-/// # Safety
-///
-/// No caller memory is dereferenced — `p_parameter` is only null-tested
-/// (the shared spec constructor records presence/length without reading).
-pub(crate) unsafe fn empty_message_parameter_roundtrip_spec(
-    p_parameter: *mut ::std::ffi::c_void,
-    ul_parameter_len: CK_ULONG,
-) -> pkcs11_proxy_ng_types::CkResult<pkcs11_proxy_ng_types::CkParameterRoundtripSpec> {
-    if ul_parameter_len > 0 {
-        return Err(CkRv::MECHANISM_PARAM_INVALID);
-    }
-    unsafe { message_parameter_roundtrip_spec(p_parameter, ul_parameter_len) }
-}
-
 pub(crate) fn catch_panics<F>(f: F) -> CK_RV
 where
     F: FnOnce() -> CK_RV + std::panic::UnwindSafe,

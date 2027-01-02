@@ -2176,6 +2176,15 @@ impl Pkcs11Backend for FfiBackend {
         self.ffi_sign_message_next_exact_msg(session, msg_param, data_part, output_spec)
     }
 
+    fn message_call_classic(
+        &self,
+        session: CkSessionHandle,
+        parameter: &ValidatedMechanismParams,
+        call: crate::ClassicMessageCall<'_>,
+    ) -> CkResult<CkOutputBufferResult> {
+        self.ffi_message_call_classic(session, parameter, call)
+    }
+
     // --- BUG-001: Interface version transparency ---
 
     fn get_interface_capabilities(&self) -> InterfaceCapabilities {

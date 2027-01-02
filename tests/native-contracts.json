@@ -182,9 +182,15 @@
           ]
         },
         {
-          "id": "loaded::exported_standard_sign_rejects_nonempty_parameters_before_native_or_memory_access",
+          "id": "loaded::exported_sign_rejects_a_wrong_sized_structure_before_native_or_memory_access",
           "markers": [
-            "native-contract-complete:loaded::exported_standard_sign_rejects_nonempty_parameters_before_native_or_memory_access"
+            "native-contract-complete:loaded::exported_sign_rejects_a_wrong_sized_structure_before_native_or_memory_access"
+          ]
+        },
+        {
+          "id": "loaded::message_calls_give_the_provider_the_structure_of_the_classic_call",
+          "markers": [
+            "native-contract-complete:loaded::message_calls_give_the_provider_the_structure_of_the_classic_call"
           ]
         },
         {

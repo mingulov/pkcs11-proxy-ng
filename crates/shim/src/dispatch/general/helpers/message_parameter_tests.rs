@@ -3,8 +3,7 @@
 #![allow(clippy::unnecessary_cast)]
 use super::{
     MessageCallMemory, MessageParameterCall, MessageParameterDirection, MessageParameterStage,
-    empty_message_parameter_roundtrip_spec, message_parameter_roundtrip_spec,
-    read_message_parameter_call_for_shape_with_memory,
+    message_parameter_roundtrip_spec, read_message_parameter_call_for_shape_with_memory,
     write_exact_message_output as commit_exact_effects,
 };
 use cryptoki_sys::*;
@@ -213,27 +212,35 @@ unsafe fn read_message_parameter_for_shape(
 }
 
 #[test]
-fn empty_sign_verify_parameter_classes_are_preserved_and_positive_is_rejected_without_read() {
-    let null_zero =
-        unsafe { empty_message_parameter_roundtrip_spec(std::ptr::null_mut(), 0) }.unwrap();
-    assert!(!null_zero.buffer_present);
-    assert_eq!(null_zero.buffer_len, 0);
+fn a_parameter_without_bytes_keeps_its_pointer_class_and_is_never_read() {
+    let poison = std::ptr::without_provenance_mut::<std::ffi::c_void>(1);
+    for (pointer, len) in [(std::ptr::null_mut(), 0), (poison, 0), (std::ptr::null_mut(), 1)] {
+        let spec = unsafe { message_parameter_roundtrip_spec(pointer, len) }.unwrap();
+        assert_eq!(spec.buffer_present, !pointer.is_null());
+        assert_eq!(spec.buffer_len, len as u64);
+        let call = read_classic(pointer, len, 1).unwrap();
+        assert!(call.mechanism().is_none() && call.parameter().is_none());
+    }
+    // A daemon that does not know the field for the structure: refused unread.
+    assert_eq!(read_classic(poison, 8, 0).err(), Some(CkRv::MECHANISM_PARAM_INVALID));
+}
 
-    let nonnull_zero = unsafe {
-        empty_message_parameter_roundtrip_spec(
-            std::ptr::NonNull::<u8>::dangling().as_ptr().cast(),
-            0,
+fn read_classic(
+    parameter: *const std::ffi::c_void,
+    len: CK_ULONG,
+    transport_version: u32,
+) -> CkResult<MessageParameterCall> {
+    unsafe {
+        read_message_parameter_call_for_shape_with_memory(
+            parameter,
+            len,
+            MessageParameterShape::Classic { mechanism: CKM_AES_CTR as u64 },
+            MessageParameterDirection::Encrypt,
+            MessageParameterStage::OneShot,
+            MessageCallMemory::none(),
+            transport_version,
         )
     }
-    .unwrap();
-    assert!(nonnull_zero.buffer_present);
-    assert_eq!(nonnull_zero.buffer_len, 0);
-
-    let poison = std::ptr::without_provenance_mut::<std::ffi::c_void>(1);
-    assert_eq!(
-        unsafe { empty_message_parameter_roundtrip_spec(poison, 1) },
-        Err(CkRv::MECHANISM_PARAM_INVALID),
-    );
 }
 
 #[test]

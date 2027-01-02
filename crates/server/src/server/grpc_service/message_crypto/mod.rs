@@ -22,13 +22,17 @@
 //! promise complete provider fidelity or backend-operation
 //! termination on local rejection.
 
+pub(super) mod classic;
+
 use pkcs11_proxy_ng_proto::convert::message_effects::ParameterEffectCallMode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::OwnedMutexGuard;
 use tonic::{Request, Response, Status};
 use tracing::{info, warn};
 
+use pkcs11_proxy_ng_backend::{ClassicMessageCall, Pkcs11Backend};
 use pkcs11_proxy_ng_proto::convert::message_params::{
     MessageParameter, MessageParameterShape, validate_structured_wire_parameter,
 };
@@ -43,7 +47,8 @@ use pkcs11_proxy_ng_types::shape_descriptors::Operation;
 use pkcs11_proxy_ng_types::*;
 
 use super::super::context_manager::{
-    ClientContextId, MessageOperation as ServerMessageOperation, MessageOperationTransition,
+    ClientContextId, MessageOperation as ServerMessageOperation, MessageOperationState,
+    MessageOperationTransition,
 };
 use super::super::handle_map::VirtualHandle;
 use super::authorization::mechanism_permitted;
@@ -62,6 +67,9 @@ use super::service_utils::{
 // ---------------------------------------------------------------------------
 
 use crate::server::grpc_service::HandlerContext;
+use classic::{
+    accept_classic_parameter, call_without_output, check_parameter_spec, parameter_acknowledgement,
+};
 
 async fn execute_empty_legacy_message_output<F>(
     mut transition: MessageOperationTransition,
@@ -147,41 +155,6 @@ fn native_message_parameter_len(parameter: &MessageParameter) -> u64 {
     }
 }
 
-/// Issue #89: an init with the parameter structure of the classic call. The
-/// typed mechanism carries it; the normal transport validation, handle
-/// translation and sanitizing follow. Only for shapes that have neither a
-/// message structure nor a plain byte form.
-fn validate_classic_init_contract(
-    registry: &MechanismRegistry,
-    mechanism_type: CkMechanismType,
-    wire_shape: Option<i32>,
-    wire_spec: Option<&pkcs11_proxy_ng_proto::ParameterRoundtripSpec>,
-    init_param: Option<&MessageParameter>,
-) -> CkResult<MessageInitContract> {
-    let shape_name = registry.param_shape(mechanism_type.0);
-    let unmodeled = MessageParameterShape::Unmodeled;
-    let (Some(wire_shape), Some(spec), None) = (wire_shape, wire_spec, init_param) else {
-        return Err(CkRv::MECHANISM_PARAM_INVALID);
-    };
-    if MessageParameterShape::try_from_proto_i32(wire_shape)? != unmodeled
-        || MessageParameterShape::from_registry_name(shape_name) != unmodeled
-        || shape_name.is_none()
-        || pkcs11_proxy_ng_types::shape_descriptors::message_opaque_admits_shape(shape_name)
-        || spec.value.is_some()
-        || !spec.buffer_present
-        || spec.buffer_len == 0
-    {
-        return Err(CkRv::MECHANISM_PARAM_INVALID);
-    }
-    let caller_spec =
-        CkParameterRoundtripSpec { buffer_present: true, buffer_len: spec.buffer_len, value: None };
-    Ok(MessageInitContract {
-        shape: MessageParameterShape::Classic,
-        provider_spec: caller_spec.clone(),
-        caller_spec,
-    })
-}
-
 fn validate_message_init_contract(
     ctx: &HandlerContext,
     registry: &MechanismRegistry,
@@ -191,37 +164,32 @@ fn validate_message_init_contract(
     wire_spec: Option<&pkcs11_proxy_ng_proto::ParameterRoundtripSpec>,
     init_param: Option<&MessageParameter>,
 ) -> CkResult<Option<MessageInitContract>> {
-    if mechanism_had_params {
-        return validate_classic_init_contract(
-            registry,
-            mechanism_type,
-            wire_shape,
-            wire_spec,
-            init_param,
-        )
-        .map(Some);
-    }
-    let uses_contract = wire_shape.is_some() || wire_spec.is_some() || init_param.is_some();
+    let uses_contract =
+        mechanism_had_params || wire_shape.is_some() || wire_spec.is_some() || init_param.is_some();
     if !uses_contract {
         return Ok(None);
     }
-    let requested_shape = MessageParameterShape::try_from_proto_i32(
-        wire_shape.ok_or(CkRv::MECHANISM_PARAM_INVALID)?,
-    )?;
     // R13: `registry` is the request's single snapshot (acquired by the
     // caller — W1-C3-26 poison failure surfaces there as DEVICE_ERROR).
-    let derived_shape =
-        MessageParameterShape::from_registry_name(registry.param_shape(mechanism_type.0));
-    if requested_shape != derived_shape {
+    let derived_shape = MessageParameterShape::for_encryption(registry, mechanism_type.0);
+    if wire_shape != Some(derived_shape.to_proto_i32()) {
+        return Err(CkRv::MECHANISM_PARAM_INVALID);
+    }
+    // Issue #89: only the structure of the classic call travels in the
+    // mechanism. The normal transport validation, handle translation and
+    // sanitizing of an init follow.
+    if mechanism_had_params
+        && (init_param.is_some() || !matches!(derived_shape, MessageParameterShape::Classic { .. }))
+    {
         return Err(CkRv::MECHANISM_PARAM_INVALID);
     }
     // Issue #37 (daemon-side backstop): an Unmodeled init for a
     // non-admissible registry shape must never reach the provider — a
     // materialized struct image embeds client addresses that segfault
     // the daemon. The shim refuses first; this closes a
-    // compromised-shim path with clean MPI. Fail fast even for empty
-    // params: an install that can never complete must never start
-    // (transitively closes Begin/Next/OneShot follow-ups).
+    // compromised-shim path with clean MPI. A mechanism without a bound
+    // shape is refused even with empty params: an install that can never
+    // complete must never start.
     if derived_shape == MessageParameterShape::Unmodeled
         && !pkcs11_proxy_ng_types::shape_descriptors::message_opaque_admits_mechanism(
             registry,
@@ -254,12 +222,7 @@ fn validate_message_init_contract(
             value: None,
         }
     } else {
-        if caller_spec.buffer_present && caller_spec.buffer_len > 0 {
-            return Err(CkRv::MECHANISM_PARAM_INVALID);
-        }
-        if ctx.sanitize_inputs && !caller_spec.buffer_present && caller_spec.buffer_len > 0 {
-            return Err(CkRv::ARGUMENTS_BAD);
-        }
+        check_parameter_spec(&caller_spec, mechanism_had_params, ctx.sanitize_inputs)?;
         caller_spec.clone()
     };
     Ok(Some(MessageInitContract { shape: derived_shape, caller_spec, provider_spec }))
@@ -277,33 +240,66 @@ fn parameter_result_matches_spec(
 fn parameter_ack(
     spec: &CkParameterRoundtripSpec,
 ) -> pkcs11_proxy_ng_proto::ParameterRoundtripResult {
-    (&CkParameterRoundtripResult {
-        ck_rv: CkRv::OK,
-        returned_len: spec.buffer_len,
-        value: spec.buffer_present.then(Vec::new).map(SecretBytes::new),
-    })
-        .into()
+    (&parameter_acknowledgement(CkRv::OK, spec)).into()
 }
 
-fn validate_empty_message_parameter_contract(
+/// The parameter of a Sign or Verify call: none, or the structure of the classic call.
+fn validate_sign_parameter_contract(
     legacy_parameter: &[u8],
     wire_spec: Option<&pkcs11_proxy_ng_proto::ParameterRoundtripSpec>,
+    has_classic: bool,
+    sanitize_inputs: bool,
 ) -> CkResult<Option<CkParameterRoundtripSpec>> {
     if !legacy_parameter.is_empty() {
         return Err(CkRv::MECHANISM_PARAM_INVALID);
     }
     let Some(wire_spec) = wire_spec else {
-        return Ok(None);
+        return if has_classic { Err(CkRv::MECHANISM_PARAM_INVALID) } else { Ok(None) };
     };
     let spec = CkParameterRoundtripSpec {
         buffer_present: wire_spec.buffer_present,
         buffer_len: wire_spec.buffer_len,
         value: wire_spec.value.clone().map(SecretBytes::new),
     };
-    if spec.buffer_len > 0 || spec.value.is_some() {
-        return Err(CkRv::MECHANISM_PARAM_INVALID);
-    }
+    check_parameter_spec(&spec, has_classic, sanitize_inputs)?;
     Ok(Some(spec))
+}
+
+/// Run a Sign or Verify call without output, settle the operation and acknowledge
+/// the parameter. Returns the two fields of the response.
+async fn run_sign_call_without_output(
+    ctx: &HandlerContext,
+    operation: OwnedMutexGuard<MessageOperationState>,
+    installed_shape: MessageParameterShape,
+    spec: CkParameterRoundtripSpec,
+    call: impl FnOnce(
+        &dyn Pkcs11Backend,
+        &CkParameterRoundtripSpec,
+    ) -> CkResult<CkParameterRoundtripResult>
+    + Send
+    + 'static,
+) -> Result<(u64, Option<pkcs11_proxy_ng_proto::ParameterRoundtripResult>), Status> {
+    let backend = Arc::clone(&ctx.backend);
+    let mut transition = MessageOperationTransition::begin(operation);
+    let response_spec = spec.clone();
+    let result = spawn_backend(move || {
+        transition.mark_started();
+        let outcome = match call(&*backend, &spec) {
+            Ok(ack) if parameter_result_matches_spec(&ack, &spec) => Ok(()),
+            Ok(_) => {
+                transition.settle_ambiguous();
+                return Err(CkRv::DEVICE_ERROR);
+            }
+            Err(error) => Err(error),
+        };
+        transition.settle(&outcome, Some(installed_shape));
+        outcome
+    })
+    .await?;
+    Ok(match result {
+        Ok(()) => (CkRv::OK.0, Some(parameter_ack(&response_spec))),
+        Err(error) => (error.0, None),
+    })
 }
 
 struct MessageBeginContract {
@@ -331,11 +327,12 @@ fn validate_message_begin_contract(
     legacy_parameter: &[u8],
     wire_spec: Option<&pkcs11_proxy_ng_proto::ParameterRoundtripSpec>,
     wire_parameter: Option<&pkcs11_proxy_ng_proto::MessageParameter>,
+    has_classic: bool,
 ) -> CkResult<Option<MessageBeginContract>> {
-    if !legacy_parameter.is_empty() {
+    if !legacy_parameter.is_empty() || (wire_parameter.is_some() && has_classic) {
         return Err(CkRv::MECHANISM_PARAM_INVALID);
     }
-    if wire_spec.is_none() && wire_parameter.is_none() {
+    if wire_spec.is_none() && wire_parameter.is_none() && !has_classic {
         return Ok(None);
     }
     let wire_spec = wire_spec.ok_or(CkRv::MECHANISM_PARAM_INVALID)?;
@@ -362,12 +359,7 @@ fn validate_message_begin_contract(
             value: None,
         }
     } else {
-        if caller_spec.buffer_present && caller_spec.buffer_len > 0 {
-            return Err(CkRv::MECHANISM_PARAM_INVALID);
-        }
-        if sanitize_inputs && !caller_spec.buffer_present && caller_spec.buffer_len > 0 {
-            return Err(CkRv::ARGUMENTS_BAD);
-        }
+        check_parameter_spec(&caller_spec, has_classic, sanitize_inputs)?;
         caller_spec.clone()
     };
     Ok(Some(MessageBeginContract { caller_spec, provider_spec, parameter }))
@@ -384,6 +376,7 @@ async fn execute_message_begin(
     aad_null_len: Option<u64>,
     wire_spec: Option<pkcs11_proxy_ng_proto::ParameterRoundtripSpec>,
     wire_parameter: Option<pkcs11_proxy_ng_proto::MessageParameter>,
+    wire_classic: Option<pkcs11_proxy_ng_proto::Mechanism>,
 ) -> Result<MessageBeginWireResult, Status> {
     let operation_lock = match ctx
         .context_manager
@@ -412,9 +405,23 @@ async fn execute_message_begin(
             legacy_raw,
             wire_spec.as_ref(),
             wire_parameter.as_ref(),
+            wire_classic.is_some(),
         )
     }) {
         Ok(contract) => contract,
+        Err(error) => return Ok(message_begin_error(error)),
+    };
+    let classic = match accept_classic_parameter(
+        ctx,
+        &ctx_id,
+        virtual_session,
+        session,
+        installed_shape,
+        wire_classic,
+    )
+    .await
+    {
+        Ok(classic) => classic,
         Err(error) => return Ok(message_begin_error(error)),
     };
 
@@ -432,8 +439,20 @@ async fn execute_message_begin(
         aad.expose(|aad_raw| {
             transition.mark_started();
             let request_parameter = contract.parameter.clone();
-            let provider_result = match (operation_kind, contract.parameter.as_ref()) {
-                (ServerMessageOperation::Encrypt, Some(parameter)) => backend
+            let provider_result = match (operation_kind, contract.parameter.as_ref(), classic.as_ref()) {
+                (_, None, Some(classic)) => backend
+                    .message_call_classic(
+                        session,
+                        classic,
+                        ClassicMessageCall::CryptBegin {
+                            encrypt: operation_kind == ServerMessageOperation::Encrypt,
+                            aad: input_from_wire(aad_raw, aad_null_len),
+                        },
+                    )
+                    .map(|output| {
+                        (parameter_acknowledgement(output.ck_rv, &contract.provider_spec), None)
+                    }),
+                (ServerMessageOperation::Encrypt, Some(parameter), _) => backend
                     .encrypt_message_begin_msg(
                         session,
                         parameter,
@@ -441,7 +460,7 @@ async fn execute_message_begin(
                         &contract.provider_spec,
                     )
                     .map(|(ack, parameter)| (ack, Some(parameter))),
-                (ServerMessageOperation::Decrypt, Some(parameter)) => backend
+                (ServerMessageOperation::Decrypt, Some(parameter), _) => backend
                     .decrypt_message_begin_msg(
                         session,
                         parameter,
@@ -449,14 +468,14 @@ async fn execute_message_begin(
                         &contract.provider_spec,
                     )
                     .map(|(ack, parameter)| (ack, Some(parameter))),
-                (ServerMessageOperation::Encrypt, None) => backend
+                (ServerMessageOperation::Encrypt, None, None) => backend
                     .encrypt_message_begin_exact(
                         session,
                         input_from_wire(aad_raw, aad_null_len),
                         &contract.provider_spec,
                     )
                     .map(|ack| (ack, None)),
-                (ServerMessageOperation::Decrypt, None) => backend
+                (ServerMessageOperation::Decrypt, None, None) => backend
                     .decrypt_message_begin_exact(
                         session,
                         input_from_wire(aad_raw, aad_null_len),
@@ -694,16 +713,14 @@ async fn message_encrypt_init_with_timeout(
             .unwrap_or(0);
         let installed_shape = match contract.as_ref() {
             Some(contract) => contract.shape,
-            None => MessageParameterShape::from_registry_name(
-                registry.param_shape(mechanism.mechanism_type.0),
-            ),
+            None => MessageParameterShape::for_encryption(&registry, mechanism.mechanism_type.0),
         };
         let mut transition = MessageOperationTransition::begin(operation);
         let result = if let Some(ref contract) = contract {
             let provider_spec = contract.provider_spec.clone();
             spawn_backend_with_optional_timeout(timeout_override, move || {
                 transition.mark_started();
-                if installed_shape == MessageParameterShape::Classic {
+                if mechanism_had_params {
                     let outcome =
                         backend.message_encrypt_init(session, Some(&validated), None, key);
                     transition.settle(&outcome, Some(installed_shape));
@@ -1115,16 +1132,14 @@ async fn message_decrypt_init_with_timeout(
             .unwrap_or(0);
         let installed_shape = match contract.as_ref() {
             Some(contract) => contract.shape,
-            None => MessageParameterShape::from_registry_name(
-                registry.param_shape(mechanism.mechanism_type.0),
-            ),
+            None => MessageParameterShape::for_encryption(&registry, mechanism.mechanism_type.0),
         };
         let mut transition = MessageOperationTransition::begin(operation);
         let result = if let Some(ref contract) = contract {
             let provider_spec = contract.provider_spec.clone();
             spawn_backend_with_optional_timeout(timeout_override, move || {
                 transition.mark_started();
-                if installed_shape == MessageParameterShape::Classic {
+                if mechanism_had_params {
                     let outcome =
                         backend.message_decrypt_init(session, Some(&validated), None, key);
                     transition.settle(&outcome, Some(installed_shape));
@@ -1471,12 +1486,14 @@ pub(crate) async fn message_sign_init(
             }
         };
 
+        let installed_shape =
+            MessageParameterShape::Classic { mechanism: mechanism.mechanism_type.0 };
         let backend = Arc::clone(backend_ref);
         let mut transition = MessageOperationTransition::begin(operation);
         let result = spawn_backend(move || {
             transition.mark_started();
             let result = backend.message_sign_init(session, Some(&validated), key);
-            transition.settle(&result, Some(MessageParameterShape::Unmodeled));
+            transition.settle(&result, Some(installed_shape));
             result
         })
         .await?;
@@ -1703,12 +1720,14 @@ pub(crate) async fn message_verify_init(
             }
         };
 
+        let installed_shape =
+            MessageParameterShape::Classic { mechanism: mechanism.mechanism_type.0 };
         let backend = Arc::clone(backend_ref);
         let mut transition = MessageOperationTransition::begin(operation);
         let result = spawn_backend(move || {
             transition.mark_started();
             let result = backend.message_verify_init(session, Some(&validated), key);
-            transition.settle(&result, Some(MessageParameterShape::Unmodeled));
+            transition.settle(&result, Some(installed_shape));
             result
         })
         .await?;
@@ -1965,6 +1984,7 @@ pub(crate) async fn encrypt_message_begin(
         req.associated_data_null_len,
         std::mem::take(&mut req.parameter_out_spec),
         std::mem::take(&mut req.message_parameter),
+        std::mem::take(&mut req.parameter_mechanism),
     )
     .await?;
     Ok(Response::new(pkcs11_proxy_ng_proto::EncryptMessageBeginResponse {
@@ -2226,6 +2246,7 @@ pub(crate) async fn decrypt_message_begin(
         req.associated_data_null_len,
         std::mem::take(&mut req.parameter_out_spec),
         std::mem::take(&mut req.message_parameter),
+        std::mem::take(&mut req.parameter_mechanism),
     )
     .await?;
     Ok(Response::new(pkcs11_proxy_ng_proto::DecryptMessageBeginResponse {
@@ -2487,16 +2508,18 @@ pub(crate) async fn sign_message_begin(
             }));
         }
     };
-    if operation.shape.is_none() {
+    let Some(installed_shape) = operation.shape else {
         return Ok(Response::new(pkcs11_proxy_ng_proto::SignMessageBeginResponse {
             ck_rv: CkRv::OPERATION_NOT_INITIALIZED.0,
             parameter_out: Vec::new(),
             parameter_result: None,
         }));
-    }
-    let contract = match validate_empty_message_parameter_contract(
+    };
+    let contract = match validate_sign_parameter_contract(
         &req.parameter,
         req.parameter_out_spec.as_ref(),
+        req.parameter_mechanism.is_some(),
+        ctx.sanitize_inputs,
     ) {
         Ok(contract) => contract,
         Err(error) => {
@@ -2508,40 +2531,47 @@ pub(crate) async fn sign_message_begin(
         }
     };
 
-    let backend = Arc::clone(backend_ref);
-    let mut transition = MessageOperationTransition::begin(operation);
+    let classic = match accept_classic_parameter(
+        ctx,
+        &ctx_id,
+        req.session_handle,
+        session,
+        installed_shape,
+        req.parameter_mechanism.take(),
+    )
+    .await
+    {
+        Ok(classic) => classic,
+        Err(error) => {
+            return Ok(Response::new(pkcs11_proxy_ng_proto::SignMessageBeginResponse {
+                ck_rv: error.0,
+                parameter_out: Vec::new(),
+                parameter_result: None,
+            }));
+        }
+    };
     if let Some(spec) = contract {
-        let response_spec = spec.clone();
-        let result = spawn_backend(move || {
-            transition.mark_started();
-            match backend.sign_message_begin_exact(session, &spec) {
-                Ok(ack) if parameter_result_matches_spec(&ack, &spec) => {
-                    let outcome = Ok(());
-                    transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
-                    outcome
-                }
-                Ok(_) => {
-                    transition.settle_ambiguous();
-                    Err(CkRv::DEVICE_ERROR)
-                }
-                Err(error) => {
-                    let outcome = Err(error);
-                    transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
-                    outcome
-                }
-            }
-        })
-        .await?;
-        let (ck_rv, parameter_result) = match result {
-            Ok(()) => (CkRv::OK.0, Some(parameter_ack(&response_spec))),
-            Err(error) => (error.0, None),
-        };
+        let call =
+            move |backend: &dyn Pkcs11Backend, spec: &CkParameterRoundtripSpec| match &classic {
+                Some(parameter) => call_without_output(
+                    backend,
+                    session,
+                    parameter,
+                    ClassicMessageCall::SignBegin,
+                    spec,
+                ),
+                None => backend.sign_message_begin_exact(session, spec),
+            };
+        let (ck_rv, parameter_result) =
+            run_sign_call_without_output(ctx, operation, installed_shape, spec, call).await?;
         Ok(Response::new(pkcs11_proxy_ng_proto::SignMessageBeginResponse {
             ck_rv,
             parameter_out: Vec::new(),
             parameter_result,
         }))
     } else {
+        let backend = Arc::clone(backend_ref);
+        let mut transition = MessageOperationTransition::begin(operation);
         let result = spawn_backend(move || {
             transition.mark_started();
             let mut parameter = Vec::new();
@@ -2549,7 +2579,7 @@ pub(crate) async fn sign_message_begin(
             match result {
                 Ok(parameter_out) if parameter_out.is_empty() => {
                     let outcome = Ok(());
-                    transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
+                    transition.settle(&outcome, Some(installed_shape));
                     outcome
                 }
                 Ok(_) => {
@@ -2558,7 +2588,7 @@ pub(crate) async fn sign_message_begin(
                 }
                 Err(error) => {
                     let outcome = Err(error);
-                    transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
+                    transition.settle(&outcome, Some(installed_shape));
                     outcome
                 }
             }
@@ -2620,17 +2650,19 @@ pub(crate) async fn sign_message_next(
         }
     };
 
-    if operation.shape.is_none() {
+    let Some(installed_shape) = operation.shape else {
         return Ok(Response::new(pkcs11_proxy_ng_proto::SignMessageNextResponse {
             ck_rv: CkRv::OPERATION_NOT_INITIALIZED.0,
             parameter_out: Vec::new(),
             signature: Vec::new(),
             parameter_result: None,
         }));
-    }
-    let contract = match validate_empty_message_parameter_contract(
+    };
+    let contract = match validate_sign_parameter_contract(
         &req.parameter,
         req.parameter_out_spec.as_ref(),
+        req.parameter_mechanism.is_some(),
+        ctx.sanitize_inputs,
     ) {
         Ok(Some(_)) if req.request_signature => {
             return Ok(Response::new(pkcs11_proxy_ng_proto::SignMessageNextResponse {
@@ -2662,40 +2694,44 @@ pub(crate) async fn sign_message_next(
             parameter_result: None,
         }));
     }
-    let backend = Arc::clone(backend_ref);
-    let mut transition = MessageOperationTransition::begin(operation);
+    let classic = match accept_classic_parameter(
+        ctx,
+        &ctx_id,
+        req.session_handle,
+        session,
+        installed_shape,
+        req.parameter_mechanism.take(),
+    )
+    .await
+    {
+        Ok(classic) => classic,
+        Err(error) => {
+            return Ok(Response::new(pkcs11_proxy_ng_proto::SignMessageNextResponse {
+                ck_rv: error.0,
+                parameter_out: Vec::new(),
+                signature: Vec::new(),
+                parameter_result: None,
+            }));
+        }
+    };
     if let Some(spec) = contract {
-        let response_spec = spec.clone();
-        let result = spawn_backend(move || {
-            data_part.expose(|dp_raw| {
-                transition.mark_started();
-                match backend.sign_message_next_feed_exact(
-                    session,
-                    input_from_wire(dp_raw, data_part_null_len),
-                    &spec,
-                ) {
-                    Ok(ack) if parameter_result_matches_spec(&ack, &spec) => {
-                        let outcome = Ok(());
-                        transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
-                        outcome
-                    }
-                    Ok(_) => {
-                        transition.settle_ambiguous();
-                        Err(CkRv::DEVICE_ERROR)
-                    }
-                    Err(error) => {
-                        let outcome = Err(error);
-                        transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
-                        outcome
-                    }
+        let call = move |backend: &dyn Pkcs11Backend, spec: &CkParameterRoundtripSpec| {
+            data_part.expose(|raw| {
+                let data = input_from_wire(raw, data_part_null_len);
+                match &classic {
+                    Some(parameter) => call_without_output(
+                        backend,
+                        session,
+                        parameter,
+                        ClassicMessageCall::SignNext { data, output: None },
+                        spec,
+                    ),
+                    None => backend.sign_message_next_feed_exact(session, data, spec),
                 }
             })
-        })
-        .await?;
-        let (ck_rv, parameter_result) = match result {
-            Ok(()) => (CkRv::OK.0, Some(parameter_ack(&response_spec))),
-            Err(error) => (error.0, None),
         };
+        let (ck_rv, parameter_result) =
+            run_sign_call_without_output(ctx, operation, installed_shape, spec, call).await?;
         Ok(Response::new(pkcs11_proxy_ng_proto::SignMessageNextResponse {
             ck_rv,
             parameter_out: Vec::new(),
@@ -2703,6 +2739,8 @@ pub(crate) async fn sign_message_next(
             parameter_result,
         }))
     } else {
+        let backend = Arc::clone(backend_ref);
+        let mut transition = MessageOperationTransition::begin(operation);
         let result = spawn_backend(move || {
             data_part.expose(|dp_raw| {
                 transition.mark_started();
@@ -2718,7 +2756,7 @@ pub(crate) async fn sign_message_next(
                             && (request_signature || signature.is_empty()) =>
                     {
                         let outcome = Ok(());
-                        transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
+                        transition.settle(&outcome, Some(installed_shape));
                         Ok(signature)
                     }
                     Ok(_) => {
@@ -2727,7 +2765,7 @@ pub(crate) async fn sign_message_next(
                     }
                     Err(error) => {
                         let outcome: CkResult<()> = Err(error);
-                        transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
+                        transition.settle(&outcome, Some(installed_shape));
                         Err(error)
                     }
                 }
@@ -2795,15 +2833,17 @@ pub(crate) async fn verify_message(
         }
     };
 
-    if operation.shape.is_none() {
+    let Some(installed_shape) = operation.shape else {
         return Ok(Response::new(pkcs11_proxy_ng_proto::VerifyMessageResponse {
             ck_rv: CkRv::OPERATION_NOT_INITIALIZED.0,
             parameter_result: None,
         }));
-    }
-    let contract = match validate_empty_message_parameter_contract(
+    };
+    let contract = match validate_sign_parameter_contract(
         &req.parameter,
         req.parameter_out_spec.as_ref(),
+        req.parameter_mechanism.is_some(),
+        ctx.sanitize_inputs,
     ) {
         Ok(contract) => contract,
         Err(error) => {
@@ -2830,43 +2870,47 @@ pub(crate) async fn verify_message(
             parameter_result: None,
         }));
     }
-    let backend = Arc::clone(backend_ref);
-    let mut transition = MessageOperationTransition::begin(operation);
+    let classic = match accept_classic_parameter(
+        ctx,
+        &ctx_id,
+        req.session_handle,
+        session,
+        installed_shape,
+        req.parameter_mechanism.take(),
+    )
+    .await
+    {
+        Ok(classic) => classic,
+        Err(error) => {
+            return Ok(Response::new(pkcs11_proxy_ng_proto::VerifyMessageResponse {
+                ck_rv: error.0,
+                parameter_result: None,
+            }));
+        }
+    };
     if let Some(spec) = contract {
-        let response_spec = spec.clone();
-        let result = spawn_backend(move || {
-            data.expose(|d_raw| {
-                transition.mark_started();
-                match backend.verify_message_exact(
-                    session,
-                    input_from_wire(d_raw, data_null_len),
-                    input_from_wire(&signature, signature_null_len),
-                    &spec,
-                ) {
-                    Ok(ack) if parameter_result_matches_spec(&ack, &spec) => {
-                        let outcome = Ok(());
-                        transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
-                        outcome
-                    }
-                    Ok(_) => {
-                        transition.settle_ambiguous();
-                        Err(CkRv::DEVICE_ERROR)
-                    }
-                    Err(error) => {
-                        let outcome = Err(error);
-                        transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
-                        outcome
-                    }
+        let call = move |backend: &dyn Pkcs11Backend, spec: &CkParameterRoundtripSpec| {
+            data.expose(|raw| {
+                let data = input_from_wire(raw, data_null_len);
+                let signature = input_from_wire(&signature, signature_null_len);
+                match &classic {
+                    Some(parameter) => call_without_output(
+                        backend,
+                        session,
+                        parameter,
+                        ClassicMessageCall::Verify { data, signature },
+                        spec,
+                    ),
+                    None => backend.verify_message_exact(session, data, signature, spec),
                 }
             })
-        })
-        .await?;
-        let (ck_rv, parameter_result) = match result {
-            Ok(()) => (CkRv::OK.0, Some(parameter_ack(&response_spec))),
-            Err(error) => (error.0, None),
         };
+        let (ck_rv, parameter_result) =
+            run_sign_call_without_output(ctx, operation, installed_shape, spec, call).await?;
         Ok(Response::new(pkcs11_proxy_ng_proto::VerifyMessageResponse { ck_rv, parameter_result }))
     } else {
+        let backend = Arc::clone(backend_ref);
+        let mut transition = MessageOperationTransition::begin(operation);
         let result = spawn_backend(move || {
             data.expose(|d_raw| {
                 transition.mark_started();
@@ -2876,7 +2920,7 @@ pub(crate) async fn verify_message(
                     input_from_wire(d_raw, data_null_len),
                     input_from_wire(&signature, signature_null_len),
                 );
-                transition.settle(&result, Some(MessageParameterShape::Unmodeled));
+                transition.settle(&result, Some(installed_shape));
                 result
             })
         })
@@ -2933,16 +2977,18 @@ pub(crate) async fn verify_message_begin(
         }
     };
 
-    if operation.shape.is_none() {
+    let Some(installed_shape) = operation.shape else {
         return Ok(Response::new(pkcs11_proxy_ng_proto::VerifyMessageBeginResponse {
             ck_rv: CkRv::OPERATION_NOT_INITIALIZED.0,
             parameter_out: Vec::new(),
             parameter_result: None,
         }));
-    }
-    let contract = match validate_empty_message_parameter_contract(
+    };
+    let contract = match validate_sign_parameter_contract(
         &req.parameter,
         req.parameter_out_spec.as_ref(),
+        req.parameter_mechanism.is_some(),
+        ctx.sanitize_inputs,
     ) {
         Ok(contract) => contract,
         Err(error) => {
@@ -2953,44 +2999,51 @@ pub(crate) async fn verify_message_begin(
             }));
         }
     };
-    let backend = Arc::clone(backend_ref);
-    let mut transition = MessageOperationTransition::begin(operation);
+    let classic = match accept_classic_parameter(
+        ctx,
+        &ctx_id,
+        req.session_handle,
+        session,
+        installed_shape,
+        req.parameter_mechanism.take(),
+    )
+    .await
+    {
+        Ok(classic) => classic,
+        Err(error) => {
+            return Ok(Response::new(pkcs11_proxy_ng_proto::VerifyMessageBeginResponse {
+                ck_rv: error.0,
+                parameter_out: Vec::new(),
+                parameter_result: None,
+            }));
+        }
+    };
     if let Some(spec) = contract {
-        let response_spec = spec.clone();
-        let result = spawn_backend(move || {
-            transition.mark_started();
-            match backend.verify_message_begin_exact(session, &spec) {
-                Ok(ack) if parameter_result_matches_spec(&ack, &spec) => {
-                    let outcome = Ok(());
-                    transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
-                    outcome
-                }
-                Ok(_) => {
-                    transition.settle_ambiguous();
-                    Err(CkRv::DEVICE_ERROR)
-                }
-                Err(error) => {
-                    let outcome = Err(error);
-                    transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
-                    outcome
-                }
-            }
-        })
-        .await?;
-        let (ck_rv, parameter_result) = match result {
-            Ok(()) => (CkRv::OK.0, Some(parameter_ack(&response_spec))),
-            Err(error) => (error.0, None),
-        };
+        let call =
+            move |backend: &dyn Pkcs11Backend, spec: &CkParameterRoundtripSpec| match &classic {
+                Some(parameter) => call_without_output(
+                    backend,
+                    session,
+                    parameter,
+                    ClassicMessageCall::VerifyBegin,
+                    spec,
+                ),
+                None => backend.verify_message_begin_exact(session, spec),
+            };
+        let (ck_rv, parameter_result) =
+            run_sign_call_without_output(ctx, operation, installed_shape, spec, call).await?;
         Ok(Response::new(pkcs11_proxy_ng_proto::VerifyMessageBeginResponse {
             ck_rv,
             parameter_out: Vec::new(),
             parameter_result,
         }))
     } else {
+        let backend = Arc::clone(backend_ref);
+        let mut transition = MessageOperationTransition::begin(operation);
         let result = spawn_backend(move || {
             transition.mark_started();
             let result = backend.verify_message_begin(session, &[]);
-            transition.settle(&result, Some(MessageParameterShape::Unmodeled));
+            transition.settle(&result, Some(installed_shape));
             result
         })
         .await?;
@@ -3046,15 +3099,17 @@ pub(crate) async fn verify_message_next(
         }
     };
 
-    if operation.shape.is_none() {
+    let Some(installed_shape) = operation.shape else {
         return Ok(Response::new(pkcs11_proxy_ng_proto::VerifyMessageNextResponse {
             ck_rv: CkRv::OPERATION_NOT_INITIALIZED.0,
             parameter_result: None,
         }));
-    }
-    let contract = match validate_empty_message_parameter_contract(
+    };
+    let contract = match validate_sign_parameter_contract(
         &req.parameter,
         req.parameter_out_spec.as_ref(),
+        req.parameter_mechanism.is_some(),
+        ctx.sanitize_inputs,
     ) {
         Ok(contract) => contract,
         Err(error) => {
@@ -3082,47 +3137,52 @@ pub(crate) async fn verify_message_next(
             parameter_result: None,
         }));
     }
-    let backend = Arc::clone(backend_ref);
-    let mut transition = MessageOperationTransition::begin(operation);
+    let classic = match accept_classic_parameter(
+        ctx,
+        &ctx_id,
+        req.session_handle,
+        session,
+        installed_shape,
+        req.parameter_mechanism.take(),
+    )
+    .await
+    {
+        Ok(classic) => classic,
+        Err(error) => {
+            return Ok(Response::new(pkcs11_proxy_ng_proto::VerifyMessageNextResponse {
+                ck_rv: error.0,
+                parameter_result: None,
+            }));
+        }
+    };
     if let Some(spec) = contract {
-        let response_spec = spec.clone();
-        let result = spawn_backend(move || {
-            data_part.expose(|dp_raw| {
-                transition.mark_started();
-                match backend.verify_message_next_exact(
-                    session,
-                    input_from_wire(dp_raw, data_part_null_len),
-                    is_final,
-                    input_from_wire(&signature, signature_null_len),
-                    &spec,
-                ) {
-                    Ok(ack) if parameter_result_matches_spec(&ack, &spec) => {
-                        let outcome = Ok(());
-                        transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
-                        outcome
-                    }
-                    Ok(_) => {
-                        transition.settle_ambiguous();
-                        Err(CkRv::DEVICE_ERROR)
-                    }
-                    Err(error) => {
-                        let outcome = Err(error);
-                        transition.settle(&outcome, Some(MessageParameterShape::Unmodeled));
-                        outcome
+        let call = move |backend: &dyn Pkcs11Backend, spec: &CkParameterRoundtripSpec| {
+            data_part.expose(|raw| {
+                let data = input_from_wire(raw, data_part_null_len);
+                let signature = input_from_wire(&signature, signature_null_len);
+                match &classic {
+                    Some(parameter) => call_without_output(
+                        backend,
+                        session,
+                        parameter,
+                        ClassicMessageCall::VerifyNext { data, is_final, signature },
+                        spec,
+                    ),
+                    None => {
+                        backend.verify_message_next_exact(session, data, is_final, signature, spec)
                     }
                 }
             })
-        })
-        .await?;
-        let (ck_rv, parameter_result) = match result {
-            Ok(()) => (CkRv::OK.0, Some(parameter_ack(&response_spec))),
-            Err(error) => (error.0, None),
         };
+        let (ck_rv, parameter_result) =
+            run_sign_call_without_output(ctx, operation, installed_shape, spec, call).await?;
         Ok(Response::new(pkcs11_proxy_ng_proto::VerifyMessageNextResponse {
             ck_rv,
             parameter_result,
         }))
     } else {
+        let backend = Arc::clone(backend_ref);
+        let mut transition = MessageOperationTransition::begin(operation);
         let result = spawn_backend(move || {
             data_part.expose(|dp_raw| {
                 transition.mark_started();
@@ -3133,7 +3193,7 @@ pub(crate) async fn verify_message_next(
                     is_final,
                     input_from_wire(&signature, signature_null_len),
                 );
-                transition.settle(&result, Some(MessageParameterShape::Unmodeled));
+                transition.settle(&result, Some(installed_shape));
                 result
             })
         })
@@ -3146,7 +3206,7 @@ pub(crate) async fn verify_message_next(
 }
 
 #[cfg(test)]
-mod empty_sign_verify_contract_tests {
+mod sign_parameter_contract_tests {
     use super::*;
 
     fn wire_spec(
@@ -3158,34 +3218,38 @@ mod empty_sign_verify_contract_tests {
     }
 
     #[test]
-    fn empty_contract_preserves_zero_length_pointer_class() {
-        for buffer_present in [false, true] {
-            let spec = wire_spec(buffer_present, 0, None);
+    fn contract_preserves_the_pointer_class_of_an_empty_parameter() {
+        for (buffer_present, buffer_len) in [(false, 0), (true, 0), (false, 1)] {
+            let spec = wire_spec(buffer_present, buffer_len, None);
             let decoded =
-                validate_empty_message_parameter_contract(&[], Some(&spec)).unwrap().unwrap();
+                validate_sign_parameter_contract(&[], Some(&spec), false, false).unwrap().unwrap();
             assert_eq!(decoded.buffer_present, buffer_present);
-            assert_eq!(decoded.buffer_len, 0);
+            assert_eq!(decoded.buffer_len, buffer_len);
             assert_eq!(decoded.value, None);
         }
+        assert_eq!(
+            validate_sign_parameter_contract(&[], Some(&wire_spec(false, 1, None)), false, true),
+            Err(CkRv::ARGUMENTS_BAD)
+        );
     }
 
     #[test]
-    fn empty_contract_rejects_positive_raw_or_materialized_values() {
-        assert_eq!(
-            validate_empty_message_parameter_contract(&[], Some(&wire_spec(false, 1, None))),
-            Err(CkRv::MECHANISM_PARAM_INVALID)
-        );
-        assert_eq!(
-            validate_empty_message_parameter_contract(&[0xA5], None),
-            Err(CkRv::MECHANISM_PARAM_INVALID)
-        );
-        assert_eq!(
-            validate_empty_message_parameter_contract(
-                &[],
-                Some(&wire_spec(true, 0, Some(Vec::new())))
-            ),
-            Err(CkRv::MECHANISM_PARAM_INVALID)
-        );
+    fn contract_wants_the_structure_exactly_when_the_caller_gave_bytes() {
+        let bytes = wire_spec(true, 1, None);
+        assert!(validate_sign_parameter_contract(&[], Some(&bytes), true, false).is_ok());
+        for (legacy, spec, has_classic) in [
+            (&[][..], Some(bytes), false),
+            (&[][..], Some(wire_spec(true, 0, None)), true),
+            (&[][..], Some(wire_spec(false, 1, None)), true),
+            (&[][..], None, true),
+            (&[0xA5][..], None, false),
+            (&[][..], Some(wire_spec(true, 0, Some(Vec::new()))), false),
+        ] {
+            assert_eq!(
+                validate_sign_parameter_contract(legacy, spec.as_ref(), has_classic, false),
+                Err(CkRv::MECHANISM_PARAM_INVALID)
+            );
+        }
     }
 }
 
@@ -3439,6 +3503,7 @@ mod lifecycle_transition_tests {
                     buffer_len: 0,
                     value: None,
                 }),
+                parameter_mechanism: None,
             }),
         )
         .await
@@ -4200,6 +4265,7 @@ mod lifecycle_transition_tests {
                                             associated_data_null_len: None,
                                             parameter_out_spec: Some(wire_spec.clone()),
                                             message_parameter: None,
+                                            parameter_mechanism: None,
                                         },
                                     ),
                                 )
@@ -4224,6 +4290,7 @@ mod lifecycle_transition_tests {
                                             associated_data_null_len: None,
                                             parameter_out_spec: Some(wire_spec.clone()),
                                             message_parameter: None,
+                                            parameter_mechanism: None,
                                         },
                                     ),
                                 )
@@ -4373,6 +4440,7 @@ mod lifecycle_transition_tests {
                                     },
                                 ),
                                 message_parameter: Some(wire_parameter.clone()),
+                                parameter_mechanism: None,
                             }),
                         )
                         .await
@@ -4398,6 +4466,7 @@ mod lifecycle_transition_tests {
                                     },
                                 ),
                                 message_parameter: Some(wire_parameter.clone()),
+                                parameter_mechanism: None,
                             }),
                         )
                         .await
@@ -4505,6 +4574,7 @@ mod lifecycle_transition_tests {
                                 },
                             ),
                             message_parameter: Some(valid_gcm_wire_parameter()),
+                            parameter_mechanism: None,
                         }),
                     )
                     .await
@@ -4530,6 +4600,7 @@ mod lifecycle_transition_tests {
                                 },
                             ),
                             message_parameter: Some(valid_gcm_wire_parameter()),
+                            parameter_mechanism: None,
                         }),
                     )
                     .await
@@ -4691,6 +4762,7 @@ mod lifecycle_transition_tests {
                     value: None,
                 }),
                 message_parameter: Some(gcm_wire),
+                parameter_mechanism: None,
             }),
         )
         .await
@@ -4716,6 +4788,7 @@ mod lifecycle_transition_tests {
                     value: None,
                 }),
                 message_parameter: Some(ccm_wire),
+                parameter_mechanism: None,
             }),
         )
         .await
@@ -4821,6 +4894,7 @@ mod lifecycle_transition_tests {
                     value: None,
                 }),
                 message_parameter: Some(valid_ccm_wire_parameter()),
+                parameter_mechanism: None,
             }),
         )
         .await
@@ -5300,6 +5374,7 @@ mod r4_v1_opaque_tests {
                                 associated_data_null_len: None,
                                 parameter_out_spec: Some(caller_spec(16)),
                                 message_parameter: Some(v1_opaque_wire(vec![0xA5; 16])),
+                                parameter_mechanism: None,
                             }),
                         )
                         .await
@@ -5321,6 +5396,7 @@ mod r4_v1_opaque_tests {
                                 associated_data_null_len: None,
                                 parameter_out_spec: Some(caller_spec(16)),
                                 message_parameter: Some(v1_opaque_wire(vec![0xA5; 16])),
+                                parameter_mechanism: None,
                             }),
                         )
                         .await
@@ -5344,10 +5420,10 @@ mod r4_v1_opaque_tests {
     }
 
     /// Issue #89: the structure of the classic call reaches the provider as a
-    /// typed mechanism. A later per-message parameter must not: the bytes of
-    /// such a structure may hold client addresses (issue #37).
+    /// typed mechanism. Its bytes must not, neither in the init nor as the
+    /// parameter of a message: they may hold client addresses (issue #37).
     #[tokio::test]
-    async fn classic_structure_init_is_typed_and_admits_no_message_parameter() {
+    async fn classic_structure_init_is_typed_and_admits_no_opaque_parameter() {
         use pkcs11_proxy_ng_types::{AesCtrParams, CkMechanism, CkMechanismParams};
         let typed = pkcs11_proxy_ng_proto::Mechanism::try_from(&CkMechanism {
             mechanism_type: CkMechanismType::AES_CTR,
@@ -5408,6 +5484,20 @@ mod r4_v1_opaque_tests {
                 assert_eq!(ck_rv, CkRv::MECHANISM_PARAM_INVALID.0, "{direction:?}");
             }
 
+            let mut empty = typed.clone();
+            empty.params = None;
+            for (buffer_present, buffer_len) in [(false, 0), (true, 0)] {
+                let spec = pkcs11_proxy_ng_proto::ParameterRoundtripSpec {
+                    buffer_present,
+                    buffer_len,
+                    value: None,
+                };
+                mock.set_next_message_lifecycle_action(MockMessageLifecycleAction::Return(
+                    CkRv::OK,
+                ));
+                let (ck_rv, ..) = init(empty.clone(), Some(spec), unmodeled).await;
+                assert_eq!(ck_rv, CkRv::OK.0, "{direction:?}");
+            }
             mock.set_next_message_lifecycle_action(MockMessageLifecycleAction::Return(CkRv::OK));
             let (ck_rv, shape, ack) = init(typed.clone(), Some(caller_spec(24)), unmodeled).await;
             assert_eq!(ck_rv, CkRv::OK.0, "{direction:?}");
@@ -5425,14 +5515,16 @@ mod r4_v1_opaque_tests {
                 .lock()
                 .await
                 .shape;
-            assert_eq!(installed, Some(MessageParameterShape::Classic), "{direction:?}");
+            let classic = MessageParameterShape::Classic { mechanism: CkMechanismType::AES_CTR.0 };
+            assert_eq!(installed, Some(classic), "{direction:?}");
             assert_eq!(
                 validate_message_begin_contract(
                     false,
-                    MessageParameterShape::Classic,
+                    classic,
                     &[],
                     Some(&caller_spec(16)),
                     Some(&v1_opaque_wire(vec![0xA5; 16])),
+                    false,
                 )
                 .err(),
                 Some(CkRv::MECHANISM_PARAM_INVALID)
@@ -5454,6 +5546,7 @@ mod r4_v1_opaque_tests {
                 &[],
                 Some(&spec),
                 Some(&wire),
+                false,
             )
             .expect("v1-opaque satisfies the Begin contract");
             let contract = contract.expect("contract present");

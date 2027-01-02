@@ -9,7 +9,8 @@ use crate::pkcs11_proxy_ng::v1 as v1_proto;
 // boundary (response/request construction); the standing justification lives in
 // `secret_boundary` docs. No plain copy is retained past the enclosing encode.
 use crate::secret_boundary::secret_to_plain;
-use pkcs11_proxy_ng_types::{CkObjectHandle, SecretBytes};
+use pkcs11_proxy_ng_types::shape_descriptors::message_opaque_admits_shape;
+use pkcs11_proxy_ng_types::{CkObjectHandle, MechanismRegistry, SecretBytes};
 
 // ---------------------------------------------------------------------------
 // Rust-side struct definitions
@@ -374,11 +375,14 @@ impl MessageParameter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageParameterShape {
     Unmodeled,
-    /// The init took the structure of the classic call (issue #89), for example
-    /// `CK_AES_CTR_PARAMS`; it travels as a typed mechanism. On the wire this is
-    /// `Unmodeled`. It matches no per-message parameter: such a structure may
-    /// hold pointers, so its bytes must never reach the provider.
-    Classic,
+    /// The parameter is the structure of the classic call (issue #89), for example
+    /// `CK_AES_CTR_PARAMS`. It travels as a typed mechanism of the type given to
+    /// the init. On the wire this is `Unmodeled`. It matches no
+    /// [`MessageParameter`]: such a structure may hold pointers, so its bytes must
+    /// never reach the provider.
+    Classic {
+        mechanism: u64,
+    },
     Gcm,
     Ccm,
     SalsaChacha,
@@ -394,9 +398,23 @@ impl MessageParameterShape {
         }
     }
 
+    /// The parameter of a message encryption or decryption with `mechanism`: a
+    /// message structure, plain bytes, or the structure of the classic call.
+    pub fn for_encryption(registry: &MechanismRegistry, mechanism: u64) -> Self {
+        let name = registry.param_shape(mechanism);
+        match Self::from_registry_name(name) {
+            Self::Unmodeled if name.is_some() && !message_opaque_admits_shape(name) => {
+                Self::Classic { mechanism }
+            }
+            shape => shape,
+        }
+    }
+
     pub fn to_proto_i32(self) -> i32 {
         match self {
-            Self::Unmodeled | Self::Classic => v1_proto::MessageParameterShape::Unmodeled as i32,
+            Self::Unmodeled | Self::Classic { .. } => {
+                v1_proto::MessageParameterShape::Unmodeled as i32
+            }
             Self::Gcm => v1_proto::MessageParameterShape::Gcm as i32,
             Self::Ccm => v1_proto::MessageParameterShape::Ccm as i32,
             Self::SalsaChacha => v1_proto::MessageParameterShape::SalsaChacha as i32,
@@ -1054,6 +1072,25 @@ mod tests {
             MessageParameterShape::from_registry_name(None),
             MessageParameterShape::Unmodeled,
         );
+    }
+
+    #[test]
+    fn encryption_shape_tells_the_structure_of_the_classic_call_apart() {
+        use MessageParameterShape as Shape;
+        let registry = MechanismRegistry::load(None).unwrap();
+        for (mechanism, shape) in [
+            (0x1087, Shape::Gcm),                           // CKM_AES_GCM
+            (0x1082, Shape::Unmodeled),                     // CKM_AES_CBC: an IV
+            (0x1081, Shape::Unmodeled),                     // CKM_AES_ECB: no parameter
+            (0x1086, Shape::Classic { mechanism: 0x1086 }), // CKM_AES_CTR
+            (0x108e, Shape::Classic { mechanism: 0x108e }), // CKM_AES_GMAC: IV or structure
+            (0x8000_0001, Shape::Unmodeled),                // not in the registry
+        ] {
+            assert_eq!(Shape::for_encryption(&registry, mechanism), shape, "{mechanism:#x}");
+            let classic = matches!(shape, Shape::Classic { .. });
+            let raw = MessageParameter::Raw(vec![0; 16].into());
+            assert!(!classic || raw.validate_structured_shape(shape).is_err());
+        }
     }
 
     #[test]

@@ -251,6 +251,8 @@ enum MessageParameterWriteback {
 #[derive(Debug, Clone)]
 pub(crate) struct MessageParameterCall {
     parameter: Option<MessageParameter>,
+    /// The structure of the classic call (issue #89). The provider only reads it.
+    mechanism: Option<CkMechanism>,
     writeback: Option<MessageParameterWriteback>,
     direction: MessageParameterDirection,
     stage: MessageParameterStage,
@@ -261,16 +263,13 @@ impl MessageParameterCall {
         self.parameter.as_ref()
     }
 
+    pub(crate) fn mechanism(&self) -> Option<&CkMechanism> {
+        self.mechanism.as_ref()
+    }
+
     pub(crate) fn into_parameter(self) -> Option<MessageParameter> {
         self.parameter
     }
-}
-
-pub(crate) fn empty_message_parameter_call(
-    direction: MessageParameterDirection,
-    stage: MessageParameterStage,
-) -> MessageParameterCall {
-    MessageParameterCall { parameter: None, writeback: None, direction, stage }
 }
 
 impl MessageParameterStage {
@@ -371,7 +370,9 @@ unsafe fn generated_input_bytes(
 /// `transport_version` is the caller's capability snapshot
 /// (`interface_probe::mechanism_parameter_transport_version`): at ≥ 1 the
 /// Unmodeled shape reads the caller's exact bytes as v1-opaque, at legacy
-/// 0 it keeps the historical fail-closed `MECHANISM_PARAM_INVALID`.
+/// 0 it keeps the historical fail-closed `MECHANISM_PARAM_INVALID`. The
+/// Classic shape is read field by field like the mechanism of the classic
+/// call (issue #89), also only at ≥ 1.
 ///
 /// # Safety
 ///
@@ -389,13 +390,33 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
     memory: MessageCallMemory,
     transport_version: u32,
 ) -> CkResult<MessageParameterCall> {
+    let without_writeback = |mechanism| MessageParameterCall {
+        parameter: None,
+        mechanism,
+        writeback: None,
+        direction,
+        stage,
+    };
     if p_parameter.is_null() || ul_parameter_len == 0 {
         validate_message_caller_ranges(memory, p_parameter, ul_parameter_len as u64, &[])?;
-        return Ok(MessageParameterCall { parameter: None, writeback: None, direction, stage });
+        return Ok(without_writeback(None));
     }
 
     let (parameter, writeback) = match shape {
-        MessageParameterShape::Classic => return Err(CkRv::MECHANISM_PARAM_INVALID),
+        MessageParameterShape::Classic { mechanism } => {
+            if transport_version < SUPPORTED_MESSAGE_PARAMETER_TRANSPORT_VERSION {
+                return Err(CkRv::MECHANISM_PARAM_INVALID);
+            }
+            validate_message_caller_ranges(memory, p_parameter, ul_parameter_len as u64, &[])?;
+            let c_mechanism = CK_MECHANISM {
+                mechanism: mechanism as CK_MECHANISM_TYPE,
+                pParameter: p_parameter.cast_mut(),
+                ulParameterLen: ul_parameter_len,
+            };
+            let mechanism =
+                unsafe { read_mechanism_for_transport(&c_mechanism, Operation::General) }?;
+            return Ok(without_writeback(Some(mechanism)));
+        }
         MessageParameterShape::Unmodeled => {
             // R5/F1: under transport capability ≥ 1 the Unmodeled shape
             // (e.g. a CBC IV) travels as v1-opaque — the exact caller
@@ -597,6 +618,7 @@ pub(crate) unsafe fn read_message_parameter_call_for_shape_with_memory(
     parameter.validate_structured_shape(shape)?;
     Ok(MessageParameterCall {
         parameter: Some(parameter),
+        mechanism: None,
         writeback: Some(writeback),
         direction,
         stage,

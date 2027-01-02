@@ -90,6 +90,7 @@ const MATRIX: &[MatrixRow] = &[
     MatrixRow { file: "message_ops.rs", name: "ffi_message_decrypt_init", adapter: false },
     MatrixRow { file: "message_ops.rs", name: "ffi_message_decrypt_init_contract", adapter: false },
     MatrixRow { file: "message_ops.rs", name: "ffi_message_sign_init", adapter: false },
+    MatrixRow { file: "message_ops.rs", name: "ffi_message_call_classic", adapter: false },
     MatrixRow { file: "message_ops.rs", name: "ffi_message_verify_init", adapter: false },
     // verify_signature_ops.rs — v3 verify-signature Init.
     MatrixRow {

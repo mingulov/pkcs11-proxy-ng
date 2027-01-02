@@ -162,7 +162,7 @@ Begin/Next rows additionally cite ignored loaded-shim C ABI tests:
 Encrypt/Decrypt GCM parameters and all outer pointer classes through the 3.2
 function list, while
 `loaded_shim_sign_verify_message_preserves_empty_parameter_classes_once_per_call`
-covers the distinct empty-only Sign/Verify contract.
+covers empty Sign/Verify parameters.
 
 The mechanism parameter-shape matrix compares every `CkMechanismParams` enum
 variant against the Rust parameter struct, OASIS `CK_*PARAMS` source evidence,
@@ -267,21 +267,27 @@ covers `CK_GCM_MESSAGE_PARAMS`, `CK_CCM_MESSAGE_PARAMS`, and
 `CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS`, including proto fields, backend FFI
 message conversion, shape-bound shim reads, and the bounded Encrypt writeback
 path. These three shapes are modelled only for Encrypt/Decrypt: Encrypt is
-output-capable, Decrypt is input-only, and Sign/Verify parameters are
-empty-only. A materialized non-NULL/nonzero unmodelled message parameter
-travels as versioned opaque bytes once the daemon advertises transport
-capability 1 or later — but only for byte-buffer registry shapes (and
-empty inits for registry-declared parameterless mechanisms): the shim
-and client forward the exact caller bytes with the declared length,
-and the daemon reconstructs the native parameter from those bytes.
-Anything else (pointer-struct shapes such as `CK_CHACHA20_PARAMS`,
-scalar-struct shapes, mixed-layout shapes such as `gcm_compat`, and
-unknown layouts) is refused with `CKR_MECHANISM_PARAM_INVALID` at init
-time, including for empty inits, since an install that can never
-complete must never start (issue #37: opaque struct images embed stale
-client addresses and segfaulted the daemon). Against a daemon without
-the advertisement the legacy encoding still fails closed, and
-classic-path (`CK_MECHANISM`) unmodelled parameters are unchanged. The
+output-capable and Decrypt is input-only.
+
+For Encrypt/Decrypt with other mechanisms, a parameter whose registry shape is
+a byte buffer, such as an IV, travels as versioned opaque bytes: the daemon
+reconstructs the native parameter from the exact caller bytes. A parameter
+whose registry shape is a structure, such as `CK_AES_CTR_PARAMS` or
+`CK_CHACHA20_PARAMS`, travels as a typed mechanism, as in the classic call
+(issue #89). Its bytes never travel opaque: they can hold client addresses
+(issue #37). Sign/Verify parameters always travel as a typed mechanism. The
+typed form is for the init and for each message. The daemon checks that it
+belongs to the mechanism of the init, checks it against the policy, and
+translates the handles in it. The provider reads a structure that the daemon
+builds for the call; what it writes there is not returned.
+
+`CKR_MECHANISM_PARAM_INVALID` is the answer for a mechanism without a registry
+shape, for a structure of a wrong size that has pointers, and for
+`CK_GCM_PARAMS` and `CK_CCM_PARAMS`, because these mechanisms have a message
+structure of their own. It is also the answer if the daemon does not advertise
+transport capability 1, and if shim or daemon is older than 0.4.1 and the
+parameter of a message is a structure. Classic-path (`CK_MECHANISM`) unmodelled
+parameters are unchanged. The
 cited MockBackend exact-path tests cover
 synthetic cipher output and
 structured GCM, CCM, and Salsa/ChaCha Encrypt writeback without implying
@@ -415,17 +421,13 @@ provider operations. Missing or stale test citations are reported explicitly.
 
 Message parameters are separate from `CK_MECHANISM` parameters. The modeled
 GCM, CCM, and Salsa/ChaCha message shapes apply to Encrypt/Decrypt. Encrypt
-can write parameters back; Decrypt is input-only. Sign/Verify accept empty
-parameters only. An unmodeled non-NULL, nonempty message parameter travels as
-versioned opaque bytes once the daemon advertises transport capability 1 or
-later (exact caller bytes with the declared length; the daemon owns
-reconstruction) — restricted to byte-buffer registry shapes. At init, the
-structure that the classic call takes (for example `CK_AES_CTR_PARAMS`) is
-sent as a typed mechanism, as in the classic call (issue #89). As the
-parameter of a single message, struct, scalar-struct, mixed-layout, and
-unknown shapes are refused with `CKR_MECHANISM_PARAM_INVALID` (issue #37); without the advertisement
-the legacy encoding is still rejected, and classic-path unmodeled
-parameters are unchanged.
+can write parameters back; Decrypt is input-only. Plain bytes, such as an IV,
+travel as versioned opaque bytes. Every other parameter is the structure of the
+classic call, for example `CK_AES_CTR_PARAMS`, and travels as a typed mechanism
+(issue #89). The section on message-operation parameter structs above says what is
+refused.
+`message_calls_give_the_provider_the_structure_of_the_classic_call` compares what
+a provider reads with and without the proxy for all 12 calls.
 
 The tables below describe the recorded test coverage. **Full** means the
 function had an implementation and tests across its applicable layers; it

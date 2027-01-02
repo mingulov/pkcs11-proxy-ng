@@ -4,6 +4,7 @@ use super::output_buffer::OutputBuffer;
 #[cfg(test)]
 use super::validated_mechanism_for_tests;
 use super::{FfiBackend, call_3x_fn, native_domain::OrdinaryGuard, resolve_3_0_fn};
+use crate::ClassicMessageCall;
 use pkcs11_proxy_ng_proto::convert::message_effects::ParameterEffectCallMode;
 use pkcs11_proxy_ng_proto::convert::message_effects::{MessageEffectContext, MessageEffects};
 use pkcs11_proxy_ng_proto::convert::message_params::{
@@ -96,19 +97,20 @@ fn empty_parameter_pointer(
     Ok((pointer, message_ck_ulong(spec.buffer_len)?))
 }
 
-fn validate_empty_only_parameter_spec(spec: &CkParameterRoundtripSpec) -> CkResult<()> {
-    if spec.buffer_len > 0 || spec.value.is_some() {
-        Err(CkRv::MECHANISM_PARAM_INVALID)
-    } else {
-        Ok(())
+/// The signature arguments of `C_VerifyMessageNext`.
+///
+/// S1 defect 3: a feed call carries no signature, but a NULL pointer keeps its
+/// claimed length, so that the provider answers a malformed call itself. No C caller
+/// can give a signature to a feed call (the shim derives finality from the pointer),
+/// so bytes there, such as the empty ones of an older shim, mean (NULL, 0).
+fn verify_next_signature(
+    signature: CkInBuf<'_>,
+    is_final: bool,
+) -> CkResult<(*mut cryptoki_sys::CK_BYTE, cryptoki_sys::CK_ULONG)> {
+    match signature {
+        CkInBuf::Bytes(_) if !is_final => Ok((std::ptr::null_mut(), 0)),
+        _ => native_message_input(signature).map(|(pointer, len)| (pointer.cast_mut(), len)),
     }
-}
-
-fn empty_only_parameter_pointer(
-    spec: &CkParameterRoundtripSpec,
-) -> CkResult<(*mut std::ffi::c_void, cryptoki_sys::CK_ULONG)> {
-    validate_empty_only_parameter_spec(spec)?;
-    empty_parameter_pointer(spec)
 }
 
 fn empty_parameter_ack(spec: &CkParameterRoundtripSpec) -> CkParameterRoundtripResult {
@@ -1141,7 +1143,7 @@ impl FfiBackend {
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let f = resolve_3_0_fn!(self, C_SignMessageBegin)?;
-        let (parameter, parameter_len) = empty_only_parameter_pointer(provider_spec)?;
+        let (parameter, parameter_len) = empty_parameter_pointer(provider_spec)?;
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
         Self::call_unit(&admission, Some(f), |function| unsafe {
@@ -1211,7 +1213,7 @@ impl FfiBackend {
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let f = resolve_3_0_fn!(self, C_SignMessageNext)?;
-        let (parameter, parameter_len) = empty_only_parameter_pointer(provider_spec)?;
+        let (parameter, parameter_len) = empty_parameter_pointer(provider_spec)?;
         let (data, data_len) = native_message_input(data_part)?;
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
@@ -1267,7 +1269,7 @@ impl FfiBackend {
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let f = resolve_3_0_fn!(self, C_VerifyMessage)?;
-        let (parameter, parameter_len) = empty_only_parameter_pointer(provider_spec)?;
+        let (parameter, parameter_len) = empty_parameter_pointer(provider_spec)?;
         let (data, data_len) = native_message_input(data)?;
         let (signature, signature_len) = native_message_input(signature)?;
         let h_session = Self::session_handle(session)?;
@@ -1314,7 +1316,7 @@ impl FfiBackend {
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let f = resolve_3_0_fn!(self, C_VerifyMessageBegin)?;
-        let (parameter, parameter_len) = empty_only_parameter_pointer(provider_spec)?;
+        let (parameter, parameter_len) = empty_parameter_pointer(provider_spec)?;
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
         Self::call_unit(&admission, Some(f), |function| unsafe {
@@ -1340,23 +1342,7 @@ impl FfiBackend {
         let f = resolve_3_0_fn!(self, C_VerifyMessageNext)?;
 
         let (dp_ptr, dp_len) = native_message_input(data_part)?;
-        let (raw_sig_ptr, raw_sig_len) = signature.as_ptr_len();
-        let (sig_ptr, sig_len) = if is_final {
-            (raw_sig_ptr as *mut _, narrow_wire_ulong(raw_sig_len)?)
-        } else {
-            // S1 defect 3: a feed call carries no signature, but a preserved
-            // NULL shape keeps its claimed length so a malformed NULL/nonzero
-            // probe reaches the provider exactly as direct (whose own RV then
-            // matches direct by construction). A materialized signature in
-            // non-final position is unrepresentable from any C caller (the
-            // shim derives finality from pointer presence), so it maps to
-            // the canonical (NULL, 0) feed shape — including the older shim's
-            // empty-bytes feed.
-            match signature {
-                CkInBuf::Null { len } => (std::ptr::null_mut(), narrow_wire_ulong(len)?),
-                CkInBuf::Bytes(_) => (std::ptr::null_mut(), 0),
-            }
-        };
+        let (sig_ptr, sig_len) = verify_next_signature(signature, is_final)?;
 
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
@@ -1384,21 +1370,9 @@ impl FfiBackend {
     ) -> CkResult<CkParameterRoundtripResult> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let f = resolve_3_0_fn!(self, C_VerifyMessageNext)?;
-        let (parameter, parameter_len) = empty_only_parameter_pointer(provider_spec)?;
+        let (parameter, parameter_len) = empty_parameter_pointer(provider_spec)?;
         let (data, data_len) = native_message_input(data_part)?;
-        let (raw_signature, raw_signature_len) = signature.as_ptr_len();
-        let (signature, signature_len) = if is_final {
-            (raw_signature as *mut _, narrow_wire_ulong(raw_signature_len)?)
-        } else {
-            // S1 defect 3: same verbatim-NULL-shape rule as the legacy path
-            // above — a preserved NULL/nonzero feed probe reaches the
-            // provider exactly as direct; materialized bytes map to the
-            // canonical (NULL, 0) feed shape.
-            match signature {
-                CkInBuf::Null { len } => (std::ptr::null_mut(), narrow_wire_ulong(len)?),
-                CkInBuf::Bytes(_) => (std::ptr::null_mut(), 0),
-            }
-        };
+        let (signature, signature_len) = verify_next_signature(signature, is_final)?;
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
         Self::call_unit(&admission, Some(f), |function| unsafe {
@@ -1413,6 +1387,103 @@ impl FfiBackend {
             )
         })?;
         Ok(empty_parameter_ack(provider_spec))
+    }
+
+    /// See [`crate::Pkcs11Backend::message_call_classic`]. The provider gets a copy of
+    /// the structure that the daemon built, as for an init, and that lives for this call.
+    pub(super) fn ffi_message_call_classic(
+        &self,
+        session: CkSessionHandle,
+        parameter: &ValidatedMechanismParams,
+        call: ClassicMessageCall<'_>,
+    ) -> CkResult<CkOutputBufferResult> {
+        let admission = self.lifecycle_domain.admit_ordinary()?;
+        // Owns everything that `p` points to until the provider has returned.
+        let owner = mechanism_to_ffi(parameter)?;
+        let mechanism = owner.ck_mechanism();
+        let (p, n) = (mechanism.pParameter, mechanism.ulParameterLen);
+        let h = Self::session_handle(session)?;
+        let _session_fence = self.session_fences.enter(&admission, session)?;
+        let no_output = |rv| Ok(CkOutputBufferResult::no_effects(CkRv(rv as u64)));
+        let with_output = |spec: &CkOutputBufferSpec, call: &dyn Fn(_, _) -> _| {
+            Self::single_call_bytes_exact(&admission, spec, call)
+        };
+        match call {
+            ClassicMessageCall::Crypt { encrypt, aad, input, output } => {
+                let f = if encrypt {
+                    resolve_3_0_fn!(self, C_EncryptMessage)
+                } else {
+                    resolve_3_0_fn!(self, C_DecryptMessage)
+                }?;
+                let (aad, aad_len) = native_message_input(aad)?;
+                let (input, input_len) = native_message_input(input)?;
+                with_output(output, &|out, out_len| unsafe {
+                    f(h, p, n, aad.cast_mut(), aad_len, input.cast_mut(), input_len, out, out_len)
+                })
+            }
+            ClassicMessageCall::CryptBegin { encrypt, aad } => {
+                let f = if encrypt {
+                    resolve_3_0_fn!(self, C_EncryptMessageBegin)
+                } else {
+                    resolve_3_0_fn!(self, C_DecryptMessageBegin)
+                }?;
+                let (aad, aad_len) = native_message_input(aad)?;
+                no_output(unsafe { f(h, p, n, aad.cast_mut(), aad_len) })
+            }
+            ClassicMessageCall::CryptNext { encrypt, input, flags, output } => {
+                let f = if encrypt {
+                    resolve_3_0_fn!(self, C_EncryptMessageNext)
+                } else {
+                    resolve_3_0_fn!(self, C_DecryptMessageNext)
+                }?;
+                let (input, input_len) = native_message_input(input)?;
+                let flags = native_message_flags(flags)?;
+                with_output(output, &|out, out_len| unsafe {
+                    f(h, p, n, input.cast_mut(), input_len, out, out_len, flags)
+                })
+            }
+            ClassicMessageCall::Sign { data, output } => {
+                let f = resolve_3_0_fn!(self, C_SignMessage)?;
+                let (data, data_len) = native_message_input(data)?;
+                with_output(output, &|out, out_len| unsafe {
+                    f(h, p, n, data.cast_mut(), data_len, out, out_len)
+                })
+            }
+            ClassicMessageCall::SignBegin => {
+                let f = resolve_3_0_fn!(self, C_SignMessageBegin)?;
+                no_output(unsafe { f(h, p, n) })
+            }
+            ClassicMessageCall::SignNext { data, output } => {
+                let f = resolve_3_0_fn!(self, C_SignMessageNext)?;
+                let (data, data_len) = native_message_input(data)?;
+                let sign =
+                    |out, out_len| unsafe { f(h, p, n, data.cast_mut(), data_len, out, out_len) };
+                match output {
+                    Some(output) => with_output(output, &sign),
+                    None => no_output(sign(std::ptr::null_mut(), std::ptr::null_mut())),
+                }
+            }
+            ClassicMessageCall::Verify { data, signature } => {
+                let f = resolve_3_0_fn!(self, C_VerifyMessage)?;
+                let (data, data_len) = native_message_input(data)?;
+                let (signature, signature_len) = native_message_input(signature)?;
+                no_output(unsafe {
+                    f(h, p, n, data.cast_mut(), data_len, signature.cast_mut(), signature_len)
+                })
+            }
+            ClassicMessageCall::VerifyBegin => {
+                let f = resolve_3_0_fn!(self, C_VerifyMessageBegin)?;
+                no_output(unsafe { f(h, p, n) })
+            }
+            ClassicMessageCall::VerifyNext { data, is_final, signature } => {
+                let f = resolve_3_0_fn!(self, C_VerifyMessageNext)?;
+                let (data, data_len) = native_message_input(data)?;
+                let (signature, signature_len) = verify_next_signature(signature, is_final)?;
+                no_output(unsafe {
+                    f(h, p, n, data.cast_mut(), data_len, signature, signature_len)
+                })
+            }
+        }
     }
 
     // --- Exact parameter-output message operations (Track C) ---
@@ -1503,7 +1574,7 @@ impl FfiBackend {
         if !parameter.is_empty() {
             return Err(CkRv::MECHANISM_PARAM_INVALID);
         }
-        validate_empty_only_parameter_spec(param_out_spec)?;
+        empty_parameter_pointer(param_out_spec)?;
         let f = resolve_3_0_fn!(self, C_SignMessage)?;
 
         let (data_ptr, data_len) = native_message_input(data)?;
@@ -1612,7 +1683,7 @@ impl FfiBackend {
         if !parameter.is_empty() {
             return Err(CkRv::MECHANISM_PARAM_INVALID);
         }
-        validate_empty_only_parameter_spec(param_out_spec)?;
+        empty_parameter_pointer(param_out_spec)?;
         let f = resolve_3_0_fn!(self, C_SignMessageNext)?;
 
         let (dp_ptr, dp_len) = native_message_input(data_part)?;
@@ -2452,6 +2523,7 @@ mod tests {
     static SIGN_VERIFY_PROVIDER_CALLS: AtomicUsize = AtomicUsize::new(0);
     static SIGN_VERIFY_PARAMETER_PRESENT: AtomicUsize = AtomicUsize::new(0);
     static SIGN_VERIFY_PARAMETER_LEN: AtomicUsize = AtomicUsize::new(0);
+    static OAEP_LABEL: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
     static SIGN_VERIFY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static STRICT_VERIFY_NEXT_CALLS: AtomicUsize = AtomicUsize::new(0);
     static STRICT_VERIFY_NEXT_DATA_PRESENT: AtomicUsize = AtomicUsize::new(0);
@@ -2806,6 +2878,63 @@ mod tests {
         SIGN_VERIFY_PROVIDER_CALLS.fetch_add(1, Ordering::SeqCst);
         SIGN_VERIFY_PARAMETER_PRESENT.store(usize::from(!parameter.is_null()), Ordering::SeqCst);
         SIGN_VERIFY_PARAMETER_LEN.store(parameter_len as usize, Ordering::SeqCst);
+        if parameter_len as usize == size_of::<cryptoki_sys::CK_RSA_PKCS_OAEP_PARAMS>() {
+            let params = unsafe { &*parameter.cast::<cryptoki_sys::CK_RSA_PKCS_OAEP_PARAMS>() };
+            let label = unsafe {
+                std::slice::from_raw_parts(
+                    params.pSourceData.cast::<u8>(),
+                    params.ulSourceDataLen as usize,
+                )
+            };
+            *OAEP_LABEL.lock().unwrap() = label.to_vec();
+        }
+    }
+
+    // One set of stubs for the encryption and the decryption functions.
+    static LAST_CRYPT_IS_ENCRYPT: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    unsafe extern "C" fn counted_crypt_message<const ENCRYPT: bool>(
+        _session: cryptoki_sys::CK_SESSION_HANDLE,
+        parameter: cryptoki_sys::CK_VOID_PTR,
+        parameter_len: cryptoki_sys::CK_ULONG,
+        _aad: cryptoki_sys::CK_BYTE_PTR,
+        _aad_len: cryptoki_sys::CK_ULONG,
+        _input: cryptoki_sys::CK_BYTE_PTR,
+        _input_len: cryptoki_sys::CK_ULONG,
+        output: cryptoki_sys::CK_BYTE_PTR,
+        output_len: cryptoki_sys::CK_ULONG_PTR,
+    ) -> cryptoki_sys::CK_RV {
+        LAST_CRYPT_IS_ENCRYPT.store(ENCRYPT, Ordering::SeqCst);
+        record_sign_verify_parameter(parameter, parameter_len);
+        unsafe { write_test_signature(output, output_len) }
+    }
+
+    unsafe extern "C" fn counted_crypt_message_begin<const ENCRYPT: bool>(
+        _session: cryptoki_sys::CK_SESSION_HANDLE,
+        parameter: cryptoki_sys::CK_VOID_PTR,
+        parameter_len: cryptoki_sys::CK_ULONG,
+        _aad: cryptoki_sys::CK_BYTE_PTR,
+        _aad_len: cryptoki_sys::CK_ULONG,
+    ) -> cryptoki_sys::CK_RV {
+        LAST_CRYPT_IS_ENCRYPT.store(ENCRYPT, Ordering::SeqCst);
+        record_sign_verify_parameter(parameter, parameter_len);
+        cryptoki_sys::CKR_OK
+    }
+
+    unsafe extern "C" fn counted_crypt_message_next<const ENCRYPT: bool>(
+        _session: cryptoki_sys::CK_SESSION_HANDLE,
+        parameter: cryptoki_sys::CK_VOID_PTR,
+        parameter_len: cryptoki_sys::CK_ULONG,
+        _input: cryptoki_sys::CK_BYTE_PTR,
+        _input_len: cryptoki_sys::CK_ULONG,
+        output: cryptoki_sys::CK_BYTE_PTR,
+        output_len: cryptoki_sys::CK_ULONG_PTR,
+        _flags: cryptoki_sys::CK_FLAGS,
+    ) -> cryptoki_sys::CK_RV {
+        LAST_CRYPT_IS_ENCRYPT.store(ENCRYPT, Ordering::SeqCst);
+        record_sign_verify_parameter(parameter, parameter_len);
+        unsafe { write_test_signature(output, output_len) }
     }
 
     /// Test-oracle one-byte signature writeback (W1-L1-04).
@@ -3945,15 +4074,16 @@ mod tests {
             CkOutputBufferSpec { buffer_present: true, buffer_len: 1, length_pointer_null: false };
         let session = CkSessionHandle(7);
 
-        for buffer_present in [false, true] {
-            let spec = CkParameterRoundtripSpec { buffer_present, buffer_len: 0, value: None };
+        // A NULL pointer with a length is the provider's to judge.
+        for (buffer_present, buffer_len) in [(false, 0), (true, 0), (false, 1)] {
+            let spec = CkParameterRoundtripSpec { buffer_present, buffer_len, value: None };
             let assert_one_call = |before: usize| {
                 assert_eq!(SIGN_VERIFY_PROVIDER_CALLS.load(Ordering::SeqCst), before + 1);
                 assert_eq!(
                     SIGN_VERIFY_PARAMETER_PRESENT.load(Ordering::SeqCst),
                     usize::from(buffer_present),
                 );
-                assert_eq!(SIGN_VERIFY_PARAMETER_LEN.load(Ordering::SeqCst), 0);
+                assert_eq!(SIGN_VERIFY_PARAMETER_LEN.load(Ordering::SeqCst), buffer_len as usize);
             };
 
             let before = SIGN_VERIFY_PROVIDER_CALLS.load(Ordering::SeqCst);
@@ -4024,8 +4154,9 @@ mod tests {
             }
         }
 
+        // Bytes that did not arrive must not become a parameter.
         let positive =
-            CkParameterRoundtripSpec { buffer_present: false, buffer_len: 1, value: None };
+            CkParameterRoundtripSpec { buffer_present: true, buffer_len: 1, value: None };
         let before = SIGN_VERIFY_PROVIDER_CALLS.load(Ordering::SeqCst);
         assert_eq!(
             crate::Pkcs11Backend::sign_message_exact(
@@ -5130,5 +5261,75 @@ mod tests {
         });
         assert_eq!(results, vec![Err(CkRv::SESSION_HANDLE_INVALID); 10]);
         assert_eq!(MUTATING_INIT_CALLS.load(Ordering::SeqCst), 0);
+    }
+
+    /// Issue #89: every message function gets the structure of the classic call as its
+    /// parameter, with the data that it points to.
+    #[cfg(unix)]
+    #[test]
+    fn classic_message_calls_give_each_function_the_native_structure() {
+        use crate::ClassicMessageCall as Call;
+        let _guard = SIGN_VERIFY_TEST_LOCK.lock().unwrap();
+        let (_, _base, mut functions) = backend_with_sign_verify_message_functions();
+        functions.C_EncryptMessage = Some(counted_crypt_message::<true>);
+        functions.C_EncryptMessageBegin = Some(counted_crypt_message_begin::<true>);
+        functions.C_EncryptMessageNext = Some(counted_crypt_message_next::<true>);
+        functions.C_DecryptMessage = Some(counted_crypt_message::<false>);
+        functions.C_DecryptMessageBegin = Some(counted_crypt_message_begin::<false>);
+        functions.C_DecryptMessageNext = Some(counted_crypt_message_next::<false>);
+        let mut base = Box::new(cryptoki_sys::CK_FUNCTION_LIST::default());
+        let backend =
+            FfiBackend::test_backend_with_tables(base.as_mut(), Some(functions.as_ref()), None);
+        backend.lifecycle_domain.open_for_tests();
+        let parameter = |label: &[u8]| {
+            validated_mechanism_for_tests(&CkMechanism {
+                mechanism_type: CkMechanismType::RSA_PKCS_OAEP,
+                params: Some(CkMechanismParams::RsaPkcsOaep(RsaPkcsOaepParams {
+                    hash_alg: CkMechanismType::SHA256,
+                    mgf: CkMgf::MGF1_SHA1,
+                    source: CkOaepSource::DATA_SPECIFIED,
+                    source_data_presence: PointerBytes::present_copy(label),
+                })),
+            })
+        };
+        let spec =
+            CkOutputBufferSpec { buffer_present: true, buffer_len: 4, length_pointer_null: false };
+        let input = CkInBuf::Bytes(b"input");
+        let (data, aad, signature, output) = (input, input, input, &spec);
+        let flags = CkFlags(0);
+        let mut calls = vec![
+            (Call::Sign { data, output }, true),
+            (Call::SignBegin, false),
+            (Call::SignNext { data, output: None }, false),
+            (Call::SignNext { data, output: Some(output) }, true),
+            (Call::Verify { data, signature }, false),
+            (Call::VerifyBegin, false),
+            (Call::VerifyNext { data, is_final: false, signature }, false),
+            (Call::VerifyNext { data, is_final: true, signature }, false),
+        ];
+        for encrypt in [true, false] {
+            calls.extend([
+                (Call::Crypt { encrypt, aad, input, output }, true),
+                (Call::CryptBegin { encrypt, aad }, false),
+                (Call::CryptNext { encrypt, input, flags, output }, true),
+            ]);
+        }
+        for (index, (call, has_output)) in calls.into_iter().enumerate() {
+            let label = [0xA0 + index as u8; 5];
+            let before = SIGN_VERIFY_PROVIDER_CALLS.load(Ordering::SeqCst);
+            let result =
+                backend.ffi_message_call_classic(CkSessionHandle(7), &parameter(&label), call);
+            let result = result.unwrap();
+            assert_eq!(result.ck_rv, CkRv::OK, "{call:?}");
+            assert_eq!(result.value.is_some(), has_output, "{call:?}");
+            assert_eq!(SIGN_VERIFY_PROVIDER_CALLS.load(Ordering::SeqCst), before + 1, "{call:?}");
+            assert_eq!(*OAEP_LABEL.lock().unwrap(), label, "{call:?}");
+            if let Call::Crypt { encrypt, .. }
+            | Call::CryptBegin { encrypt, .. }
+            | Call::CryptNext { encrypt, .. } = call
+            {
+                assert_eq!(LAST_CRYPT_IS_ENCRYPT.load(Ordering::SeqCst), encrypt, "{call:?}");
+            }
+        }
     }
 }

@@ -2285,7 +2285,7 @@ fn packaging_workflows_reject_test_mechanism_params_cfg() {
 /// The scan walks `crates/server/src/server/`, discovers every
 /// `parse_mechanism(` call site (excluding the definition, test sources,
 /// and `cfg(test)` tails), and asserts: (1) the `grpc_service/` sites
-/// equal the R13 21-site expectation exactly — a new handler calling
+/// equal the R13 22-site expectation exactly — a new handler calling
 /// `parse_mechanism` fails here until wired; (2) each wired site invokes
 /// `validate_mechanism_transport(` after the parse and before
 /// `remap_mechanism_handles(` — the validated-newtype handoff feeding
@@ -2302,10 +2302,11 @@ fn packaging_workflows_reject_test_mechanism_params_cfg() {
 /// consumed every R13 marker (direct insertions plus the wrap funnel).
 #[test]
 fn every_parse_mechanism_site_validates_transport_before_backend() {
-    // The R13 21-site expectation: (grpc_service/-relative file, anchor
+    // The R13 22-site expectation: (grpc_service/-relative file, anchor
     // count). A new parse_mechanism caller changes this map and fails
     // until wired + listed.
     const WIRE_SITES: &[(&str, usize)] = &[
+        ("message_crypto/classic.rs", 1),
         ("message_crypto/mod.rs", 4),
         ("digest_cipher/digest.rs", 1),
         ("digest_cipher/cipher.rs", 2),

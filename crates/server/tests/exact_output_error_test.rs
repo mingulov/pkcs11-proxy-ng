@@ -86,6 +86,7 @@ async fn exact_preprovider_rejections_leave_all_caller_outputs_untouched() {
             associated_data_null_len: None,
             parameter_out_spec: Some(Default::default()),
             message_parameter: None,
+            parameter_mechanism: None,
         })
         .await
         .unwrap_err();
@@ -100,6 +101,7 @@ async fn exact_preprovider_rejections_leave_all_caller_outputs_untouched() {
             associated_data_null_len: None,
             parameter_out_spec: Some(Default::default()),
             message_parameter: None,
+            parameter_mechanism: None,
         })
         .await
         .unwrap_err();

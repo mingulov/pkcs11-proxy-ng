@@ -1,7 +1,7 @@
 use pkcs11_proxy_ng_proto::convert::message_effects::ParameterEffectCallMode;
 use tonic::{Request, Response, Status};
 
-use pkcs11_proxy_ng_backend::Pkcs11Backend;
+use pkcs11_proxy_ng_backend::{ClassicMessageCall, Pkcs11Backend};
 use pkcs11_proxy_ng_proto::convert::message_effects::{MessageEffectContext, MessageEffects};
 use pkcs11_proxy_ng_proto::convert::message_params::{
     MessageParameter, MessageParameterShape, validate_structured_wire_parameter,
@@ -15,12 +15,16 @@ use pkcs11_proxy_ng_proto::version::{
 use pkcs11_proxy_ng_types::{
     CkFlags, CkInBuf, CkOutputBufferResult, CkOutputBufferSpec, CkParameterRoundtripResult,
     CkParameterRoundtripSpec, CkResult, CkRv, ParameterOutputFunction, SecretBytes,
+    ValidatedMechanismParams,
 };
 
 use super::super::context_manager::{
     ClientContextId, MessageOperation, MessageOperationTransition,
 };
 use super::super::handle_map::VirtualHandle;
+use super::message_crypto::classic::{
+    accept_classic_parameter, check_parameter_spec, parameter_acknowledgement,
+};
 use super::service_utils::{
     ExactCompletion, check_sanitize, input_from_wire, resolve_session, spawn_backend_exact,
 };
@@ -54,17 +58,6 @@ fn parameter_ack_matches(
     result.ck_rv == expected_rv
         && result.returned_len == spec.buffer_len
         && result.value == spec.buffer_present.then(Vec::new).map(SecretBytes::new)
-}
-
-fn translate_parameter_ack(
-    output: &CkOutputBufferResult,
-    caller_spec: &CkParameterRoundtripSpec,
-) -> CkParameterRoundtripResult {
-    CkParameterRoundtripResult {
-        ck_rv: output.ck_rv,
-        returned_len: caller_spec.buffer_len,
-        value: caller_spec.buffer_present.then(Vec::new).map(SecretBytes::new),
-    }
 }
 
 fn message_parameter_has_null_positive(parameter: &MessageParameter) -> bool {
@@ -391,14 +384,11 @@ pub(super) async fn parameter_output_exact(
             };
             let provider_spec = match (installed_shape, msg_param.as_ref()) {
                 (_, None) => {
-                    if param_out_spec.buffer_present && param_out_spec.buffer_len > 0 {
-                        return Ok(Response::new(error_response(CkRv::MECHANISM_PARAM_INVALID)));
-                    }
-                    if sanitize_inputs
-                        && !param_out_spec.buffer_present
-                        && param_out_spec.buffer_len > 0
+                    let has_classic = req.mechanism.is_some();
+                    if let Err(error) =
+                        check_parameter_spec(&param_out_spec, has_classic, sanitize_inputs)
                     {
-                        return Ok(Response::new(error_response(CkRv::ARGUMENTS_BAD)));
+                        return Ok(Response::new(error_response(error)));
                     }
                     param_out_spec.clone()
                 }
@@ -408,6 +398,7 @@ pub(super) async fn parameter_output_exact(
                 // still fails `validate_structured_shape` with MPI).
                 (shape, Some(parameter)) => {
                     if parameter.validate_structured_shape(shape).is_err()
+                        || req.mechanism.is_some()
                         || !param_out_spec.buffer_present
                         || param_out_spec.buffer_len == 0
                     {
@@ -427,6 +418,19 @@ pub(super) async fn parameter_output_exact(
                 }
             };
 
+            let classic = match accept_classic_parameter(
+                ctx,
+                &ctx_id,
+                req.session_handle,
+                session,
+                installed_shape,
+                req.mechanism.take(),
+            )
+            .await
+            {
+                Ok(classic) => classic,
+                Err(error) => return Ok(Response::new(error_response(error))),
+            };
             let backend = backend_ref.clone();
             let mut transition = MessageOperationTransition::begin(operation);
             let result = if let Some(mp) = msg_param {
@@ -501,8 +505,10 @@ pub(super) async fn parameter_output_exact(
                                             .is_ok() =>
                                     {
                                         let response_parameter = returned_parameter;
-                                        let caller_ack =
-                                            translate_parameter_ack(&output, &param_out_spec);
+                                        let caller_ack = parameter_acknowledgement(
+                                            output.ck_rv,
+                                            &param_out_spec,
+                                        );
                                         let outcome = if output.ck_rv == CkRv::OK {
                                             Ok(())
                                         } else {
@@ -533,80 +539,30 @@ pub(super) async fn parameter_output_exact(
                 .await?;
                 return Ok(Response::new(result_to_proto_msg(result)));
             } else {
-                spawn_backend_exact(move || {
-                    parameter.expose(|p_raw| {
-                        associated_data.expose(|aad_raw| {
-                            input_data.expose(|in_raw| {
-                                transition.mark_started();
-                                let provider_result = match function {
-                                    ParameterOutputFunction::EncryptMessage
-                                    | ParameterOutputFunction::DecryptMessage => {
-                                        dispatch_message_oneshot(
-                                            function,
-                                            &*backend,
-                                            session,
-                                            p_raw,
-                                            input_from_wire(aad_raw, associated_data_null_len),
-                                            input_from_wire(in_raw, input_data_null_len),
-                                            &output_spec,
-                                            &provider_spec,
-                                        )
-                                    }
-                                    ParameterOutputFunction::EncryptMessageNext
-                                    | ParameterOutputFunction::DecryptMessageNext => {
-                                        dispatch_message_next(
-                                            function,
-                                            &*backend,
-                                            session,
-                                            p_raw,
-                                            input_from_wire(in_raw, input_data_null_len),
-                                            flags,
-                                            &output_spec,
-                                            &provider_spec,
-                                        )
-                                    }
-                                    _ => unreachable!(),
-                                };
-                                ExactCompletion::capture(provider_result).map_result(
-                                    |provider_result| match provider_result {
-                                        Ok((output, parameter_result))
-                                            if parameter_ack_matches(
-                                                &parameter_result,
-                                                &provider_spec,
-                                                output.ck_rv,
-                                            ) =>
-                                        {
-                                            let outcome = if output.ck_rv == CkRv::OK {
-                                                Ok(())
-                                            } else {
-                                                Err(output.ck_rv)
-                                            };
-                                            transition.settle(&outcome, Some(installed_shape));
-                                            Ok((output, parameter_result))
-                                        }
-                                        Ok(_) => {
-                                            transition.settle_ambiguous();
-                                            // W1-L3-05: unified violation RV (see validate_for).
-                                            Err(CkRv::DEVICE_ERROR)
-                                        }
-                                        Err(error) => {
-                                            let outcome: CkResult<()> = Err(error);
-                                            transition.settle(&outcome, Some(installed_shape));
-                                            Err(error)
-                                        }
-                                    },
-                                )
-                            })
+                let call = move || {
+                    associated_data.expose(|aad_raw| {
+                        input_data.expose(|in_raw| {
+                            dispatch_plain_message_call(
+                                function,
+                                &*backend,
+                                session,
+                                classic.as_ref(),
+                                input_from_wire(aad_raw, associated_data_null_len),
+                                input_from_wire(in_raw, input_data_null_len),
+                                flags,
+                                &output_spec,
+                                &provider_spec,
+                            )
                         })
                     })
-                })
-                .await?
+                };
+                run_plain_message_call(transition, installed_shape, param_out_spec, call).await?
             };
             Ok(Response::new(result_to_proto(result)))
         }
 
-        // Sign remains empty-only; structured or materialized parameters are
-        // rejected before the backend. The zero-length pointer class is kept.
+        // The parameter of a signature is empty or the structure of the classic
+        // call. The pointer class of an empty one is kept.
         ParameterOutputFunction::SignMessage | ParameterOutputFunction::SignMessageNext => {
             // S1 defect 4: with sanitize on, request-shape validation
             // precedes session resolution (as in the Encrypt/Decrypt arm
@@ -636,172 +592,141 @@ pub(super) async fn parameter_output_exact(
                 || output_spec.buffer_len > MAX_EXACT_OUTPUT_BYTES
                 || !parameter.is_empty()
                 || req.message_parameter.is_some()
-                || param_out_spec.value.is_some()
-                || param_out_spec.buffer_len > 0
             {
                 return Ok(Response::new(error_response(CkRv::MECHANISM_PARAM_INVALID)));
+            }
+            if let Err(error) =
+                check_parameter_spec(&param_out_spec, req.mechanism.is_some(), sanitize_inputs)
+            {
+                return Ok(Response::new(error_response(error)));
             }
             let session = match resolve_session(ctx_mgr, &ctx_id, req.session_handle).await {
                 Ok(session) => session,
                 Err(error) => return Ok(Response::new(error_response(error))),
             };
-            if operation.shape.is_none() {
+            let Some(installed_shape) = operation.shape else {
                 return Ok(Response::new(error_response(CkRv::OPERATION_NOT_INITIALIZED)));
-            }
+            };
+            let classic = match accept_classic_parameter(
+                ctx,
+                &ctx_id,
+                req.session_handle,
+                session,
+                installed_shape,
+                req.mechanism.take(),
+            )
+            .await
+            {
+                Ok(classic) => classic,
+                Err(error) => return Ok(Response::new(error_response(error))),
+            };
             let backend = backend_ref.clone();
-            let mut transition = MessageOperationTransition::begin(operation);
-            let result = spawn_backend_exact(move || {
-                parameter.expose(|p_raw| {
-                    associated_data.expose(|aad_raw| {
-                        input_data.expose(|in_raw| {
-                            transition.mark_started();
-                            let provider_result = match function {
-                                ParameterOutputFunction::SignMessage => dispatch_message_oneshot(
-                                    function,
-                                    &*backend,
-                                    session,
-                                    p_raw,
-                                    input_from_wire(aad_raw, associated_data_null_len),
-                                    input_from_wire(in_raw, input_data_null_len),
-                                    &output_spec,
-                                    &param_out_spec,
-                                ),
-                                ParameterOutputFunction::SignMessageNext => dispatch_message_next(
-                                    function,
-                                    &*backend,
-                                    session,
-                                    p_raw,
-                                    input_from_wire(in_raw, input_data_null_len),
-                                    flags,
-                                    &output_spec,
-                                    &param_out_spec,
-                                ),
-                                _ => unreachable!(),
-                            };
-                            ExactCompletion::capture(provider_result).map_result(
-                                |provider_result| match provider_result {
-                                    Ok((output, parameter_result))
-                                        if parameter_ack_matches(
-                                            &parameter_result,
-                                            &param_out_spec,
-                                            output.ck_rv,
-                                        ) =>
-                                    {
-                                        let outcome = if output.ck_rv == CkRv::OK {
-                                            Ok(())
-                                        } else {
-                                            Err(output.ck_rv)
-                                        };
-                                        transition.settle(
-                                            &outcome,
-                                            Some(MessageParameterShape::Unmodeled),
-                                        );
-                                        Ok((output, parameter_result))
-                                    }
-                                    Ok(_) => {
-                                        transition.settle_ambiguous();
-                                        // W1-L3-05: unified violation RV (see validate_for).
-                                        Err(CkRv::DEVICE_ERROR)
-                                    }
-                                    Err(error) => {
-                                        let outcome: CkResult<()> = Err(error);
-                                        transition.settle(
-                                            &outcome,
-                                            Some(MessageParameterShape::Unmodeled),
-                                        );
-                                        Err(error)
-                                    }
-                                },
-                            )
-                        })
-                    })
+            let transition = MessageOperationTransition::begin(operation);
+            let spec = param_out_spec.clone();
+            let call = move || {
+                input_data.expose(|in_raw| {
+                    dispatch_plain_message_call(
+                        function,
+                        &*backend,
+                        session,
+                        classic.as_ref(),
+                        CkInBuf::Null { len: 0 },
+                        input_from_wire(in_raw, input_data_null_len),
+                        flags,
+                        &output_spec,
+                        &param_out_spec,
+                    )
                 })
-            })
-            .await?;
+            };
+            let result = run_plain_message_call(transition, installed_shape, spec, call).await?;
             Ok(Response::new(result_to_proto(result)))
         }
     }
 }
 
-fn dispatch_message_oneshot(
-    function: ParameterOutputFunction,
-    backend: &dyn Pkcs11Backend,
-    session: pkcs11_proxy_ng_types::CkSessionHandle,
-    parameter: &[u8],
-    associated_data: CkInBuf<'_>,
-    input_data: CkInBuf<'_>,
-    output_spec: &CkOutputBufferSpec,
-    param_out_spec: &CkParameterRoundtripSpec,
-) -> pkcs11_proxy_ng_types::CkResult<(
-    pkcs11_proxy_ng_types::CkOutputBufferResult,
-    pkcs11_proxy_ng_types::CkParameterRoundtripResult,
-)> {
-    match function {
-        ParameterOutputFunction::EncryptMessage => backend.encrypt_message_exact(
-            session,
-            parameter,
-            associated_data,
-            input_data,
-            output_spec,
-            param_out_spec,
-        ),
-        ParameterOutputFunction::DecryptMessage => backend.decrypt_message_exact(
-            session,
-            parameter,
-            associated_data,
-            input_data,
-            output_spec,
-            param_out_spec,
-        ),
-        ParameterOutputFunction::SignMessage => {
-            backend.sign_message_exact(session, parameter, input_data, output_spec, param_out_spec)
-        }
-        // Defensive: parent dispatch routes only matching variants here; a future
-        // variant added without updating the parent would otherwise panic across
-        // the gRPC boundary. Return CKR_FUNCTION_NOT_SUPPORTED instead.
-        _ => Err(pkcs11_proxy_ng_types::CkRv::FUNCTION_NOT_SUPPORTED),
-    }
+/// A message call whose parameter the provider only reads: empty, or the structure of
+/// the classic call. Settles the operation.
+async fn run_plain_message_call(
+    mut transition: MessageOperationTransition,
+    installed_shape: MessageParameterShape,
+    spec: CkParameterRoundtripSpec,
+    call: impl FnOnce() -> CkResult<(CkOutputBufferResult, CkParameterRoundtripResult)> + Send + 'static,
+) -> Result<CkResult<(CkOutputBufferResult, CkParameterRoundtripResult)>, Status> {
+    spawn_backend_exact(move || {
+        transition.mark_started();
+        ExactCompletion::capture(call()).map_result(|provider_result| match provider_result {
+            Ok((output, parameter_result))
+                if parameter_ack_matches(&parameter_result, &spec, output.ck_rv) =>
+            {
+                let outcome = if output.ck_rv == CkRv::OK { Ok(()) } else { Err(output.ck_rv) };
+                transition.settle(&outcome, Some(installed_shape));
+                Ok((output, parameter_result))
+            }
+            Ok(_) => {
+                transition.settle_ambiguous();
+                // W1-L3-05: unified violation RV (see validate_for).
+                Err(CkRv::DEVICE_ERROR)
+            }
+            Err(error) => {
+                transition.settle(&CkResult::<()>::Err(error), Some(installed_shape));
+                Err(error)
+            }
+        })
+    })
+    .await
 }
 
-fn dispatch_message_next(
+fn dispatch_plain_message_call(
     function: ParameterOutputFunction,
     backend: &dyn Pkcs11Backend,
     session: pkcs11_proxy_ng_types::CkSessionHandle,
-    parameter: &[u8],
-    input_data: CkInBuf<'_>,
+    classic: Option<&ValidatedMechanismParams>,
+    aad: CkInBuf<'_>,
+    input: CkInBuf<'_>,
     flags: CkFlags,
-    output_spec: &CkOutputBufferSpec,
-    param_out_spec: &CkParameterRoundtripSpec,
-) -> pkcs11_proxy_ng_types::CkResult<(
-    pkcs11_proxy_ng_types::CkOutputBufferResult,
-    pkcs11_proxy_ng_types::CkParameterRoundtripResult,
-)> {
+    output: &CkOutputBufferSpec,
+    spec: &CkParameterRoundtripSpec,
+) -> CkResult<(CkOutputBufferResult, CkParameterRoundtripResult)> {
+    use ParameterOutputFunction as Function;
+    if let Some(parameter) = classic {
+        let encrypt = matches!(function, Function::EncryptMessage | Function::EncryptMessageNext);
+        let call = match function {
+            Function::EncryptMessage | Function::DecryptMessage => {
+                ClassicMessageCall::Crypt { encrypt, aad, input, output }
+            }
+            Function::EncryptMessageNext | Function::DecryptMessageNext => {
+                ClassicMessageCall::CryptNext { encrypt, input, flags, output }
+            }
+            Function::SignMessage => ClassicMessageCall::Sign { data: input, output },
+            Function::SignMessageNext => {
+                ClassicMessageCall::SignNext { data: input, output: Some(output) }
+            }
+            Function::WrapKeyAuthenticated => return Err(CkRv::FUNCTION_NOT_SUPPORTED),
+        };
+        let result = backend.message_call_classic(session, parameter, call)?;
+        let ack = parameter_acknowledgement(result.ck_rv, spec);
+        return Ok((result, ack));
+    }
     match function {
-        ParameterOutputFunction::EncryptMessageNext => backend.encrypt_message_next_exact(
-            session,
-            parameter,
-            input_data,
-            flags,
-            output_spec,
-            param_out_spec,
-        ),
-        ParameterOutputFunction::DecryptMessageNext => backend.decrypt_message_next_exact(
-            session,
-            parameter,
-            input_data,
-            flags,
-            output_spec,
-            param_out_spec,
-        ),
-        ParameterOutputFunction::SignMessageNext => backend.sign_message_next_exact(
-            session,
-            parameter,
-            input_data,
-            output_spec,
-            param_out_spec,
-        ),
-        // Defensive: see `dispatch_message_oneshot` for rationale.
-        _ => Err(pkcs11_proxy_ng_types::CkRv::FUNCTION_NOT_SUPPORTED),
+        Function::EncryptMessage => {
+            backend.encrypt_message_exact(session, &[], aad, input, output, spec)
+        }
+        Function::DecryptMessage => {
+            backend.decrypt_message_exact(session, &[], aad, input, output, spec)
+        }
+        Function::SignMessage => backend.sign_message_exact(session, &[], input, output, spec),
+        Function::EncryptMessageNext => {
+            backend.encrypt_message_next_exact(session, &[], input, flags, output, spec)
+        }
+        Function::DecryptMessageNext => {
+            backend.decrypt_message_next_exact(session, &[], input, flags, output, spec)
+        }
+        Function::SignMessageNext => {
+            backend.sign_message_next_exact(session, &[], input, output, spec)
+        }
+        // The caller routes only the message functions here. An error instead of a
+        // panic, which would cross the gRPC boundary.
+        Function::WrapKeyAuthenticated => Err(CkRv::FUNCTION_NOT_SUPPORTED),
     }
 }
 
@@ -876,7 +801,7 @@ fn dispatch_message_next_msg(
             provider_spec,
         ),
         ParameterOutputFunction::SignMessageNext => Err(CkRv::FUNCTION_NOT_SUPPORTED),
-        // Defensive: see `dispatch_message_oneshot` for rationale.
+        // Defensive: see `dispatch_plain_message_call` for rationale.
         _ => Err(pkcs11_proxy_ng_types::CkRv::FUNCTION_NOT_SUPPORTED),
     }
 }

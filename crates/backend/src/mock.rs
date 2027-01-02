@@ -449,6 +449,7 @@ pub struct MockBackend {
     last_message_parameter_call: Mutex<Option<MessageParameter>>,
     /// Count of empty-only Sign/Verify message calls reaching the backend.
     message_parameter_calls: AtomicUsize,
+    classic_message_parameters: Mutex<Vec<CkMechanism>>,
     /// One-shot provider acknowledgement override for message-parameter
     /// contract tests. The next structured exact message call consumes it.
     next_message_parameter_ack: Mutex<Option<CkParameterRoundtripResult>>,
@@ -632,6 +633,7 @@ impl MockBackend {
             message_lifecycle_calls: AtomicUsize::new(0),
             last_message_parameter_call: Mutex::new(None),
             message_parameter_calls: AtomicUsize::new(0),
+            classic_message_parameters: Mutex::default(),
             next_message_parameter_ack: Mutex::new(None),
             next_message_parameter_response: Mutex::new(None),
             next_random_bytes: Mutex::new(None),
@@ -950,6 +952,11 @@ impl MockBackend {
 
     pub fn message_parameter_call_count(&self) -> usize {
         self.message_parameter_calls.load(Ordering::SeqCst)
+    }
+
+    /// The parameters of the message calls that came as the structure of the classic call.
+    pub fn classic_message_parameters(&self) -> Vec<CkMechanism> {
+        self.classic_message_parameters.lock().unwrap().clone()
     }
 
     pub fn set_next_message_parameter_ack(&self, result: CkParameterRoundtripResult) {
@@ -3794,6 +3801,57 @@ impl Pkcs11Backend for MockBackend {
         )
     }
 
+    /// Records the parameter; the call itself is the one with an empty parameter.
+    fn message_call_classic(
+        &self,
+        session: CkSessionHandle,
+        parameter: &ValidatedMechanismParams,
+        call: crate::ClassicMessageCall<'_>,
+    ) -> CkResult<CkOutputBufferResult> {
+        use crate::ClassicMessageCall as Call;
+        self.classic_message_parameters.lock().unwrap().push(parameter.mechanism().clone());
+        let none = CkParameterRoundtripSpec { buffer_present: false, buffer_len: 0, value: None };
+        let no_output =
+            |ack: CkParameterRoundtripResult| CkOutputBufferResult::no_effects(ack.ck_rv);
+        match call {
+            Call::Crypt { encrypt: true, aad, input, output } => self
+                .encrypt_message_exact(session, &[], aad, input, output, &none)
+                .map(|(output, _)| output),
+            Call::Crypt { encrypt: false, aad, input, output } => self
+                .decrypt_message_exact(session, &[], aad, input, output, &none)
+                .map(|(output, _)| output),
+            Call::CryptBegin { encrypt: true, aad } => {
+                self.encrypt_message_begin_exact(session, aad, &none).map(no_output)
+            }
+            Call::CryptBegin { encrypt: false, aad } => {
+                self.decrypt_message_begin_exact(session, aad, &none).map(no_output)
+            }
+            Call::CryptNext { encrypt: true, input, flags, output } => self
+                .encrypt_message_next_exact(session, &[], input, flags, output, &none)
+                .map(|(output, _)| output),
+            Call::CryptNext { encrypt: false, input, flags, output } => self
+                .decrypt_message_next_exact(session, &[], input, flags, output, &none)
+                .map(|(output, _)| output),
+            Call::Sign { data, output } => {
+                self.sign_message_exact(session, &[], data, output, &none).map(|(output, _)| output)
+            }
+            Call::SignBegin => self.sign_message_begin_exact(session, &none).map(no_output),
+            Call::SignNext { data, output: Some(output) } => self
+                .sign_message_next_exact(session, &[], data, output, &none)
+                .map(|(output, _)| output),
+            Call::SignNext { data, output: None } => {
+                self.sign_message_next_feed_exact(session, data, &none).map(no_output)
+            }
+            Call::Verify { data, signature } => {
+                self.verify_message_exact(session, data, signature, &none).map(no_output)
+            }
+            Call::VerifyBegin => self.verify_message_begin_exact(session, &none).map(no_output),
+            Call::VerifyNext { data, is_final, signature } => self
+                .verify_message_next_exact(session, data, is_final, signature, &none)
+                .map(no_output),
+        }
+    }
+
     fn wrap_key_authenticated_exact(
         &self,
         s: CkSessionHandle,
@@ -4190,6 +4248,9 @@ impl Pkcs11Backend for MockBackend {
         mechanism: Option<&ValidatedMechanismParams>,
         key: CkObjectHandle,
     ) -> CkResult<()> {
+        if let Some(result) = self.run_message_lifecycle_action() {
+            return result;
+        }
         let state = self.state.lock().unwrap();
         self.require_live_key_for_optional_mechanism_workflow(
             &state,
@@ -4297,6 +4358,9 @@ impl Pkcs11Backend for MockBackend {
         mechanism: Option<&ValidatedMechanismParams>,
         key: CkObjectHandle,
     ) -> CkResult<()> {
+        if let Some(result) = self.run_message_lifecycle_action() {
+            return result;
+        }
         let state = self.state.lock().unwrap();
         self.require_live_key_for_optional_mechanism_workflow(
             &state,
