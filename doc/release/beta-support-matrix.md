@@ -123,10 +123,11 @@ These remain valuable but do **not** block or qualify the beta:
   have the same pointer and `CK_ULONG` sizes. Otherwise `C_SignInit` fails with
   `CKR_MECHANISM_INVALID`. So do `C_SignRecoverInit` and `C_MessageSignInit`, for which
   the standard does not define these mechanisms. Verifying always works.
+  `C_GetOperationState` cannot save such an operation (`CKR_STATE_UNSAVEABLE`).
 - **Asynchronous sessions (`CKF_ASYNC_SESSION`):** `C_AsyncComplete` works for calls
   that return bytes, such as `C_Digest` and `C_Sign`. It fails with
-  `CKR_FUNCTION_NOT_SUPPORTED` for calls that create objects, wrap keys, process
-  messages or return random numbers, and if shim or daemon is 0.4.0 or older.
+  `CKR_FUNCTION_NOT_SUPPORTED` for every other call, such as those that create
+  objects, wrap keys, process messages or only take input, and if shim or daemon is 0.4.0 or older.
   `C_AsyncGetID` and `C_AsyncJoin` always fail: a job cannot move to another session.
   See [native ownership](native-mechanism-ownership.md).
 - **Backend-crash blast radius:** multiple logical clients share a backend; a

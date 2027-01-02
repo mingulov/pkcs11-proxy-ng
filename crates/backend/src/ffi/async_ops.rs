@@ -15,28 +15,19 @@ use pkcs11_proxy_ng_types::shape_descriptors::ParamAbi;
 use pkcs11_proxy_ng_types::*;
 use zeroize::Zeroizing;
 
-/// The result of these calls is not (only) bytes in one output buffer. Their
-/// pending calls keep nothing alive, and a new object would need an owner.
-const NOT_COMPLETED_HERE: [&str; 18] = [
-    "C_CopyObject",
-    "C_CreateObject",
-    "C_DecapsulateKey",
-    "C_DecryptMessage",
-    "C_DecryptMessageNext",
-    "C_DeriveKey",
-    "C_EncapsulateKey",
-    "C_EncryptMessage",
-    "C_EncryptMessageNext",
-    "C_GenerateKey",
-    "C_GenerateKeyPair",
-    "C_GenerateRandom",
-    "C_SignMessage",
-    "C_SignMessageNext",
-    "C_UnwrapKey",
-    "C_UnwrapKeyAuthenticated",
-    "C_WrapKey",
-    "C_WrapKeyAuthenticated",
-];
+/// Whether `C_AsyncComplete` may finish calls of the function `name`: only if
+/// this backend kept their buffers, see [`FfiBackend::call_session_bytes_exact`].
+/// Calls that only take input keep no copy of it, and a new object would need an
+/// owner. A saved operation state must be sealed, which is done only for
+/// `C_GetOperationState` itself.
+fn can_complete(name: &str) -> bool {
+    (1..=u32::MAX)
+        .map_while(|number| ByteOutputFunction::try_from(number).ok())
+        .filter(|function| {
+            !matches!(function, ByteOutputFunction::WrapKey | ByteOutputFunction::GetOperationState)
+        })
+        .any(|function| function.name() == name)
+}
 
 /// The buffers of one pending call. They stay at their address and are wiped
 /// when dropped. Dropped only when the provider no longer uses them: it
@@ -189,6 +180,7 @@ impl FfiBackend {
             })?
         };
         if one_time_password && let Some(signature) = &mut result.value {
+            self.end_one_time_password(session);
             Self::otp_pointers_to_offsets(signature, address)?;
         }
         Ok(result)
@@ -207,7 +199,7 @@ impl FfiBackend {
         function_name: &str,
     ) -> CkResult<(u64, SecretBytes, u64, CkObjectHandle, CkObjectHandle)> {
         let admission = self.lifecycle_domain.admit_ordinary()?;
-        if NOT_COMPLETED_HERE.contains(&function_name) {
+        if !can_complete(function_name) {
             return Err(CkRv::FUNCTION_NOT_SUPPORTED);
         }
         let name = std::ffi::CString::new(function_name).map_err(|_| CkRv::ARGUMENTS_BAD)?;
@@ -244,15 +236,20 @@ impl FfiBackend {
             return Err(CkRv::DEVICE_ERROR); // Nobody would own them.
         }
         let mut value = SecretBytes::default();
-        if !pointer.is_null() {
+        // The result is in the original buffer also if the provider did not
+        // repeat its address. Without a buffer the call asked for the length.
+        let wrote = call.as_ref().is_some_and(|call| call.capacity.is_some() && length != 0);
+        if !pointer.is_null() || wrote {
             let call = call.ok_or(CkRv::DEVICE_ERROR)?;
             let inside = call.capacity.is_some_and(|capacity| length <= capacity);
-            if !inside || pointer.cast_const() != call.output.as_ptr() {
+            let original = call.output.as_ptr();
+            if !inside || !(pointer.is_null() || pointer.cast_const() == original) {
                 return Err(CkRv::DEVICE_ERROR);
             }
             value = SecretBytes::new(call.output.copy(length as usize));
             if call.one_time_password {
-                Self::otp_pointers_to_offsets(&mut value, pointer.addr() as u64)?;
+                self.end_one_time_password(session);
+                Self::otp_pointers_to_offsets(&mut value, original.addr() as u64)?;
             }
         }
         Ok((version, value, length, CkObjectHandle(0), CkObjectHandle(0)))
@@ -287,6 +284,7 @@ mod tests {
         Pending,
         Ok,
         Object,
+        NoPointer,
         OtherBuffer,
         TooLong,
     }
@@ -346,6 +344,7 @@ mod tests {
             kept.length.write(kept.input_len as CK_ULONG);
             (*data).pValue = match complete {
                 Complete::OtherBuffer => kept.output.add(1),
+                Complete::NoPointer => std::ptr::null_mut(),
                 _ => kept.output,
             };
             (*data).ulValue = if complete == Complete::TooLong { 9 } else { kept.input_len as _ };
@@ -437,6 +436,16 @@ mod tests {
     }
 
     #[test]
+    fn a_result_without_its_address_is_not_lost() {
+        let fixture = Fixture::new();
+        let session = fixture.open(ASYNC);
+        fixture.digest(session, vec![1, 2, 3]);
+        COMPLETE.set(Complete::NoPointer);
+        let (_, value, length, ..) = fixture.backend.async_complete(session, "C_Digest").unwrap();
+        assert_eq!((value, length), (SecretBytes::from(vec![0xFE, 0xFD, 0xFC]), 3));
+    }
+
+    #[test]
     fn a_result_that_is_not_in_the_original_buffer_is_refused() {
         let fixture = Fixture::new();
         let session = fixture.open(ASYNC);
@@ -473,12 +482,26 @@ mod tests {
         assert_eq!(fixture.kept_calls(session), None);
     }
 
-    /// Nothing keeps their buffers alive, and nobody would own their objects.
+    /// Nothing keeps their buffers alive, nobody would own their objects, and
+    /// nothing would seal the operation state.
     #[test]
     fn calls_with_other_results_are_not_completed() {
         let fixture = Fixture::new();
         let session = fixture.open(ASYNC);
-        for name in NOT_COMPLETED_HERE {
+        for name in [
+            "C_CreateObject",
+            "C_DeriveKey",
+            "C_DigestUpdate",
+            "C_EncryptMessage",
+            "C_GenerateKeyPair",
+            "C_GenerateRandom",
+            "C_GetOperationState",
+            "C_SignUpdate",
+            "C_Verify",
+            "C_VerifyFinal",
+            "C_WrapKey",
+            "no function",
+        ] {
             let result = fixture.backend.async_complete(session, name);
             assert_eq!(result.unwrap_err(), CkRv::FUNCTION_NOT_SUPPORTED, "{name}");
         }

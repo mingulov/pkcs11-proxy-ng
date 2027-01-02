@@ -466,6 +466,21 @@ impl FfiBackend {
             .is_some_and(|mechanism| mechanism.signs_one_time_password())
     }
 
+    /// The signature was returned, so the operation is over.
+    pub(super) fn end_one_time_password(&self, session: CkSessionHandle) {
+        self.mech_cache.remove(&(session.0, OperationFamily::Sign));
+    }
+
+    /// The saved state of a one-time password operation would not say that its
+    /// signature has pointers, and a later `C_Sign` would send addresses of the
+    /// daemon to the client.
+    pub(super) fn check_state_saveable(&self, session: CkSessionHandle) -> CkResult<()> {
+        if self.signs_one_time_password(session) {
+            return Err(CkRv::STATE_UNSAVEABLE);
+        }
+        Ok(())
+    }
+
     /// Drop every cached mechanism of the given session, plus its last-Init
     /// marker (called on session close). Direct per-family removal —
     /// O(families), no full-cache scan (W1-L13-16).

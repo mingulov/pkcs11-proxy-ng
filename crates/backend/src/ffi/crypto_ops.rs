@@ -1430,6 +1430,9 @@ mod tests {
         };
         let hotp = CkMechanism { mechanism_type: CkMechanismType::HOTP, params: None };
         init(&hotp);
+        // Its saved state would not say that the signature has pointers.
+        let save = || backend.ffi_get_operation_state(session).unwrap_err();
+        assert_eq!(save(), CkRv::STATE_UNSAVEABLE);
         let signature = sign(b"").unwrap().value.unwrap();
         signature.expose(|bytes| {
             assert_eq!(bytes.len(), head + entry + 6);
@@ -1439,7 +1442,10 @@ mod tests {
             assert_eq!((params.addr(), count, value.addr()), (head, 1, head + entry));
             assert_eq!(&bytes[head + entry..], b"755224");
         });
+        assert_eq!(save(), CkRv::FUNCTION_NOT_SUPPORTED, "the operation is over");
+        init(&hotp);
         assert_eq!(sign(b"x").unwrap_err(), CkRv::DEVICE_ERROR);
+        init(&hotp);
         // The calls that return plain bytes cannot say that these are offsets.
         assert_eq!(
             backend.ffi_sign(session, CkInBuf::Bytes(b"")).unwrap_err(),

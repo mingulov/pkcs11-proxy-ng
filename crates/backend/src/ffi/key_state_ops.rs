@@ -367,6 +367,7 @@ impl FfiBackend {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
+        self.check_state_saveable(session)?;
         Self::call_bytes(
             &admission,
             unsafe { (*self.func_list).C_GetOperationState },
@@ -382,6 +383,7 @@ impl FfiBackend {
         let admission = self.lifecycle_domain.admit_ordinary()?;
         let h_session = Self::session_handle(session)?;
         let _session_fence = self.session_fences.enter(&admission, session)?;
+        self.check_state_saveable(session)?;
         self.call_session_bytes_exact(
             &admission,
             session,
